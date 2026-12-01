@@ -4,8 +4,10 @@
 // the player sees, so they are pinned here.
 
 import { describe, expect, it } from "vitest";
-import { sysSkipNote, sysStorageNote } from "./saves";
+import { formatBackupRestoreMessage, importSingleSaveIntoSlot, sysSkipNote, sysStorageNote } from "./saves";
 import { NATIVE_SYS_SIZE } from "../engine/native-save";
+import { Router } from "../engine/router";
+import { SLOT_COUNT, newSave, readAutosave, readSlot, setSaveNamespace, writeSlot } from "../engine/save";
 
 const NONE = { wrongSize: [], truncated: [], unreadable: 0, unsupported: 0 };
 
@@ -69,5 +71,111 @@ describe("sysStorageNote", () => {
     const note = sysStorageNote(false, false);
     expect(note).toContain("this session only");
     expect(note).toContain("re-import Sys.sav");
+  });
+});
+
+function memoryStorage() {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() { return store.size; },
+  } as Storage;
+  return { storage, store };
+}
+
+describe("importSingleSaveIntoSlot", () => {
+  const router = new Router(
+    [{
+      script: "1001",
+      tokens: 3,
+      warnings: [],
+      events: [
+        { t: "narrate", text: "a" },
+        { t: "narrate", text: "b" },
+        { t: "narrate", text: "c" },
+      ],
+    }],
+    { version: 1, nodes: [] },
+  );
+
+  it("places a single imported save into the first empty slot without touching autosave", () => {
+    setSaveNamespace("");
+    const { storage, store } = memoryStorage();
+    writeSlot(storage, 0, newSave("Existing", { script: "1001", event: 0 }));
+    // Slot 1 has corrupt bytes: must be skipped, not overwritten.
+    store.set("wa2web.slot.1", "{corrupt");
+
+    const incoming = {
+      ...newSave("ImportedSingle", { script: "1001", event: 2 }),
+      updatedAt: "2026-08-10T10:00:00.000Z",
+    };
+    const res = importSingleSaveIntoSlot(incoming, router, storage);
+    expect(res).toEqual({ ok: true, slot: 2 });
+    expect(readSlot(storage, 2)?.name).toBe("ImportedSingle");
+    expect(readSlot(storage, 2)?.updatedAt).toBe("2026-08-10T10:00:00.000Z");
+    expect(readAutosave(storage)).toBeNull();
+  });
+
+  it("rejects unknown scripts, out-of-bounds positions, and reports full slots", () => {
+    setSaveNamespace("");
+    const { storage } = memoryStorage();
+    expect(importSingleSaveIntoSlot(newSave("x", { script: "9999", event: 0 }), router, storage))
+      .toEqual({ ok: false, reason: "unknown-script" });
+    expect(importSingleSaveIntoSlot(newSave("x", { script: "1001", event: 9 }), router, storage))
+      .toEqual({ ok: false, reason: "out-of-bounds" });
+    for (let i = 0; i < SLOT_COUNT; i++) {
+      writeSlot(storage, i, newSave(`S${i}`, { script: "1001", event: 0 }));
+    }
+    expect(importSingleSaveIntoSlot(newSave("x", { script: "1001", event: 1 }), router, storage))
+      .toEqual({ ok: false, reason: "slots-full" });
+    expect(importSingleSaveIntoSlot(newSave("x", { script: "1001", event: 1 }), router, null))
+      .toEqual({ ok: false, reason: "storage-full" });
+  });
+});
+
+describe("formatBackupRestoreMessage", () => {
+  it("summarizes restored contents and flags storage failures or translation reload", () => {
+    const okMsg = formatBackupRestoreMessage({
+      ok: true,
+      failed: [],
+      counts: {
+        slots: 3,
+        autosave: true,
+        quicksave: true,
+        profile: true,
+        readKeys: 1200,
+        nativeImports: 2,
+      },
+    });
+    expect(okMsg).toContain("3 slots");
+    expect(okMsg).toContain("autosave");
+    expect(okMsg).toContain("quick save");
+    expect(okMsg).toContain("global profile");
+    expect(okMsg).toContain("1,200 read lines");
+    expect(okMsg).toContain("2 imported PC saves");
+    expect(okMsg).toContain("settings");
+    expect(okMsg).not.toContain("refused");
+
+    const warnMsg = formatBackupRestoreMessage(
+      {
+        ok: false,
+        failed: ["read history"],
+        counts: {
+          slots: 1,
+          autosave: true,
+          quicksave: false,
+          profile: false,
+          readKeys: 0,
+          nativeImports: 0,
+        },
+      },
+      { translationChanged: true },
+    );
+    expect(warnMsg).toContain("browser storage refused: read history");
+    expect(warnMsg).toContain("reload to switch to the restored translation");
   });
 });

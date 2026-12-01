@@ -6,7 +6,7 @@ import { isEventInExecutedRanges } from "../engine/cfg-vm";
 import { Router, chapterOfScript } from "../engine/router";
 import { displayDate, plainText, renderText, spanize } from "../engine/text";
 import type { BgmData, BnrData, CaptionData, Flags, Position, SaveData, ScenarioEvent } from "../engine/types";
-import { storageKey, writeAutosave } from "../engine/save";
+import { getBrowserStorage, storageKey, writeAutosave } from "../engine/save";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelState } from "../engine/wheel";
 import { moviePlaying, openMovie, preloadMovieAhead } from "./movie";
 import { applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
@@ -376,6 +376,59 @@ export function ingestReadKeys(keys: Iterable<string>): { added: number; persist
     currentWasRead = true;
   }
   return { added, persisted };
+}
+
+/** Synchronously flush any debounced read-line updates to localStorage. */
+export function flushReadKeys(): boolean {
+  if (readPersistTimer !== null) {
+    clearTimeout(readPersistTimer);
+    readPersistTimer = null;
+  }
+  return persistRead();
+}
+
+/** Snapshot of all read "script:event" keys in the active namespace (flushes
+ * pending writes first so exports never miss recently read lines). */
+export function getReadKeys(): string[] {
+  flushReadKeys();
+  return [...loadRead()];
+}
+
+/** Replace the active namespace's in-memory + stored read-line set (used when
+ * restoring a full backup so stale pre-restore lines do not linger in cache). */
+export function replaceReadKeys(keys: Iterable<string>): boolean {
+  if (readPersistTimer !== null) {
+    clearTimeout(readPersistTimer);
+    readPersistTimer = null;
+  }
+  const clean = new Set<string>();
+  for (const k of keys) {
+    if (typeof k === "string") clean.add(k);
+  }
+  const key = readStorageKey();
+  readSet = clean;
+  readSetFor = key;
+  readPersistDirty = false;
+  try {
+    if (clean.size === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify([...clean]));
+    return true;
+  } catch {
+    readPersistDirty = true;
+    return false;
+  }
+}
+
+let autosaveWarned = false;
+function persistAutosave(save: SaveData, notify?: (msg: string) => void): boolean {
+  const ok = writeAutosave(getBrowserStorage(), save);
+  if (ok) {
+    autosaveWarned = false;
+  } else if (!autosaveWarned && notify) {
+    autosaveWarned = true;
+    notify("Browser storage is full or unavailable; autosave failed. Export a full backup to keep your progress.");
+  }
+  return ok;
 }
 
 /** Hide/show the dialogue plate + chrome ("immersion" mode). Returns the
@@ -1044,11 +1097,11 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       save.position = skipLatches(router, cont.pos, save.flags, (id) => recordEndings([id]));
       if (!save.visited.includes(save.position.script)) save.visited.push(save.position.script);
       pushLog(router, save);
-      writeAutosave(localStorage, save);
+      persistAutosave(save, h.notify);
       h.onChange();
       return;
     }
-    if (added) writeAutosave(localStorage, save);
+    if (added) persistAutosave(save, h.notify);
     box.innerHTML = `<div class="narrate">End of ${escapeAttr(pos.script)}</div>
       <div class="dim">The story continues in another file; use the chart or title.</div>`;
     hint.style.display = "none";
@@ -1104,7 +1157,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         save.picks[node?.id ?? `${pos.script}:${pos.event}`] = o.n;
         recordEndings(r.unlockedEndings, r.ending);
         if (r.ended) {
-          writeAutosave(localStorage, save);
+          persistAutosave(save, h.notify);
           h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
           h.open("title");
           return;
@@ -1112,7 +1165,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         save.position = skipLatches(router, r.next, save.flags, (id) => recordEndings([id]));
         if (!save.visited.includes(save.position.script)) save.visited.push(save.position.script);
         pushLog(router, save);
-        writeAutosave(localStorage, save);
+        persistAutosave(save, h.notify);
         h.onChange();
       };
       ch.appendChild(b);
@@ -1526,7 +1579,7 @@ export function stepForward(h: ReaderHooks): void {
     if (r.ending && !save.endings.includes(r.ending)) {
       save.endings.push(r.ending);
     }
-    writeAutosave(localStorage, save);
+    persistAutosave(save, h.notify);
     h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
     h.open("title");
     return;
@@ -1535,7 +1588,7 @@ export function stepForward(h: ReaderHooks): void {
   save.position = skipLatches(router, r.pos, save.flags, (id) => recordEnding(id));
   if (!save.visited.includes(save.position.script)) save.visited.push(save.position.script);
   pushLog(router, save);
-  writeAutosave(localStorage, save);
+  persistAutosave(save, h.notify);
   h.onChange();
 }
 
@@ -2283,13 +2336,13 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
     if (audio.dataset.cue !== cue.url) start(cue.url, cue.loopUrl);
     if (cue.track !== undefined && save.bgm?.track !== cue.track) {
       save.bgm = { track: cue.track };
-      writeAutosave(localStorage, save);
+      writeAutosave(getBrowserStorage(), save);
     }
   } else if (cue.kind === "stop") {
     stop();
     if (save.bgm !== null) {
       save.bgm = null;
-      writeAutosave(localStorage, save);
+      writeAutosave(getBrowserStorage(), save);
     }
   }
   // sustain: leave the current track playing (engine inherits BGM across

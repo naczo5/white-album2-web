@@ -134,7 +134,7 @@ async function readLine(page) {
  * visit. Absorb that reload in a throwaway context so the scenario below
  * never races a navigation or collects its aborted module requests. */
 async function warmUp(browser, url) {
-  const context = await browser.newContext();
+  const context = await browser.newContext({ acceptDownloads: true });
   const page = await context.newPage();
   try {
     await page.route((u) => !u.pathname.startsWith("/@fs/") && u.pathname.includes("/data/"),
@@ -164,7 +164,7 @@ async function run(url) {
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
   await warmUp(browser, url);
-  const context = await browser.newContext();
+  const context = await browser.newContext({ acceptDownloads: true });
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -251,7 +251,7 @@ async function run(url) {
     const savedLine = seen[seen.length - 1];
     pass("advance", `${seen.length} lines stepped; at "${savedLine}"`);
 
-    // --- save a named slot ----------------------------------------------
+    // --- save a named slot (page 1 slot 01 + page 2 slot 11) -------------
     await page.locator('.reader [data-act="saves"]').click();
     await page.getByRole("heading", { name: "Save / Load" }).waitFor({ timeout: STEP_TIMEOUT });
     await page.locator('[data-save="0"]').click();
@@ -260,13 +260,54 @@ async function run(url) {
     await slotRow.waitFor({ timeout: STEP_TIMEOUT });
     pass("save slot", (await slotRow.innerText()).replace(/\s+/g, " ").trim());
 
-    // --- reload from disk, then load the slot ---------------------------
+    await page.locator('[data-slot-page="1"]').click();
+    await page.locator('[data-save="10"]').click();
+    await page.locator('[data-load="10"]').waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator('[data-slot-page="0"]').click();
+    pass("save slot page 2", "saved slot 11 on page 2");
+
+    // --- export full backup, clear browser storage, re-import ------------
+    await page.evaluate(() => {
+      localStorage.setItem("wa2web.fontSize", "23");
+      localStorage.setItem("wa2web.cc", "0");
+    });
+    const [dl] = await Promise.all([
+      page.waitForEvent("download", { timeout: STEP_TIMEOUT }),
+      page.locator("[data-backup-exp]").click(),
+    ]);
+    const backupFile = await dl.path();
+    if (!backupFile) throw new Error("full backup download produced no file");
+    if (!/^wa2web-backup-.*\.json$/.test(dl.suggestedFilename())) {
+      throw new Error(`unexpected backup filename: ${dl.suggestedFilename()}`);
+    }
+    pass("export full backup", dl.suggestedFilename());
+
+    // Wipe browser storage and reload to simulate a brand-new browser/device.
+    await page.evaluate(() => localStorage.clear());
     await page.reload({ waitUntil: "domcontentloaded", timeout: BOOT_TIMEOUT });
     await page.locator(".title-logo h1").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
     await page.waitForLoadState("networkidle");
     await page.getByRole("button", { name: "Save / Load" }).click();
     await page.getByRole("heading", { name: "Save / Load" }).waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator("[data-imp]").setInputFiles(backupFile);
+    await page.getByText(/Restored full backup/).waitFor({ timeout: STEP_TIMEOUT });
+    // Restoring a backup must keep the player on Save / Load, not yank them into the reader.
+    if ((await page.locator("#reader").count()) > 0) {
+      throw new Error("importing full backup unexpectedly navigated into the reader");
+    }
+    const restoredPrefs = await page.evaluate(() => ({
+      fontSize: localStorage.getItem("wa2web.fontSize"),
+      cc: localStorage.getItem("wa2web.cc"),
+    }));
+    if (restoredPrefs.fontSize !== "23" || restoredPrefs.cc !== "0") {
+      throw new Error(`settings were not restored from full backup: ${JSON.stringify(restoredPrefs)}`);
+    }
     await slotRow.waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator('[data-slot-page="1"]').click();
+    await page.locator('[data-load="10"]').waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator('[data-slot-page="0"]').click();
+    pass("import full backup", "restored multi-page slots + settings without leaving Save / Load");
+
     await page.locator('[data-load="0"]').click();
     await page.locator("#reader").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
     const restored = await readLine(page);

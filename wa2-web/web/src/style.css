@@ -796,6 +796,121 @@ h3::after {
   color: var(--ink);
 }
 
+.save-row button.primary {
+  border-color: var(--line-strong);
+  background: linear-gradient(180deg, rgb(32 126 138 / 0.72), rgb(11 54 66 / 0.9));
+  color: var(--ink);
+}
+
+.save-row button.primary:hover {
+  border-color: var(--cyan-soft);
+  background: linear-gradient(180deg, rgb(42 152 164 / 0.8), rgb(14 68 82 / 0.95));
+}
+
+.storage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.45rem 1.2rem;
+  margin: -0.9rem 0 1.4rem;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid var(--line-soft);
+  border-left: 2px solid rgb(82 227 221 / 0.45);
+  background: rgb(5 26 34 / 0.65);
+  color: var(--ink-dim);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.storage-bar b {
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.storage-bar .storage-ok {
+  color: var(--cyan-soft);
+}
+
+.storage-bar .storage-warn {
+  color: var(--gold);
+}
+
+.settings-backup-row {
+  margin: 0.7rem 0 0.2rem;
+}
+
+.slots-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.8rem;
+  margin-top: 1.5rem;
+}
+
+.slots-head h3 {
+  margin: 0;
+}
+
+.slots-range {
+  font-size: 0.74rem;
+  color: var(--ink-dim);
+  letter-spacing: 0.04em;
+}
+
+.slot-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.55rem 0 0.75rem;
+}
+
+.slot-pages button {
+  position: relative;
+  min-width: 2.35rem;
+  padding: 0.34rem 0.6rem;
+  border: 1px solid var(--line-soft);
+  background: rgb(5 26 34 / 0.65);
+  color: var(--ink-dim);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.slot-pages button:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.slot-pages button.active {
+  border-color: var(--cyan-soft);
+  background: linear-gradient(180deg, rgb(28 106 118 / 0.72), rgb(9 46 56 / 0.9));
+  color: var(--ink);
+}
+
+.slot-pages button.has-saves::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--cyan-soft);
+}
+
+.slot-pages button.has-corrupt::after {
+  background: var(--rose);
+}
+
+.slot-actions button.slot-del {
+  padding: 0.28rem 0.45rem;
+  color: var(--ink-dim);
+}
+
+.slot-actions button.slot-del:hover {
+  border-color: var(--rose);
+  color: var(--rose);
+}
+
 .slots {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr));

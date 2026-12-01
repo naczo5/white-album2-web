@@ -458,3 +458,50 @@ export interface SaveData {
    * metadata only: event anchors are translation-independent. */
   translation?: string;
 }
+
+/** Browser-wide user preferences persisted under `wa2web.*` keys. */
+export interface StoredSettings {
+  spoiler: boolean;
+  fontSize: number;
+  textSpeed: number; // chars/sec, 0 = instant
+  autoDelay: number; // ms, 0 = off
+  voiceVol: number; // 0..1
+  seVol: number; // 0..1; engine default se_vol = 195/255
+  bgmVol: number; // 0..1
+  /** Original `ero_voice`: play non-heroine voices during EroMode scenes. */
+  eroVoice: boolean;
+  skipRead: boolean; // true: Ctrl skips only already-read lines
+  dev: boolean; // dev mode: scene-jump buttons in the flowchart
+  unlockAllChoices: boolean; // bypass choice flag locks (e.g. Chiaki True)
+  /** Flowchart: unreached scene cards show a black plate instead of a
+   * blurred still (default on = no visual spoilers at all). */
+  hideUnrevealed: boolean;
+  /** Active alternative translation id ("" = pack default). */
+  translation: string;
+  /** Whether the player has already answered the first-run translation picker. */
+  translationPicked: boolean;
+  /** Movie subtitle toggle (`wa2web.cc`, default on). */
+  cc: boolean;
+}
+
+/** Complete portable backup of all browser data for transfer across browsers
+ * and devices: autosave, quick save, all manual slots, global profile,
+ * skip-read line history, imported PC saves, and all settings. */
+export interface FullBackupData {
+  kind: "wa2web-backup";
+  version: 1;
+  exportedAt: string;
+  /** Informational metadata about where the backup came from; restores
+   * always target the active namespace so backups travel across packs/hosts. */
+  source?: {
+    namespace: string;
+    demo?: boolean;
+  };
+  autosave: SaveData | null;
+  quicksave: SaveData | null;
+  slots: (SaveData | null)[];
+  profile: SysProfile | null;
+  readKeys: string[];
+  nativeImports: SaveData[];
+  settings: StoredSettings;
+}

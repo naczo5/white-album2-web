@@ -11,9 +11,10 @@
 .agents/
 skills-lock.json
 
-# Private hosting/release docs (kept locally, not tracked)
+# Private hosting/release/QA docs (kept locally, not tracked)
 /wa2-web/docs/HOSTING.md
 /wa2-web/docs/RELEASE.md
+/wa2-web/docs/QA.md
 
 # --- User-supplied / machine-generated: never commit ---
 # Original game + patch archives supplied by the user (BYOA)

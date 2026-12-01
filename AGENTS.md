@@ -28,6 +28,18 @@ at build time.
 4. **Parity gates must stay green.** Any parser/router/data change must pass
    the full gate table in `docs/QA.md` (pytest, vitest, tsc, check_flow,
    check_bnr_choices, simulate, MAO pin).
+5. **Storage and save compatibility is high priority.** Player saves,
+   profiles, read-line history, imported native saves, and settings in
+   `localStorage` (plus exported single-save and full-backup JSON files)
+   must never be broken or silently lost for current players. Never rename,
+   remove, or alter the format of existing storage keys
+   (`wa2web[.<ns>].{autosave,quicksave,slot.0..99,profile,read,native.imports,lastBackupAt}`
+   and `wa2web.{spoiler,fontSize,textSpeed,autoDelay,voiceVol,seVol,bgmVol,eroVoice,skipRead,dev,unlockAllChoices,hideUnrevealed,translation,translationPicked,cc}`)
+   without a backward-compatible, test-pinned migration. Every change that
+   touches saves, profiles, settings, read tracking, routing flags, or
+   namespaces MUST be explicitly verified (including round-trip, legacy
+   format loading, and quota/error handling tests in `web/src/engine/save.test.ts`)
+   to confirm it does not break storage for existing players.
 
 ## Layout
 

@@ -1,7 +1,23 @@
 import { loadManifest, voiceUrl, voiceUrlByKey } from "./engine/assets";
 import { Router, chapterOfScript, isExtraScenario } from "./engine/router";
-import { newSave, readAutosave, readProfile, readQuicksave, setSaveNamespace, storageKey, writeAutosave, writeProfile, writeQuicksave } from "./engine/save";
-import type { SaveData, SysProfile } from "./engine/types";
+import {
+  clampFont,
+  deserialize,
+  getBrowserStorage,
+  newSave,
+  readAutosave,
+  readProfile,
+  readQuicksave,
+  readStoredSettings,
+  setSaveNamespace,
+  storageKey,
+  writeAutosave,
+  writeProfile,
+  writeQuicksave,
+  writeStoredSettings,
+  type RestoreBackupResult,
+} from "./engine/save";
+import type { FullBackupData, SaveData, SysProfile } from "./engine/types";
 import {
   activeTranslationId,
   loadGameData,
@@ -17,9 +33,9 @@ import { renderFlowchart, sceneLabel } from "./ui/flowchart";
 import { playPreviewAudio, previewPlayingUrl, renderExtras, stopPreviewAudio } from "./ui/gallery";
 import { renderGuide, type GuideData } from "./ui/guide";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture } from "./engine/wheel";
-import { applySeVolume, armWheelCooldown, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, skipLatches, suspendAudio, toggleText } from "./ui/reader";
+import { applySeVolume, armWheelCooldown, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, skipLatches, suspendAudio, toggleText } from "./ui/reader";
 import { stopMovie } from "./ui/movie";
-import { applyProfileToRun, renderSaves } from "./ui/saves";
+import { applyProfileToRun, exportFullBackupAction, handleJsonImportFile, renderSaves, type BackupRestoredInfo } from "./ui/saves";
 import "./style.css";
 
 type Screen = "title" | "read" | "flow" | "guide" | "special" | "extras" | "saves" | "log" | "settings";
@@ -45,40 +61,22 @@ interface Settings {
   translation: string;
 }
 
-function safeStorageGet(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function storedNumber(key: string, fallback: number, min: number, max: number): number {
-  const raw = safeStorageGet(key);
-  const n = raw === null ? fallback : Number(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, n));
-}
+const initialSettings = readStoredSettings(getBrowserStorage());
 
 const settings: Settings = {
-  spoiler: safeStorageGet("wa2web.spoiler") === "1",
-  fontSize: clampFont(Number(safeStorageGet("wa2web.fontSize") ?? 18)),
-  textSpeed: storedNumber("wa2web.textSpeed", 45, 0, 120),
-  autoDelay: storedNumber("wa2web.autoDelay", 0, 0, 8000),
-  voiceVol: storedNumber("wa2web.voiceVol", 0.9, 0, 1),
-  seVol: storedNumber("wa2web.seVol", 195 / 255, 0, 1),
-  bgmVol: storedNumber("wa2web.bgmVol", 0.7, 0, 1),
-  // Original default is ero_voice=0 (play every voice); only an explicit
-  // "off" suppresses non-heroine voices in EroMode.
-  eroVoice: safeStorageGet("wa2web.eroVoice") !== "0",
-  skipRead: safeStorageGet("wa2web.skipRead") === "1",
-  dev: safeStorageGet("wa2web.dev") === "1",
-  unlockAllChoices: safeStorageGet("wa2web.unlockAllChoices") === "1",
-  // Default ON: unreached cards are black. Only an explicit "0" opts into
-  // the frosted (blurred) still.
-  hideUnrevealed: safeStorageGet("wa2web.hideUnrevealed") !== "0",
-  // Active alternative translation; resolved against the pack at boot.
-  translation: safeStorageGet("wa2web.translation") ?? "",
+  spoiler: initialSettings.spoiler,
+  fontSize: initialSettings.fontSize,
+  textSpeed: initialSettings.textSpeed,
+  autoDelay: initialSettings.autoDelay,
+  voiceVol: initialSettings.voiceVol,
+  seVol: initialSettings.seVol,
+  bgmVol: initialSettings.bgmVol,
+  eroVoice: initialSettings.eroVoice,
+  skipRead: initialSettings.skipRead,
+  dev: initialSettings.dev,
+  unlockAllChoices: initialSettings.unlockAllChoices,
+  hideUnrevealed: initialSettings.hideUnrevealed,
+  translation: initialSettings.translation,
 };
 
 let skipState = { active: false };
@@ -108,28 +106,7 @@ function toggleFullscreen(): void {
 }
 
 function persistSettings(): void {
-  try {
-    localStorage.setItem("wa2web.spoiler", settings.spoiler ? "1" : "0");
-    localStorage.setItem("wa2web.fontSize", String(settings.fontSize));
-    localStorage.setItem("wa2web.textSpeed", String(settings.textSpeed));
-    localStorage.setItem("wa2web.autoDelay", String(settings.autoDelay));
-    localStorage.setItem("wa2web.voiceVol", String(settings.voiceVol));
-    localStorage.setItem("wa2web.seVol", String(settings.seVol));
-    localStorage.setItem("wa2web.bgmVol", String(settings.bgmVol));
-    localStorage.setItem("wa2web.eroVoice", settings.eroVoice ? "1" : "0");
-    localStorage.setItem("wa2web.skipRead", settings.skipRead ? "1" : "0");
-    localStorage.setItem("wa2web.dev", settings.dev ? "1" : "0");
-    localStorage.setItem("wa2web.unlockAllChoices", settings.unlockAllChoices ? "1" : "0");
-    localStorage.setItem("wa2web.hideUnrevealed", settings.hideUnrevealed ? "1" : "0");
-    localStorage.setItem("wa2web.translation", settings.translation);
-  } catch {
-    /* settings are a convenience; the app still runs with in-memory values */
-  }
-}
-
-function clampFont(n: number): number {
-  if (!Number.isFinite(n)) return 18;
-  return Math.max(14, Math.min(26, Math.round(n)));
+  writeStoredSettings(getBrowserStorage(), { ...settings, translationPicked });
 }
 
 let data: GameData;
@@ -155,15 +132,11 @@ let translations: TranslationInfo[] = [];
 /** Active translation id ("" = pack default / demo). */
 let activeTranslation = "";
 /** Whether the player has already chosen a translation (ask once). */
-let translationPicked = safeStorageGet("wa2web.translationPicked") === "1";
+let translationPicked = initialSettings.translationPicked;
 
 function markTranslationPicked(): void {
   translationPicked = true;
-  try {
-    localStorage.setItem("wa2web.translationPicked", "1");
-  } catch {
-    /* settings are a convenience */
-  }
+  writeStoredSettings(getBrowserStorage(), { translationPicked: true });
 }
 
 /** Scene replay is a detached preview: the reader still autosaves BGM and
@@ -212,7 +185,98 @@ function endReplayAutosaveGuard(restore = true): void {
   }
   // Restore the live object too, not just the stored bytes: the title's
   // Continue path renders `save` directly.
-  save = snapshot ?? readAutosave(localStorage) ?? freshStart();
+  save = snapshot ?? readAutosave(getBrowserStorage()) ?? freshStart();
+}
+
+/** Real autosave to include in a full backup: during a detached scene replay,
+ * return the pre-replay autosave instead of the temporary replay preview. */
+function getAutosaveForBackup(): SaveData | null | undefined {
+  if (!replayGuardActive) return undefined;
+  if (replayAutosaveRaw) {
+    try {
+      return deserialize(replayAutosaveRaw);
+    } catch {
+      /* fall through to snapshot */
+    }
+  }
+  return replaySaveSnapshot;
+}
+
+/** Re-sync live in-memory state (profile, read set, settings, autosave) after
+ * restoring a full backup without forcing the player out of the current menu. */
+function handleBackupRestored(
+  backup: FullBackupData,
+  _result: RestoreBackupResult,
+): BackupRestoredInfo {
+  endReplayAutosaveGuard(false);
+
+  // Sync live global profile and router flags.
+  const storage = getBrowserStorage();
+  profile = readProfile(storage) ?? backup.profile;
+  router.setProfileGameFlags(profile?.gameFlags);
+
+  // Sync live skip-read set (replace cache so pre-restore lines do not linger).
+  const mergedRead = new Set<string>(backup.readKeys);
+  if (profile) {
+    for (const k of profile.readKeys) mergedRead.add(k);
+  }
+  replaceReadKeys(mergedRead);
+
+  // Sync live settings and apply immediate DOM/audio effects.
+  const nextTx = activeTranslationId(translations, backup.settings.translation);
+  const translationChanged = nextTx !== activeTranslation && translations.length > 1;
+  settings.spoiler = backup.settings.spoiler;
+  settings.fontSize = backup.settings.fontSize;
+  settings.textSpeed = backup.settings.textSpeed;
+  settings.autoDelay = backup.settings.autoDelay;
+  settings.voiceVol = backup.settings.voiceVol;
+  settings.seVol = backup.settings.seVol;
+  settings.bgmVol = backup.settings.bgmVol;
+  settings.eroVoice = backup.settings.eroVoice;
+  settings.skipRead = backup.settings.skipRead;
+  settings.dev = backup.settings.dev;
+  settings.unlockAllChoices = backup.settings.unlockAllChoices;
+  settings.hideUnrevealed = backup.settings.hideUnrevealed;
+  settings.translation = nextTx;
+  translationPicked = backup.settings.translationPicked;
+  if (nextTx !== backup.settings.translation) {
+    // Keep stored translation honest if the target pack does not offer the old id.
+    writeStoredSettings(storage, { translation: nextTx });
+  }
+  applySettings();
+  router.setUnlockAllChoices(settings.unlockAllChoices);
+  applySeVolume(settings.seVol);
+  const voiceEl = document.getElementById("voice") as HTMLAudioElement | null;
+  if (voiceEl) voiceEl.volume = settings.voiceVol;
+  const bgmEl = document.getElementById("bgm") as HTMLAudioElement | null;
+  if (bgmEl) bgmEl.volume = settings.bgmVol;
+
+  // Sync live `save` with the restored autosave (without jumping into reader).
+  const auto = data.demo ? null : (readAutosave(storage) ?? backup.autosave);
+  if (auto) {
+    const sc = router.scripts.get(auto.position.script);
+    if (sc && auto.position.event < sc.events.length) {
+      save = auto;
+    } else {
+      save = freshStart();
+    }
+  } else {
+    save = freshStart();
+  }
+  if (!save.visited.includes(save.position.script)) save.visited.push(save.position.script);
+  applyProfileToRun(save, profile);
+  if (!save.flags.cfg || save.flags.cfg.script !== save.position.script) {
+    save.position = router.seek(save.position, save.flags, save.picks);
+  }
+  save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
+  pushLog(router, save);
+  stopMovie();
+  resetSkip();
+  resetPaintState();
+  resetAudioCursors();
+  clearSkipFlags();
+
+  return { translationChanged };
 }
 
 /** Stable short id for save-key namespacing (FNV-1a). */
@@ -240,7 +304,15 @@ const GATE_SLOT_NAMES: Record<string, string> = {
 };
 
 function recordRunEnding(id: string): void {
-  if (id && save && !save.endings.includes(id)) save.endings.push(id);
+  if (!id) return;
+  if (save && !save.endings.includes(id)) save.endings.push(id);
+  if (!data?.demo) {
+    const p = ensureProfile();
+    if (!p.endings.includes(id)) {
+      p.endings.push(id);
+      writeProfile(getBrowserStorage(), p);
+    }
+  }
 }
 
 /** Lazily materialize the global profile. A run can unlock endings, CGs,
@@ -294,7 +366,7 @@ function recordGameFlag(id: number, val: number): void {
     const ero = id - 300;
     if (!p.ero.includes(ero)) p.ero.push(ero);
   }
-  writeProfile(localStorage, p);
+  writeProfile(getBrowserStorage(), p);
   router.setProfileGameFlags(p.gameFlags);
 }
 
@@ -305,7 +377,7 @@ function recordCg(id: number): void {
   const p = ensureProfile();
   if (p.cg.includes(id)) return;
   p.cg.push(id);
-  writeProfile(localStorage, p);
+  writeProfile(getBrowserStorage(), p);
 }
 
 async function boot(): Promise<void> {
@@ -337,7 +409,7 @@ async function boot(): Promise<void> {
   // Global progress (Sys.sav import) is stored under the same namespace and
   // is independent of any run save: load it once, seed the read set so
   // skip-read honours imported lines, and keep it live for the screens.
-  profile = readProfile(localStorage);
+  profile = readProfile(getBrowserStorage());
   if (profile && profile.readKeys.length > 0) ingestReadKeys(profile.readKeys);
   router = new Router(data.scenarios, data.flow, data.links, data.terminals, {
     cfg: data.cfg,
@@ -381,7 +453,7 @@ async function boot(): Promise<void> {
       /* LUTs optional: CSS fallback covers named filters */
     }
   }
-  const auto = data.demo ? null : readAutosave(localStorage);
+  const auto = data.demo ? null : readAutosave(getBrowserStorage());
   if (auto) {
     const autoScript = router.scripts.get(auto.position.script);
     if (autoScript && auto.position.event < autoScript.events.length) {
@@ -570,7 +642,7 @@ function beginNewGame(): void {
   endReplayAutosaveGuard(false);
   save = freshStart();
   save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
-  writeAutosave(localStorage, save);
+  writeAutosave(getBrowserStorage(), save);
   resetPaintState();
   resetAudioCursors();
   backTo = "title";
@@ -684,7 +756,7 @@ function loadSaveIntoGame(next: SaveData): void {
   // A loaded run still sees the global profile's visited/endings union.
   applyProfileToRun(save, profile);
   pushLog(router, save);
-  writeAutosave(localStorage, save);
+  writeAutosave(getBrowserStorage(), save);
   stopMovie();
   resetSkip();
   resetPaintState();
@@ -695,12 +767,12 @@ function loadSaveIntoGame(next: SaveData): void {
 }
 
 function quickSave(): void {
-  if (writeQuicksave(localStorage, save)) notify("Quick saved.");
+  if (writeQuicksave(getBrowserStorage(), save)) notify("Quick saved.");
   else notify("Browser storage is full or unavailable; quick save failed.");
 }
 
 function quickLoad(): void {
-  const q = readQuicksave(localStorage);
+  const q = readQuicksave(getBrowserStorage());
   if (!q) {
     notify("No quick save yet.");
     return;
@@ -826,7 +898,7 @@ const SCREEN_TITLES: Record<Screen, string> = {
 function render(): void {
   document.title = SCREEN_TITLES[screen] ?? SCREEN_TITLES.title;
   if (screen === "title") {
-    const autoNow = data.demo ? null : readAutosave(localStorage);
+    const autoNow = data.demo ? null : readAutosave(getBrowserStorage());
     const autoScript = autoNow ? router.scripts.get(autoNow.position.script) : null;
     const hasContinue = !!autoNow && !!autoScript && autoNow.position.event < autoScript.events.length;
     const at = hasContinue ? autoNow! : save;
@@ -943,7 +1015,7 @@ function render(): void {
         save.visited.push(script);
         save.position = router.seek(save.position, save.flags, save.picks);
         save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
-        writeAutosave(localStorage, save);
+        writeAutosave(getBrowserStorage(), save);
         resetPaintState();
         resetAudioCursors();
         backTo = "flow";
@@ -1038,7 +1110,7 @@ function render(): void {
         save.visited.push(id);
         save.position = router.seek(save.position, save.flags, save.picks);
         save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
-        writeAutosave(localStorage, save);
+        writeAutosave(getBrowserStorage(), save);
         resetPaintState();
         resetAudioCursors();
         backTo = "special";
@@ -1058,6 +1130,7 @@ function render(): void {
     renderSaves(app.querySelector(".screen") as HTMLElement, {
       router,
       save,
+      demo: data.demo,
       sysSlots: data.sysSlots,
       flow: data.flow,
       bnr: data.bnr,
@@ -1069,10 +1142,12 @@ function render(): void {
         return np;
       },
       dev: settings.dev,
+      getAutosaveForBackup,
+      onBackupRestored: handleBackupRestored,
       onProfileChange: (p) => {
         profile = p;
         router.setProfileGameFlags(profile?.gameFlags);
-        if (applyProfileToRun(save, profile)) writeAutosave(localStorage, save);
+        if (applyProfileToRun(save, profile)) writeAutosave(getBrowserStorage(), save);
       },
       onLoad: loadSaveIntoGame,
       onBack: () => go(backTo),
@@ -1212,6 +1287,16 @@ function render(): void {
         </section>
 
         <section class="settings-group">
+          <h3>Data &amp; backups</h3>
+          <p class="setting-note">Browser storage can be cleared when switching devices or clearing site data. Export a full backup file to keep all save slots, autosave, quick save, global profile, read history, and settings together.</p>
+          <div class="save-row settings-backup-row">
+            <button type="button" id="set-backup-exp" class="primary">Export full backup</button>
+            <button type="button" id="set-backup-imp-trigger">Import backup / JSON</button>
+            <input type="file" id="set-backup-imp" accept="application/json,.json" hidden>
+          </div>
+        </section>
+
+        <section class="settings-group">
           <h3>Controls</h3>
           <dl class="controls-list">
             <div class="control-row">
@@ -1264,7 +1349,7 @@ function render(): void {
     const sp = app.querySelector("#sp") as HTMLInputElement;
     sp.onchange = () => {
       settings.spoiler = sp.checked;
-      localStorage.setItem("wa2web.spoiler", sp.checked ? "1" : "0");
+      persistSettings();
     };
     const hu = app.querySelector("#hu") as HTMLInputElement;
     hu.onchange = () => {
@@ -1342,6 +1427,33 @@ function render(): void {
       settings.eroVoice = !ev.checked;
       persistSettings();
     };
+    app.querySelector("#set-backup-exp")?.addEventListener("click", () => {
+      exportFullBackupAction({
+        demo: data.demo,
+        profile,
+        autosaveOverride: getAutosaveForBackup(),
+        notify,
+      });
+    });
+    const setImp = app.querySelector("#set-backup-imp") as HTMLInputElement | null;
+    app.querySelector("#set-backup-imp-trigger")?.addEventListener("click", () => setImp?.click());
+    setImp?.addEventListener("change", () => {
+      const f = setImp.files?.[0];
+      setImp.value = "";
+      if (!f) return;
+      handleJsonImportFile(
+        f,
+        {
+          router,
+          demo: data.demo,
+          profile,
+          onLoad: loadSaveIntoGame,
+          onBackupRestored: handleBackupRestored,
+          notify,
+        },
+        () => render(),
+      );
+    });
     app.querySelector("#back")?.addEventListener("click", () => go(backTo));
     return;
   }

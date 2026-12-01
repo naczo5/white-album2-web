@@ -2,7 +2,7 @@
 // skip-read, and why the cache must be keyed by the namespaced storage key.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { eroVoiceAllowed, ingestReadKeys, isForwardPresentationStep, resolveModes } from "./reader";
+import { eroVoiceAllowed, flushReadKeys, getReadKeys, ingestReadKeys, isForwardPresentationStep, replaceReadKeys, resolveModes } from "./reader";
 import { setSaveNamespace, storageKey } from "../engine/save";
 
 function memoryStorage() {
@@ -96,6 +96,25 @@ describe("ingestReadKeys", () => {
     const res = ingestReadKeys(["1002:0"]);
     expect(res.added).toBe(1);
     expect(res.persisted).toBe(false);
+  });
+
+  it("replaces and snapshots read keys cleanly for full backup export/restore", () => {
+    const { storage, store } = memoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    setSaveNamespace("pack-replace");
+    ingestReadKeys(["1001:0", "1001:1"]);
+    expect(getReadKeys().sort()).toEqual(["1001:0", "1001:1"]);
+    expect(flushReadKeys()).toBe(true);
+
+    // Replacing drops pre-restore keys from both memory and storage.
+    expect(replaceReadKeys(["2019:5"])).toBe(true);
+    expect(getReadKeys()).toEqual(["2019:5"]);
+    expect(JSON.parse(store.get(storageKey("read"))!)).toEqual(["2019:5"]);
+
+    // Replacing with an empty set removes the storage key cleanly.
+    expect(replaceReadKeys([])).toBe(true);
+    expect(getReadKeys()).toEqual([]);
+    expect(store.has(storageKey("read"))).toBe(false);
   });
 });
 
