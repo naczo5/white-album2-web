@@ -67,11 +67,16 @@
 html {
   color-scheme: dark;
   background: var(--night-0);
+  /* Pull-to-refresh: a downward drag at the top of a screen must not reload
+   * the player (that used to drop an unsaved scene), and the chart's own
+   * scrollers must not chain the gesture into the page either. */
+  overscroll-behavior-y: contain;
 }
 
 body {
   margin: 0;
   min-height: 100dvh;
+  overscroll-behavior-y: contain;
   color: var(--ink);
   font-family: var(--font-body);
   font-size: var(--fontsize);
@@ -111,6 +116,9 @@ body::before {
  * a desktop. Black bars are part of the presentation, not a stray page. */
 body:has(.reader) {
   background: #010b0f;
+  /* The reader owns every gesture: no page bounce, no pull-to-refresh
+   * underneath the stage while a scene is being read. */
+  overscroll-behavior: none;
 }
 
 body:has(.reader)::before {
@@ -125,6 +133,17 @@ body:has(.reader)::before {
 ::selection {
   background: rgb(82 227 221 / 0.32);
   color: #fff;
+}
+
+/* Touch ergonomics: no grey/cyan flash over the art on tap, and no 300 ms
+ * double-tap delay before a button responds. Pinch-zoom stays available on
+ * the CG overlay (see `.cg-overlay img`). */
+button,
+a,
+.fc-node,
+.cg-cell {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 /* Thin theme-matched scrollbars. */
@@ -441,9 +460,12 @@ code {
 
 .title-foot {
   position: absolute;
-  left: clamp(2.5rem, 7vw, 6.5rem);
-  right: clamp(2.5rem, 7vw, 6.5rem);
-  bottom: clamp(1.1rem, 3vh, 2rem);
+  /* The footnote row is pinned to the frame edge, so it pads itself: on a
+   * notched phone the home indicator and the rounded corners sit exactly
+   * where these links are. */
+  left: calc(var(--safe-l) + clamp(2.5rem, 7vw, 6.5rem));
+  right: calc(var(--safe-r) + clamp(2.5rem, 7vw, 6.5rem));
+  bottom: calc(var(--safe-b) + clamp(1.1rem, 3vh, 2rem));
   z-index: 2;
   display: flex;
   justify-content: space-between;
@@ -839,6 +861,106 @@ h3::after {
   margin: 0.7rem 0 0.2rem;
 }
 
+/* PWA rows in Settings: install, update, and the offline story cache.
+ * They read as one family with `.settings-backup-row` and `.storage-bar` —
+ * same thin aqua rule, same dark glass — so a phone user sees one
+ * "app management" block instead of three unrelated widgets. */
+.pwa-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem 0.9rem;
+  margin: 0.7rem 0 0.2rem;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid var(--line-soft);
+  border-left: 2px solid rgb(82 227 221 / 0.45);
+  background: rgb(5 26 34 / 0.65);
+  color: var(--ink-dim);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.pwa-status b {
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.pwa-status .pwa-ok {
+  color: var(--cyan-soft);
+}
+
+.pwa-status .pwa-warn {
+  color: var(--gold);
+}
+
+.pwa-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.55rem 0 0.2rem;
+}
+
+.pwa-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.35rem;
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgb(18 80 93 / 0.55), rgb(6 32 41 / 0.8));
+  color: var(--ink-soft);
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  cursor: pointer;
+  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+}
+
+.pwa-actions button:hover,
+.pwa-actions button:focus-visible {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.pwa-actions button:active {
+  background: linear-gradient(180deg, rgb(24 110 124 / 0.6), rgb(8 44 54 / 0.85));
+}
+
+.pwa-actions button[disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Cache download progress: one thin rule under the row, same gradient as
+ * the reader's scene progress bar. */
+.pwa-progress {
+  position: relative;
+  height: 3px;
+  margin: 0.35rem 0 0.9rem;
+  background: rgb(126 238 233 / 0.1);
+  overflow: hidden;
+}
+
+.pwa-progress i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, var(--cyan-deep), var(--cyan));
+  box-shadow: 0 0 10px rgb(82 227 221 / 0.45);
+  transition: width 240ms ease;
+}
+
+.pwa-progress.done i {
+  background: linear-gradient(90deg, var(--cyan), var(--cyan-soft));
+}
+
+/* iOS has no install prompt: the only path is Share → Add to Home Screen,
+ * so the note names it instead of pretending a button exists. */
+.setting-note.pwa-ios-note {
+  margin: 0.15rem 0 0.8rem;
+  padding-left: 0.6rem;
+  border-left: 1px solid rgb(126 238 233 / 0.2);
+}
+
 .slots-head {
   display: flex;
   align-items: baseline;
@@ -1053,16 +1175,92 @@ h3::after {
 /* Flowchart                                                           */
 /* ------------------------------------------------------------------ */
 
+/* Zoom / recenter bar, right-aligned above the chart so the buttons sit
+ * under the thumb of a one-handed phone hold. */
+.fc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.3rem;
+  margin: 0.9rem 0 0.35rem;
+}
+
+.fc-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.35rem;
+  min-height: 2rem;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgb(18 80 93 / 0.5), rgb(6 32 41 / 0.72));
+  color: var(--ink-soft);
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  cursor: pointer;
+  clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
+}
+
+.fc-toolbar button:hover,
+.fc-toolbar button:focus-visible {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.fc-toolbar button:active {
+  border-color: var(--cyan-soft);
+  background: linear-gradient(180deg, rgb(32 126 138 / 0.72), rgb(11 54 66 / 0.9));
+  color: var(--ink);
+}
+
+/* Reset doubles as the zoom readout: the number is the current scale, and
+ * tapping it returns to 100% with the current scene re-centred. */
+.fc-toolbar button[data-fc-zoom="reset"] {
+  min-width: 3.4rem;
+  border-color: var(--line-soft);
+  background: rgb(5 26 34 / 0.65);
+  color: var(--ink-dim);
+}
+
+/* The readout's own states: the shared rules above are the same specificity,
+ * and this block comes later, so they would never reach it otherwise. */
+.fc-toolbar button[data-fc-zoom="reset"]:hover,
+.fc-toolbar button[data-fc-zoom="reset"]:focus-visible {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.fc-toolbar button[data-fc-zoom="reset"]:active {
+  border-color: var(--cyan-soft);
+  background: linear-gradient(180deg, rgb(32 126 138 / 0.72), rgb(11 54 66 / 0.9));
+  color: var(--ink);
+}
+
+.fc-zoom-val {
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
 .fc-wrap {
   position: relative;
   overflow: auto;
-  max-height: 64vh;
+  /* dvh: the chart must fit between the toolbar and the phone's browser
+   * chrome, which changes height as that chrome collapses. */
+  max-height: 64dvh;
   margin: 0.8rem 0 1rem;
   border: 1px solid var(--line);
   background:
     radial-gradient(120% 90% at 70% 0%, rgb(18 90 104 / 0.22), transparent 62%),
     linear-gradient(180deg, #051e27, #03151c);
   box-shadow: inset 0 0 80px rgb(0 0 0 / 0.35);
+  /* The chart pans on its own; a pinch zooms the route instead of the page. */
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y pinch-zoom;
 }
 
 .fc-svg {
@@ -1140,6 +1338,16 @@ h3::after {
   /* Cursor hiding is scoped to the reader: menus must always show it. */
   --reader-cursor: auto;
   cursor: var(--reader-cursor);
+  /* The reader owns swipe and hold gestures directly; scrollable panes below
+   * re-enable vertical panning so long lines and choices still scroll. */
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.textbox-scroll,
+.reader-bottom,
+.choices {
+  touch-action: pan-y;
 }
 
 /* Idle: the cursor steps out of the frame and the chrome dims, leaving the
@@ -1533,6 +1741,14 @@ h3::after {
   color: var(--gold);
 }
 
+/* Skip running (held Ctrl or the dock toggle): a filled gold chip reads as
+ * "on" against the glass strip without moving any neighbouring button. */
+.hud-btns button.skip-active {
+  background: linear-gradient(180deg, rgb(240 220 154 / 0.22), rgb(240 220 154 / 0.1));
+  color: var(--gold);
+  box-shadow: inset 0 0 0 1px rgb(240 220 154 / 0.45);
+}
+
 .reader-bottom {
   position: absolute;
   left: 0;
@@ -1708,7 +1924,10 @@ ruby rt {
   flex-direction: column;
   gap: 0.42rem;
   width: min(100%, 780px);
-  max-height: 42vh;
+  /* dvh: the choice list is the one element that can overflow a phone
+   * viewport, and it must scroll inside the reader instead of pushing the
+   * plate off the stage. */
+  max-height: 42dvh;
   margin: 0 auto;
   overflow: auto;
   pointer-events: auto;
@@ -2389,7 +2608,9 @@ ruby rt {
 
 .log {
   max-width: 860px;
-  max-height: 72vh;
+  /* dvh, not vh: on a phone the browser chrome collapses, and a 72vh
+   * backlog ends below the visible band (its last line unreadable). */
+  max-height: 72dvh;
   overflow: auto;
   padding-right: 0.4rem;
 }
@@ -2629,6 +2850,9 @@ ruby rt {
   object-fit: contain;
   border: 1px solid var(--line);
   box-shadow: 0 24px 90px rgb(0 0 0 / 0.72);
+  /* A CG is the one place a pinch should magnify the art itself rather
+   * than the page; double-tap zoom stays off (tap closes nothing here). */
+  touch-action: pinch-zoom;
 }
 
 .cg-overlay-close {
@@ -2790,7 +3014,9 @@ ruby rt {
 #toast {
   position: fixed;
   left: 50%;
-  bottom: 1.4rem;
+  /* Clear of the home indicator: a toast sitting on var(--safe-b) alone was
+   * half under it on iPhones. */
+  bottom: calc(var(--safe-b) + 1.4rem);
   z-index: 200;
   transform: translateX(-50%) translateY(8px);
   max-width: min(92vw, 520px);
@@ -2930,6 +3156,7 @@ ruby rt {
   .title-foot {
     left: calc(var(--safe-l) + 1.25rem);
     right: calc(var(--safe-r) + 1.25rem);
+    bottom: calc(var(--safe-b) + clamp(1.1rem, 3vh, 2rem));
     flex-direction: column;
     gap: 0.2rem;
   }
@@ -3032,6 +3259,10 @@ ruby rt {
     padding: 0.5rem 0.8rem;
   }
 
+  .hud-btns > .hud-more button[hidden] {
+    display: none;
+  }
+
   .hud-btns > .hud-more button:first-child {
     border-top: 0;
   }
@@ -3088,7 +3319,7 @@ ruby rt {
   }
 
   .choices {
-    max-height: 40vh;
+    max-height: 40dvh;
   }
 }
 
@@ -3097,6 +3328,78 @@ ruby rt {
 @media (hover: none) and (pointer: coarse) {
   .advance-hint {
     display: none;
+  }
+
+  /* 40-44 px is the comfortable thumb target. Every primary action in a
+   * screen body gets it: the dock, the back button, the save/import row,
+   * the slot pager and row actions, the extras tabs and transports, the
+   * backlog voice replay, the chart zoom bar and the translation chooser. */
+  .back,
+  .save-row button,
+  .import,
+  .slot-pages button,
+  .slot-actions button,
+  .extras-tab,
+  .track-play,
+  .scene-play,
+  .log-voice,
+  .fc-toolbar button,
+  .tx-pick,
+  .tx-cancel,
+  .menu button {
+    min-height: 44px;
+  }
+
+  .back,
+  .save-row button,
+  .import {
+    padding-top: 0.6rem;
+    padding-bottom: 0.6rem;
+  }
+
+  .slot-pages button,
+  .slot-actions button {
+    padding: 0.5rem 0.7rem;
+  }
+
+  .log-voice {
+    width: 2.4rem;
+    height: 2.4rem;
+    margin-right: 0.55rem;
+  }
+
+  .track-play,
+  .scene-play {
+    padding: 0.55rem 1rem;
+  }
+
+  /* Range sliders: a 2 px track with a 12 px thumb is unusable with a
+   * fingertip. The hit box grows to 36 px and the thumb to 22 px; the
+   * -10 px offset is half the thumb minus half the 2 px track, which is what
+   * keeps the thumb centred instead of riding above the line. */
+  .setting input[type="range"] {
+    height: 36px;
+  }
+
+  .setting input[type="range"]::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+    margin-top: -10px;
+  }
+
+  .setting input[type="range"]::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+  }
+
+  .setting input[type="checkbox"] {
+    width: 26px;
+    height: 26px;
+  }
+
+  .setting input[type="checkbox"]:checked::after {
+    left: 9px;
+    top: 4px;
   }
 
   .hud-btns button {
@@ -3171,8 +3474,13 @@ ruby rt {
     pointer-events: auto;
   }
 
+  /* The location line yields space; the dock never does. A 34vw cap plus a
+   * non-shrinking dock used to push "Auto / Skip / Log / Save / More" into
+   * the frame edge on a 360 px phone. */
   .reader-where {
-    max-width: 34vw;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3184,6 +3492,10 @@ ruby rt {
 
   /* Keep the dock a single row on a phone; the secondary actions live
    * behind "More" (Save/Q.Save included, never removed). */
+  .hud-btns {
+    flex-shrink: 0;
+  }
+
   .hud-btns button {
     min-height: 2.5rem;
     padding: 0.42rem 0.5rem;
@@ -3195,11 +3507,18 @@ ruby rt {
      * needs a fixed size and a ceiling: without one a 1000-character line
      * grows past the viewport and its first line is unreachable. Cap against
      * the viewport minus the sticky stage, then let `.textbox-scroll` scroll. */
-    height: clamp(9.5rem, 26dvh, 12.5rem);
-    max-height: calc(100dvh - 46dvh - 7rem);
+    height: clamp(10.5rem, 34dvh, 18rem);
+    max-height: calc(100dvh - 46dvh - 5.5rem);
     font-size: clamp(0.95rem, var(--fontsize), 1.7rem);
     line-height: 1.85;
     min-height: 0;
+  }
+
+  /* A choice prompt is a caption, not a dialogue plate: it stays as tall as
+   * its own text instead of reserving a third of the screen. */
+  .textbox.prompt-only {
+    height: auto;
+    max-height: calc(100dvh - 46dvh - 5.5rem);
   }
 
   /* Keep the inner scroller (never `visible`): the plate is the mask
@@ -3281,6 +3600,78 @@ ruby rt {
   }
 }
 
+/* ---- Touch hover ---------------------------------------------------- */
+
+/* A tap latches `:hover` on a touch device until something else is tapped,
+ * so the cyan hover paint stayed stuck on the last pressed dock button, the
+ * chosen dialogue row and the last menu entry — it read as "still selected"
+ * then as a rendering bug. Here the hover paint is neutralised and replaced
+ * with `:active` feedback, which ends when the finger lifts. Keyboard focus
+ * rules are untouched: `:focus-visible` never matches a tap. */
+@media (hover: none) {
+  .hud-btns button:hover {
+    color: var(--ink-soft);
+    background: transparent;
+  }
+
+  /* Re-asserted after the reset above: a latched tap-hover would otherwise
+   * wipe the "on" chip the moment Skip was tapped. */
+  .hud-btns button.skip-active {
+    color: var(--gold);
+    background: linear-gradient(180deg, rgb(240 220 154 / 0.22), rgb(240 220 154 / 0.1));
+  }
+
+  .hud-btns button:active {
+    color: #052027;
+    background: var(--cyan);
+  }
+
+  /* Auto and Skip are "on" until toggled off: their press feedback stays
+   * gold so a tap never looks like it turned them off. */
+  .hud-btns button.active:active,
+  .hud-btns button.skip-active:active {
+    color: var(--gold);
+    background: rgb(240 220 154 / 0.24);
+  }
+
+  .menu button:hover {
+    color: var(--ink-soft);
+    background: transparent;
+    padding-left: 1.9rem;
+  }
+
+  .menu button:hover::before {
+    opacity: 0;
+    transform: translateY(-50%) translateX(-4px);
+  }
+
+  .menu button:active {
+    color: var(--ink);
+    background: linear-gradient(90deg, rgb(82 227 221 / 0.16), transparent 72%);
+    padding-left: 2.25rem;
+  }
+
+  .menu button:active::before {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0);
+  }
+
+  .choice-btn:hover:not(:disabled) {
+    border-color: rgb(150 244 240 / 0.5);
+    color: var(--ink);
+    background:
+      linear-gradient(100deg, rgb(82 227 221 / 0.12), transparent 46%),
+      linear-gradient(180deg, rgb(10 58 70 / 0.94), rgb(5 30 39 / 0.94));
+  }
+
+  .choice-btn:active:not(:disabled) {
+    border-color: var(--cyan-soft);
+    color: #042126;
+    background:
+      linear-gradient(100deg, rgb(183 250 245 / 0.9), rgb(82 227 221 / 0.94) 58%, rgb(20 150 160 / 0.94));
+  }
+}
+
 /* ---- Translation chooser (new game) + settings entry ---- */
 
 .tx-modal {
@@ -3290,14 +3681,22 @@ ruby rt {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 4vh 1.2rem;
+  /* Full-bleed overlay: it must clear the notch and the home indicator, or
+   * the last card sits under the bar on a phone. */
+  padding:
+    calc(var(--safe-t) + 4vh)
+    calc(var(--safe-r) + 1.2rem)
+    calc(var(--safe-b) + 4vh)
+    calc(var(--safe-l) + 1.2rem);
   background: rgb(4 8 14 / 0.78);
   backdrop-filter: blur(3px);
 }
 
 .tx-panel {
   width: min(780px, 100%);
-  max-height: 92vh;
+  /* dvh: the panel is the scroll container, so its cap has to follow the
+   * collapsing browser chrome, not the static layout viewport. */
+  max-height: 90dvh;
   overflow: auto;
   padding: 1.6rem 1.8rem 1.4rem;
   background: linear-gradient(180deg, rgb(12 20 30 / 0.98), rgb(8 13 21 / 0.98));

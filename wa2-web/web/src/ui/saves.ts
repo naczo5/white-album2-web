@@ -613,7 +613,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
       <button data-imp-trigger>Import backup / JSON</button>
       <input type="file" data-imp accept="application/json,.json" hidden>
       <button data-native-trigger>Import PC saves (.sav)</button>
-      <input type="file" data-native-imp accept=".sav" multiple hidden>
+      <input type="file" data-native-imp accept=".sav,.SAV,application/octet-stream" multiple hidden>
     </div>
     <p class="storage-bar">
       <span><b>Browser storage:</b> ${escapeHtml(summaryBits.join(" · "))}</span>
