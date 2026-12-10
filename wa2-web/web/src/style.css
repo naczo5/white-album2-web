@@ -1342,6 +1342,7 @@ h3::after {
    * re-enable vertical panning so long lines and choices still scroll. */
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
 }
 
 .textbox-scroll,

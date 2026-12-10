@@ -156,6 +156,10 @@ let observer: ResizeObserver | null = null;
 const touchTracker = createTouchTracker();
 /** Pending hold-skip timer, armed from `nextHoldDeadline()`. */
 let touchHoldTimer: number | null = null;
+/** Track active/recent touch pointers so mobile long-press `contextmenu`
+ * suppresses the OS menu without triggering desktop right-click hide-text. */
+let activeTouchPointers = new Set<number>();
+let lastTouchAt = -Infinity;
 
 // .AMP color-grade LUTs (sepia/nega/night/...) mapped to CSS filters.
 // Unknown filters render unfiltered (logged once in console).
@@ -711,6 +715,7 @@ function clearTouchHoldTimer(): void {
  * A running hold-skip is ended here, so main.ts can never be left skipping. */
 function cancelTouchGesture(): void {
   clearTouchHoldTimer();
+  activeTouchPointers.clear();
   dispatchTouchActions(touchTracker.onCancel());
 }
 
@@ -741,6 +746,8 @@ function wireTouchGestures(el: HTMLElement): void {
   });
   el.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "touch") return;
+    activeTouchPointers.add(e.pointerId);
+    lastTouchAt = performance.now();
     if (moviePlaying()) {
       cancelTouchGesture();
       return;
@@ -776,6 +783,8 @@ function wireTouchGestures(el: HTMLElement): void {
   }, { passive: true });
   el.addEventListener("pointerup", (e) => {
     if (e.pointerType !== "touch") return;
+    activeTouchPointers.delete(e.pointerId);
+    lastTouchAt = performance.now();
     // A film owns the stage: close the gesture without a reader action, but
     // a hold-skip that is still running must still receive its end.
     if (moviePlaying()) {
@@ -1164,12 +1173,18 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       advanceHandler?.();
     });
     // Right-click hides/shows the dialogue plate (original default Right-Click
-    // Action = Hide Text), cancelling any active skip toggle.
+    // Action = Hide Text), cancelling any active skip toggle. Mobile browsers
+    // also synthesize `contextmenu` on long-press (~500 ms): suppress the OS
+    // menu there, but never toggle hide-text so hold-to-skip can fire cleanly.
     el.addEventListener("contextmenu", (e) => {
       if (moviePlaying()) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, select, textarea")) return;
       e.preventDefault();
+      const pointerType = (e as MouseEvent & { pointerType?: string }).pointerType;
+      if (pointerType === "touch" || activeTouchPointers.size > 0 || performance.now() - lastTouchAt < 800) {
+        return;
+      }
       curHooks?.onManualInput?.();
       toggleText(el.querySelector(".reader") as HTMLElement);
     });
