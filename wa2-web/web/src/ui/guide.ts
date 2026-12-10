@@ -24,6 +24,7 @@
 import type { FlowData, SaveData, Scenario, SysProfile } from "../engine/types";
 import { displayDate, plainText } from "../engine/text";
 import { optionSeen } from "./flowchart";
+import { t } from "./i18n";
 
 export interface GuideData {
   endings: {
@@ -246,7 +247,7 @@ export function renderGuide(
   }
   for (const e of byId.values()) ordered.push(e);
 
-  let html = `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div><h2>Guide</h2>
+  let html = `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>${escapeHtml(t("back"))}</button></div><header class="screen-head"><div><h2>${escapeHtml(t("menuGuide"))}</h2>
     <p class="screen-sub">Follow the choices in order, top to bottom, for the
     ending you want. Dates match the in-game calendar and ◆ marks a
     suggested save point. Option wording follows the translation you
@@ -266,11 +267,11 @@ export function renderGuide(
     const got = gotEndings.has(e.id);
     const badgeCls = e.status === "EXPERT_SOURCED" ? "ok" : "warn";
     const badgeTitle = e.status === "EXPERT_SOURCED"
-      ? "Sourced from walkthrough consensus + engine text"
-      : "Needs in-game verification before trusting";
+      ? t("guideConsensus")
+      : t("guideNeedsVerify");
     html += `<section class="guide-route" id="guide-route-${escapeHtml(e.id)}">`;
-    html += `<h3>${escapeHtml(e.name)}${got ? ' <span class="badge ok">seen</span>' : ""} `
-      + `<span class="badge ${badgeCls}" title="${badgeTitle}">${e.status === "EXPERT_SOURCED" ? "sourced" : "unverified"}</span></h3>`;
+    html += `<h3>${escapeHtml(e.name)}${got ? ` <span class="badge ok">${escapeHtml(t("guideSeen"))}</span>` : ""} `
+      + `<span class="badge ${badgeCls}" title="${escapeHtml(badgeTitle)}">${escapeHtml(e.status === "EXPERT_SOURCED" ? t("guideSourced") : t("guideUnverified"))}</span></h3>`;
     const route = ROUTE_BY_ENDING.get(e.id);
     const rows: string[] = [];
     if (route) {

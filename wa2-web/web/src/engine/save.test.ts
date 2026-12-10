@@ -27,6 +27,7 @@ import {
   readReadKeysFromStorage,
   readSlot,
   readStoredSettings,
+  readStoredUiLang,
   restoreFullBackup,
   saveFilename,
   serialize,
@@ -552,6 +553,7 @@ describe("saves", () => {
       translation: "todokanai",
       translationPicked: true,
       cc: false,
+      uiLang: "zh-CN",
     });
 
     // Include an extra in-memory read key not yet flushed to storage.
@@ -565,7 +567,7 @@ describe("saves", () => {
     expect(backup.slots).toHaveLength(SLOT_COUNT);
     expect(backup.readKeys.sort()).toEqual(["1001:0", "1001:1", "2019:10", "2019:11"]);
     expect(backupFilename(backup.exportedAt)).toMatch(/^wa2web-backup-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.json$/);
-    expect(backupSummaryParts(backup)).toContain("2 slots");
+    expect(backupSummaryParts(backup)).toContainEqual({ kind: "slots", n: 2 });
 
     // Parse the serialized JSON and restore into a brand-new browser + different namespace.
     const parsed = parseJsonImport(serializeBackup(backup));
@@ -640,7 +642,44 @@ describe("saves", () => {
       translation: "todokanai",
       translationPicked: true,
       cc: false,
+      uiLang: "zh-CN",
     });
+  });
+
+  it("reports a never-written uiLang as null so boot can auto-detect", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() { return store.size; },
+    } as Storage;
+    expect(readStoredUiLang(storage)).toBeNull();
+    storage.setItem("wa2web.uiLang", "ja");
+    expect(readStoredUiLang(storage)).toBe("ja");
+    // A value from a newer build we do not ship degrades to English, but the
+    // key still counts as chosen (no locale re-detection on every load).
+    storage.setItem("wa2web.uiLang", "fr");
+    expect(readStoredUiLang(storage)).toBe("en");
+  });
+
+  it("defaults uiLang to en for legacy settings and rejects invalid values", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() { return store.size; },
+    } as Storage;
+    expect(readStoredSettings(storage).uiLang).toBe("en");
+    storage.setItem("wa2web.uiLang", "fr");
+    expect(readStoredSettings(storage).uiLang).toBe("en");
+    writeStoredSettings(storage, { uiLang: "ja" });
+    expect(readStoredSettings(storage).uiLang).toBe("ja");
   });
 
   it("auto-detects legacy single-save JSON files alongside full backups", () => {

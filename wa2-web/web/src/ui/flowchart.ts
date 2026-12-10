@@ -6,6 +6,7 @@
 import { imageUrl } from "../engine/assets";
 import { chapterOfScript, type Spine } from "../engine/router";
 import { displayDate, plainText } from "../engine/text";
+import { t } from "./i18n";
 import type {
   BnrData, CfgData, CfgOp, FlowData, LinkSite, SaveData, Scenario,
   SysProfile, TerminalsData,
@@ -466,12 +467,12 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
     // "You are here" affordance in player mode.
     const devSub = clipCardText(sub);
     const subText = isCur
-      ? `Now · ${h.dev ? devSub : "You are here"}`
+      ? `${t("flowNow")} · ${h.dev ? devSub : t("flowYouAreHere")}`
       : h.dev ? devSub : sub;
     return `<g transform="translate(${p.x},${p.y})" data-node="${escapeAttr(n.id)}" data-y="${p.y}"
       class="fc-node ${seen ? "seen" : "locked"}${isCur ? " current" : ""}"
-      tabindex="0" role="button" aria-label="${escapeAttr(label)}${seen ? "" : ", not reached yet"}">
-      <title>${escapeHtml(label)} — ${seen ? "visited" : "not reached yet"}</title>
+      tabindex="0" role="button" aria-label="${escapeAttr(label)}${seen ? "" : `, ${escapeAttr(t("flowNotReached"))}`}">
+      <title>${escapeHtml(label)} — ${escapeHtml(seen ? t("flowVisited") : t("flowNotReached"))}</title>
       <rect width="${NODE_W}" height="${NODE_H}" rx="2" fill="${seen ? "#0b303a" : "#071f28"}"/>
       <g clip-path="url(#fc-media-clip)">
         <rect width="${NODE_W}" height="${NODE_IMG_H}" fill="${
@@ -505,19 +506,17 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
   const svgH = g.height + pad * 2;
 
   el.innerHTML = `
-    <div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div><h2>Flowchart</h2>
-    <p class="screen-sub">Each card is the first frame of a scene. Seen scenes
-    stay clear; ${hideUnrevealed
-      ? "scenes you have not reached yet stay black."
-      : "scenes you have not reached yet stay blurred and dark."}
-    The lit path is where you have been; the gold outline is your current
-    position.
-    ${h.spoiler ? "Spoilers are on, so unvisited options are shown." : "Spoilers are off; unvisited options stay hidden."}</p></div></header>
+    <div class="screen-nav"><button type="button" class="screen-return" data-screen-return>${escapeHtml(t("back"))}</button></div><header class="screen-head"><div><h2>${escapeHtml(t("menuFlowchart"))}</h2>
+    <p class="screen-sub">${escapeHtml(
+      hideUnrevealed ? t("fcSubHidden") : t("fcSubBlurred")
+    )} ${escapeHtml(t("fcSubPath"))} ${
+      escapeHtml(h.spoiler ? t("flowSpoilerOn") : t("flowSpoilerOff"))
+    }</p></div></header>
     <div class="fc-toolbar" role="group" aria-label="Chart zoom">
       <button type="button" data-fc-zoom="out" aria-label="Zoom out">−</button>
       <button type="button" data-fc-zoom="reset" aria-label="Reset zoom"><span class="fc-zoom-val">100%</span></button>
       <button type="button" data-fc-zoom="in" aria-label="Zoom in">+</button>
-      <button type="button" data-fc-center aria-label="Center on current scene">Now</button>
+      <button type="button" data-fc-center aria-label="Center on current scene">${escapeHtml(t("flowNow"))}</button>
     </div>
     <div class="fc-wrap"><svg class="fc-svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
       <defs>
@@ -543,8 +542,8 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
       </defs>
       <g transform="translate(${pad},${pad})">${edgesSvg}${nodesSvg}</g>
     </svg></div>
-    <div class="fc-detail" id="fc-detail">Select a node to see its choices and route evidence.</div>
-    <button class="back" data-back>← Back</button>`;
+    <div class="fc-detail" id="fc-detail">${escapeHtml(t("fcSelectNode"))}</div>
+    <button class="back" data-back>${escapeHtml(t("back"))}</button>`;
 
   // Lazy scene frames: the chart can hold 170+ cards and each frame is a
   // full-size PNG. Only load cards near the .fc-wrap scroll viewport; the
@@ -712,17 +711,17 @@ function showDetail(
         spoiler: h.spoiler, dev: h.dev, visited: visited.has(to),
         bnr: h.bnr?.recs?.[to],
       });
-      parts.push(`<div class="opt">Chains to <code>${escapeHtml(toLabel)}</code></div>`);
+      parts.push(`<div class="opt">${escapeHtml(t("fcChainsTo"))} <code>${escapeHtml(toLabel)}</code></div>`);
     }
   }
   for (const n of nodes) {
     parts.push(`<div class="opt"><span class="date">${escapeHtml(displayDate(n.date, !!h.dev) ?? "")}</span>${
-      h.dev ? ` <code>${escapeHtml(n.id)}</code> ${n.status === "EXPERT_SOURCED" ? '<span class="badge ok">sourced</span>' : '<span class="badge warn">unverified</span>'}` : ""
+      h.dev ? ` <code>${escapeHtml(n.id)}</code> ${n.status === "EXPERT_SOURCED" ? `<span class="badge ok">${escapeHtml(t("guideSourced"))}</span>` : `<span class="badge warn">${escapeHtml(t("guideUnverified"))}</span>`}` : ""
     }</div>`);
     for (const o of n.options) {
       const picked = h.save.picks[n.id] === o.n;
       const seen = optionSeen(h.save, h.profile, n.id, o.n, h.spoiler);
-      const label = seen ? escapeHtml(plainText(o.text)) : "Not seen yet";
+      const label = seen ? escapeHtml(plainText(o.text)) : escapeHtml(t("notSeenYet"));
       const gotoLabel = o.goto && seen
         ? sceneLabel(o.goto, h.flow, {
           spoiler: h.spoiler, dev: h.dev, visited: visited.has(o.goto),
@@ -735,7 +734,7 @@ function showDetail(
     }
   }
   if (outs.length) {
-    parts.push(`<div class="dim note">Links out</div>`);
+    parts.push(`<div class="dim note">${escapeHtml(t("fcLinksOut"))}</div>`);
     for (const e of outs) {
       const toLabel = sceneLabel(e.to, h.flow, {
         spoiler: h.spoiler, dev: h.dev, visited: visited.has(e.to),
@@ -744,9 +743,9 @@ function showDetail(
       parts.push(`<div class="opt dim">→ ${escapeHtml(toLabel)}${h.dev && e.kind !== "link" ? ` (${escapeHtml(e.kind)})` : ""}</div>`);
     }
   }
-  if (!nodes.length && !outs.length && !term) parts.push(`<div class="dim note">No decoded choices or links here.</div>`);
+  if (!nodes.length && !outs.length && !term) parts.push(`<div class="dim note">${escapeHtml(t("fcNoChoices"))}</div>`);
   if (h.dev && h.onJump) {
-    parts.push(`<button class="choice-btn" id="fc-jump">Jump to <code>${escapeHtml(script)}</code></button>`);
+    parts.push(`<button class="choice-btn" id="fc-jump">${escapeHtml(t("fcJumpTo"))} <code>${escapeHtml(script)}</code></button>`);
   }
   box.innerHTML = parts.join("");
   box.querySelector("#fc-jump")?.addEventListener("click", () => h.onJump!(script));

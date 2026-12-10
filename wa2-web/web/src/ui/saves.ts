@@ -33,6 +33,7 @@ import {
   writeProfile,
   writeQuicksave,
   writeSlot,
+  type BackupSummaryPart,
   type CheckedSaveResult,
   type RestoreBackupResult,
 } from "../engine/save";
@@ -47,7 +48,49 @@ import {
 } from "../engine/sys-save";
 import { getReadKeys, ingestReadKeys } from "./reader";
 import { sceneLabel } from "./flowchart";
+import { t, type UiKey } from "./i18n";
 import type { BnrData, FlowData, FullBackupData, NativePosData, SaveData, Scenario, SysProfile, SysSlotsTable } from "../engine/types";
+
+/** Engine backup parts → display words. The summary itself lives in
+ * `engine/save.ts` so there is exactly one implementation. */
+const SUMMARY_KEYS: Record<BackupSummaryPart["kind"], UiKey> = {
+  slots: "partSlots",
+  autosave: "partAutosave",
+  quicksave: "partQuick",
+  profile: "partProfile",
+  read: "partRead",
+  native: "partNative",
+  settings: "partSettings",
+};
+
+/** Localized backup summary, built from the engine's structural parts. */
+function localizedSummaryParts(backup: FullBackupData): string[] {
+  return backupSummaryParts(backup).map((part) => {
+    const key = SUMMARY_KEYS[part.kind];
+    return "n" in part
+      ? t(key, { n: part.n.toLocaleString("en-US") })
+      : t(key);
+  });
+}
+
+/** Engine restore-failure ids (`"settings"`, `"slot 03"`, …) → display words. */
+const FAILED_KEYS: Record<string, UiKey> = {
+  "settings": "failSettings",
+  "global profile": "failProfile",
+  "autosave": "failAutosave",
+  "quick save": "failQuick",
+  "read history": "failRead",
+  "imported PC saves": "failNative",
+};
+
+function localizedFailedParts(failed: readonly string[]): string[] {
+  return failed.map((id) => {
+    const slot = /^slot (\d+)$/.exec(id);
+    if (slot) return t("failSlot", { id: slot[1] });
+    const key = FAILED_KEYS[id];
+    return key ? t(key) : id;
+  });
+}
 
 export const MAX_JSON_IMPORT_BYTES = 25 * 1024 * 1024;
 
@@ -231,30 +274,31 @@ export function formatBackupRestoreMessage(
 ): string {
   const parts: string[] = [];
   if (result.counts.slots > 0) {
-    parts.push(`${result.counts.slots} slot${result.counts.slots === 1 ? "" : "s"}`);
+    parts.push(t("partSlots", { n: result.counts.slots }));
   }
-  if (result.counts.autosave) parts.push("autosave");
-  if (result.counts.quicksave) parts.push("quick save");
-  if (result.counts.profile) parts.push("global profile");
+  if (result.counts.autosave) parts.push(t("partAutosave"));
+  if (result.counts.quicksave) parts.push(t("partQuick"));
+  if (result.counts.profile) parts.push(t("partProfile"));
   if (result.counts.readKeys > 0) {
-    parts.push(`${result.counts.readKeys.toLocaleString("en-US")} read lines`);
+    parts.push(t("partRead", { n: result.counts.readKeys.toLocaleString("en-US") }));
   }
   if (result.counts.nativeImports > 0) {
-    parts.push(`${result.counts.nativeImports} imported PC save${result.counts.nativeImports === 1 ? "" : "s"}`);
+    parts.push(t("partNative", { n: result.counts.nativeImports }));
   }
-  if (!result.failed.includes("settings")) parts.push("settings");
+  if (!result.failed.includes("settings")) parts.push(t("partSettings"));
 
   const base = parts.length > 0
-    ? `Restored full backup (${parts.join(", ")})`
-    : "Restored full backup";
+    ? t("restoredWith", { parts: parts.join(t("listSep")) })
+    : t("restoredFull");
   const extras: string[] = [];
   if (!result.ok) {
-    extras.push(`browser storage refused: ${result.failed.join(", ")}`);
+    extras.push(t("refused", { list: localizedFailedParts(result.failed).join(t("listSep")) }));
   }
   if (info?.translationChanged) {
-    extras.push("reload to switch to the restored translation");
+    extras.push(t("reloadTranslation"));
   }
-  return `${base}${extras.length > 0 ? `; ${extras.join("; ")}` : ""}.`;
+  const tail = extras.length > 0 ? `${t("clauseSep")}${extras.join(t("clauseSep"))}` : "";
+  return `${base}${tail}${t("sentenceEnd")}`;
 }
 
 /** Build and download a complete browser backup (all slots, autosave, quick
@@ -275,11 +319,13 @@ export function exportFullBackupAction(opts: {
   });
   download(backupFilename(backup.exportedAt), serializeBackup(backup));
   writeLastBackupAt(storage, backup.exportedAt);
-  const parts = backupSummaryParts(backup);
-  const warn = corruptSkipped.length > 0
-    ? `; skipped corrupt: ${corruptSkipped.join(", ")}`
-    : "";
-  opts.notify(`Exported full backup (${parts.join(", ")})${warn}.`);
+  const parts = localizedSummaryParts(backup);
+  opts.notify(corruptSkipped.length > 0
+    ? t("exportedFullSkipped", {
+      parts: parts.join(t("listSep")),
+      list: corruptSkipped.join(t("listSep")),
+    })
+    : t("exportedFull", { parts: parts.join(t("listSep")) }));
   return backup;
 }
 
@@ -395,11 +441,11 @@ export async function findNativeCandidatesAcrossTranslations(
   return altFallback ?? { positions: [] };
 }
 
-const CHAPTER_LABEL: Record<string, string> = {
-  intro: "Introductory chapter",
-  closing: "Closing chapter",
-  coda: "Coda",
-  special: "Special",
+const CHAPTER_LABEL: Record<string, () => string> = {
+  intro: () => t("chIntro"),
+  closing: () => t("chClosing"),
+  coda: () => t("chCoda"),
+  special: () => t("chSpecial"),
 };
 
 /** Human-readable story gates from a `Sys.sav` profile.
@@ -419,14 +465,14 @@ const CHAPTER_LABEL: Record<string, string> = {
 export function profileGateLabels(gates: Record<string, number> | null | undefined): string[] {
   if (!gates) return [];
   const out: string[] = [];
-  if ((gates.replay ?? 0) > 0) out.push("New Game+");
+  if ((gates.replay ?? 0) > 0) out.push(t("gateReplay"));
   // Three different saves can prove Coda is open (entered it, cleared the
   // Setsuna CC route, or cleared any CC ending): say it once.
   if ((gates.codaEntered ?? 0) > 0 || (gates.setsunaCc ?? 0) > 0 || (gates.ccClear ?? 0) > 0) {
-    out.push("Coda unlocked");
+    out.push(t("gateCodaUnlocked"));
   }
-  if ((gates.codaClear ?? 0) > 0) out.push("Coda cleared");
-  if ((gates.chiakiNormal ?? 0) > 0) out.push("Chiaki True route unlocked");
+  if ((gates.codaClear ?? 0) > 0) out.push(t("gateCodaClear"));
+  if ((gates.chiakiNormal ?? 0) > 0) out.push(t("gateChiaki"));
   return out;
 }
 
@@ -439,30 +485,34 @@ function profileMovieLabel(profile: SysProfile): string {
 
 export function profileCard(p: SysProfile, cgRows?: number[][]): string {
   const gallery = cgRows && cgRows.length > 0 ? countGalleryRows(new Set(p.cg), cgRows) : null;
-  const imported = p.importedAt ? p.importedAt.slice(0, 16).replace("T", " ") : "unknown";
+  const imported = p.importedAt ? p.importedAt.slice(0, 16).replace("T", " ") : t("profileUnknown");
+  const films = p.movies.filter((id) => id !== 0);
   // Gate flags are easy to lose in a stat strip; give them their own line
   // so a cleared Coda / Chiaki True route is actually visible.
   const gates = profileGateLabels(p.gates);
   const stats = [
-    `${p.readKeys.length.toLocaleString("en-US")} read lines`,
-    `${p.visited.length} visited scripts`,
-    `${p.endings.length} ending${p.endings.length === 1 ? "" : "s"}`,
-    gallery ? `gallery ${gallery.unlocked}/${gallery.total} CGs` : `gallery ${p.cg.length} CGs`,
-    `${p.music.length} music track${p.music.length === 1 ? "" : "s"}`,
-    profileMovieLabel(p),
+    t("profileStatRead", { n: p.readKeys.length.toLocaleString("en-US") }),
+    t("profileStatVisited", { n: p.visited.length }),
+    t("profileStatEndings", { n: p.endings.length }),
+    gallery ? t("profileStatGallery", { a: gallery.unlocked, b: gallery.total }) : t("profileStatGalleryN", { n: p.cg.length }),
+    t("profileStatMusic", { n: p.music.length }),
+    // Movie id 0 is the "all movies unlocked" sentinel, not a film.
+    p.movies.includes(0)
+      ? (films.length > 0 ? t("profileStatMoviesAll", { n: films.length }) : t("profileStatMoviesAllPlain"))
+      : t("profileStatMovies", { n: films.length }),
   ];
   const origin = p.fileName
-    ? `${escapeHtml(p.fileName)} · imported ${escapeHtml(imported)}`
-    : `Browser progress · updated ${escapeHtml(imported)}`;
+    ? escapeHtml(t("profileOriginImported", { file: p.fileName, when: imported }))
+    : escapeHtml(t("profileOriginBrowser", { when: imported }));
   return `<ol class="slots profile-card" id="profile-card"><li>
       <span class="slot-no">PRO</span>
-      <span class="slot-main"><b>Global profile</b>
+      <span class="slot-main"><b>${escapeHtml(t("profileGroup"))}</b>
       <span>${origin}</span>
       <span>${escapeHtml(stats.join(" · "))}</span>
       ${gates.length > 0
         ? `<span class="profile-gates">${gates.map((g) => `<span class="badge ok">${escapeHtml(g)}</span>`).join(" ")}</span>`
         : ""}</span>
-      <span class="slot-actions"><button data-profile-remove>Remove</button></span></li></ol>`;
+      <span class="slot-actions"><button data-profile-remove>${escapeHtml(t("remove"))}</button></span></li></ol>`;
 }
 
 export interface SysSkipCounts {
@@ -482,13 +532,13 @@ export function sysSkipNote(c: SysSkipCounts, expected: number = NATIVE_SYS_SIZE
   const bytes = expected.toLocaleString("en-US");
   return [
     c.wrongSize.length
-      ? `${c.wrongSize.length} file(s) not a ${bytes}-byte Sys.sav (wrong size); skipped`
+      ? t("sysSkipWrongSize", { n: c.wrongSize.length, bytes })
       : "",
     c.truncated.length
-      ? `${c.truncated.length} Sys.sav copy truncated (shorter than ${bytes} bytes); nothing imported from it`
+      ? t("sysSkipTruncated", { n: c.truncated.length, bytes })
       : "",
-    c.unreadable ? `${c.unreadable} Sys.sav file(s) could not be decoded` : "",
-    c.unsupported ? `${c.unsupported} Sys.sav skipped (no slot table in this build)` : "",
+    c.unreadable ? t("sysSkipUnreadable", { n: c.unreadable }) : "",
+    c.unsupported ? t("sysSkipUnsupported", { n: c.unsupported }) : "",
   ].filter(Boolean).join("; ");
 }
 
@@ -496,12 +546,11 @@ export function sysSkipNote(c: SysSkipCounts, expected: number = NATIVE_SYS_SIZE
  * succeeded: never report a durable import that was not written. */
 export function sysStorageNote(profileSaved: boolean, readKeysPersisted: boolean): string {
   const lost = [
-    !profileSaved ? "the profile" : "",
-    !readKeysPersisted ? "the imported read lines" : "",
+    !profileSaved ? t("lostProfile") : "",
+    !readKeysPersisted ? t("lostRead") : "",
   ].filter(Boolean);
   if (lost.length === 0) return "";
-  return `browser storage is full, so ${lost.join(" and ")} could not be stored; ` +
-    "the import holds for this session only. Free space, then re-import Sys.sav";
+  return t("sysLost", { list: lost.join(t("and")) });
 }
 
 /** Shared JSON file handler for both Save / Load and Settings. Accepts either
@@ -522,7 +571,7 @@ export function handleJsonImportFile(
   onDone?: () => void,
 ): void {
   if (file.size > MAX_JSON_IMPORT_BYTES) {
-    h.notify("That JSON file is too large to be a save or backup.");
+    h.notify(t("tJsonLarge"));
     return;
   }
   const storage = getBrowserStorage();
@@ -539,17 +588,13 @@ export function handleJsonImportFile(
         const demoMismatch = backup.source?.demo !== undefined && backup.source.demo !== !!h.demo;
         if (curSummary.hasAnyProgress || demoMismatch) {
           const when = backup.exportedAt.slice(0, 16).replace("T", " ");
-          const contents = backupSummaryParts(backup).join(", ");
+          const contents = localizedSummaryParts(backup).join(t("listSep"));
           const mismatchWarn = demoMismatch
-            ? (backup.source?.demo
-              ? "\n\nWarning: this backup was exported from the demo, not the full game."
-              : "\n\nWarning: this backup was exported from the full game, but you are currently in the demo.")
+            ? (backup.source?.demo ? t("warnFromDemo") : t("warnFromFull"))
             : "";
-          const prompt =
-            `Restore full backup from ${when}?\nContents: ${contents}.\n\n` +
-            `This replaces your current browser slots, quick save, autosave, global profile, read history, and settings.${mismatchWarn}`;
+          const prompt = t("restorePrompt", { when, contents, warn: mismatchWarn });
           if (!confirm(prompt)) {
-            h.notify("Backup import cancelled.");
+            h.notify(t("tImportCancel"));
             return;
           }
         }
@@ -566,34 +611,34 @@ export function handleJsonImportFile(
       const placed = importSingleSaveIntoSlot(parsed.save, h.router, storage);
       if (placed.ok) {
         activeSlotPage = clampSlotPage(Math.floor(placed.slot / SLOTS_PER_PAGE));
-        h.notify(`Imported single save into Slot ${String(placed.slot + 1).padStart(2, "0")}. Click Load to play it.`);
+        h.notify(t("importedSingle", { id: String(placed.slot + 1).padStart(2, "0") }));
         onDone?.();
         return;
       }
       if (placed.reason === "unknown-script") {
-        h.notify(`Save points at unknown script ${parsed.save.position.script}; refusing.`);
+        h.notify(t("saveUnknownScript", { script: parsed.save.position.script }));
         return;
       }
       if (placed.reason === "out-of-bounds") {
-        h.notify(`Save position ${parsed.save.position.script}:${parsed.save.position.event} is past this build; refusing.`);
+        h.notify(t("savePastBuild", { script: parsed.save.position.script, event: parsed.save.position.event }));
         return;
       }
       if (placed.reason === "storage-full") {
-        h.notify("Browser storage is full or unavailable; imported save was not written.");
+        h.notify(t("tImportWriteFail"));
         return;
       }
       // All manual slots are full: ask explicitly before loading directly.
-      if (confirm(`All ${SLOT_COUNT} save slots are full. Load this single save directly into the game (replacing autosave)?`)) {
+      if (confirm(t("slotsFullConfirm", { n: SLOT_COUNT }))) {
         h.onLoad(parsed.save);
       } else {
-        h.notify(`Import cancelled — all ${SLOT_COUNT} slots are full.`);
+        h.notify(t("importCancelledFull", { n: SLOT_COUNT }));
       }
     } catch (e) {
-      h.notify(`Import failed: ${(e as Error).message}`);
+      h.notify(t("importFailed", { msg: (e as Error).message }));
     }
   };
   reader.onerror = () => {
-    h.notify("Could not read that file.");
+    h.notify(t("tReadFail"));
   };
   reader.readAsText(file);
 }
@@ -795,19 +840,19 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   const pageEnd = Math.min(SLOT_COUNT, pageStart + SLOTS_PER_PAGE);
 
   const summaryBits: string[] = [
-    `${summary.slots}/${SLOT_COUNT} slots`,
-    ...(summary.hasAutosave ? ["autosave"] : []),
-    ...(summary.hasQuicksave ? ["quick save"] : []),
-    ...(summary.hasProfile ? ["global profile"] : []),
-    ...(summary.readLines > 0 ? [`${summary.readLines.toLocaleString("en-US")} read lines`] : []),
-    ...(summary.nativeImports > 0 ? [`${summary.nativeImports} PC imports`] : []),
+    t("sumSlots", { a: summary.slots, b: SLOT_COUNT }),
+    ...(summary.hasAutosave ? [t("sumAutosave")] : []),
+    ...(summary.hasQuicksave ? [t("sumQuick")] : []),
+    ...(summary.hasProfile ? [t("sumProfile")] : []),
+    ...(summary.readLines > 0 ? [t("sumRead", { n: summary.readLines.toLocaleString("en-US") })] : []),
+    ...(summary.nativeImports > 0 ? [t("sumPc", { n: summary.nativeImports })] : []),
     formatBytes(summary.bytes),
   ];
   const backupStatus = summary.lastBackupAt
-    ? `Last backup: ${summary.lastBackupAt.slice(0, 16).replace("T", " ")}`
+    ? t("lastBackup", { when: summary.lastBackupAt.slice(0, 16).replace("T", " ") })
     : summary.hasAnyProgress
-      ? "Not backed up yet"
-      : "No progress stored yet";
+      ? t("notBackedUp")
+      : t("noProgress");
   const corruptCount = summary.corruptSlots + (summary.corruptAutosave ? 1 : 0) + (summary.corruptQuicksave ? 1 : 0);
 
   const storedRow = (
@@ -821,12 +866,12 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     if (!res.ok) {
       if (res.corrupt) {
         return `<li class="corrupt"><span class="slot-no">${code}</span>
-          <span class="slot-main"><b>${label} · Corrupt data</b><span>Stored bytes could not be read.</span></span>
-          <span class="slot-actions">${saveAttr ? `<button ${saveAttr}>Save now</button>` : ""}</span></li>`;
+          <span class="slot-main"><b>${escapeHtml(label)} · ${escapeHtml(t("corruptData"))}</b><span>${escapeHtml(t("corruptStoredBytes"))}</span></span>
+          <span class="slot-actions">${saveAttr ? `<button ${saveAttr}>${escapeHtml(t("saveNow"))}</button>` : ""}</span></li>`;
       }
       return `<li class="empty"><span class="slot-no">${code}</span>
-        <span class="slot-main"><b>${label}</b><span>No save yet</span></span>
-        <span class="slot-actions">${saveAttr ? `<button ${saveAttr}>Save now</button>` : ""}</span></li>`;
+        <span class="slot-main"><b>${escapeHtml(label)}</b><span>${escapeHtml(t("noSaveYet"))}</span></span>
+        <span class="slot-actions">${saveAttr ? `<button ${saveAttr}>${escapeHtml(t("saveNow"))}</button>` : ""}</span></li>`;
     }
     const s = res.save;
     const posText = h.dev
@@ -836,9 +881,9 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
           bnr: h.bnr?.recs?.[s.position.script],
         });
     return `<li><span class="slot-no">${code}</span>
-      <span class="slot-main"><b>${label}</b>
+      <span class="slot-main"><b>${escapeHtml(label)}</b>
       <span>${escapeHtml(posText)} · ${escapeHtml(s.updatedAt.slice(0, 16).replace("T", " "))}</span></span>
-      <span class="slot-actions"><button ${loadAttr}>Load</button> <button ${expAttr}>Export</button>${saveAttr ? ` <button ${saveAttr}>Save now</button>` : ""}</span></li>`;
+      <span class="slot-actions"><button ${loadAttr}>${escapeHtml(t("load"))}</button> <button ${expAttr}>${escapeHtml(t("file"))}</button>${saveAttr ? ` <button ${saveAttr}>${escapeHtml(t("saveNow"))}</button>` : ""}</span></li>`;
   };
 
   const pageTabs = Array.from({ length: SLOT_PAGES }, (_, p) => {
@@ -851,35 +896,34 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
       count > 0 ? "has-saves" : "",
       pageCorrupt[p] ? "has-corrupt" : "",
     ].filter(Boolean).join(" ");
-    const tip = `Slots ${lo}–${hi}${count > 0 ? ` (${count} saved)` : ""}`;
+    const tip = count > 0 ? t("slotsTipSaved", { a: lo, b: hi, n: count }) : t("slotsTipEmpty", { a: lo, b: hi });
     return `<button type="button" role="tab" aria-selected="${active}" class="${cls}" data-slot-page="${p}" title="${tip}">${p + 1}</button>`;
   }).join("");
-  const rangeLabel = `Slots ${String(pageStart + 1).padStart(2, "0")}–${String(pageEnd).padStart(2, "0")} of ${SLOT_COUNT}`;
+  const rangeLabel = t("slotsRange", { a: String(pageStart + 1).padStart(2, "0"), b: String(pageEnd).padStart(2, "0"), n: SLOT_COUNT });
 
-  let html = `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div><h2>Save / Load</h2>
-    <p class="screen-sub">Export a full backup to safely keep all saves, your global
-    profile, read history, and settings across browsers or devices.</p></div></header>
+  let html = `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>${escapeHtml(t("back"))}</button></div><header class="screen-head"><div><h2>${escapeHtml(t("menuSaves"))}</h2>
+    <p class="screen-sub">${escapeHtml(t("savesSub"))}</p></div></header>
     <div class="save-row">
-      <button data-backup-exp class="primary">Export full backup</button>
-      <button data-imp-trigger>Import backup / JSON</button>
+      <button data-backup-exp class="primary">${escapeHtml(t("exportBackup"))}</button>
+      <button data-imp-trigger>${escapeHtml(t("importBackupJson"))}</button>
       <input type="file" data-imp accept="application/json,.json" hidden>
-      <button data-native-trigger>Import PC saves (.sav)</button>
+      <button data-native-trigger>${escapeHtml(t("importPcSaves"))}</button>
       <input type="file" data-native-imp accept=".sav,.SAV,application/octet-stream" multiple hidden>
     </div>
     <p class="storage-bar">
-      <span><b>Browser storage:</b> ${escapeHtml(summaryBits.join(" · "))}</span>
-      <span class="${summary.lastBackupAt ? "storage-ok" : summary.hasAnyProgress ? "storage-warn" : ""}">${escapeHtml(backupStatus)}${corruptCount > 0 ? ` · ${corruptCount} corrupt entry` : ""}</span>
+      <span><b>${escapeHtml(t("storageLabel"))}</b> ${escapeHtml(summaryBits.join(" · "))}</span>
+      <span class="${summary.lastBackupAt ? "storage-ok" : summary.hasAnyProgress ? "storage-warn" : ""}">${escapeHtml(backupStatus)}${corruptCount > 0 ? ` · ${escapeHtml(t("corruptEntry", { n: corruptCount }))}` : ""}</span>
     </p>
-    <h3>Quick save &amp; autosave</h3>
+    <h3>${escapeHtml(t("quickAutosaveGroup"))}</h3>
     <ol class="slots">
-      ${storedRow("Q", "Quick save", quickRes, "data-quick-save", "data-quick-load", "data-quick-exp")}
-      ${storedRow("A", "Autosave", autoRes, "", "data-auto-load", "data-auto-exp")}
+      ${storedRow("Q", t("quickSave"), quickRes, "data-quick-save", "data-quick-load", "data-quick-exp")}
+      ${storedRow("A", t("autosave"), autoRes, "", "data-auto-load", "data-auto-exp")}
     </ol>
     <div class="slots-head">
-      <h3>Slots</h3>
+      <h3>${escapeHtml(t("slotsGroup"))}</h3>
       <span class="slots-range">${rangeLabel}</span>
     </div>
-    <div class="slot-pages" role="tablist" aria-label="Save slot pages">${pageTabs}</div>
+    <div class="slot-pages" role="tablist" aria-label="${escapeHtml(t("slotsPageAria"))}">${pageTabs}</div>
     <ol class="slots">`;
   for (let i = pageStart; i < pageEnd; i++) {
     const r = readSlotChecked(storage, i);
@@ -887,8 +931,8 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     if (r.ok) {
       const s = r.save;
       const chapter = s.position.script.startsWith("demo")
-        ? "Demo"
-        : CHAPTER_LABEL[chapterOfScript(s.position.script)] ?? "Special";
+        ? t("chDemo")
+        : CHAPTER_LABEL[chapterOfScript(s.position.script)]?.() ?? t("chSpecial");
       const slotPlace = h.dev
         ? `${chapter} · ${s.position.script}:${s.position.event}`
         : sceneLabel(s.position.script, h.flow, {
@@ -899,44 +943,37 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
         <span class="slot-no">${slotNum}</span>
         <span class="slot-main"><b>${escapeHtml(s.name)}</b>
         <span>${escapeHtml(slotPlace)} · ${escapeHtml(s.updatedAt.slice(0, 10))}</span></span>
-        <span class="slot-actions"><button data-load="${i}">Load</button> <button data-exp="${i}">Export</button> <button data-save="${i}">Save here</button> <button data-del="${i}" class="slot-del" aria-label="Delete slot ${slotNum}" title="Delete slot ${slotNum}">×</button></span>`;
+        <span class="slot-actions"><button data-load="${i}">${escapeHtml(t("load"))}</button> <button data-exp="${i}">${escapeHtml(t("file"))}</button> <button data-save="${i}">${escapeHtml(t("saveHere"))}</button> <button data-del="${i}" class="slot-del" aria-label="${escapeHtml(t("deleteSlotAria", { id: slotNum }))}" title="${escapeHtml(t("deleteSlotAria", { id: slotNum }))}">×</button></span>`;
     } else if (r.corrupt) {
       html += `<li class="corrupt">
         <span class="slot-no">${slotNum}</span>
-        <span class="slot-main"><b>Corrupt data</b><span>The slot is not empty, but it cannot be read.</span></span>
-        <span class="slot-actions"><button data-save="${i}">Save here</button> <button data-del-corrupt="${i}">Clear</button></span>`;
+        <span class="slot-main"><b>${escapeHtml(t("corruptData"))}</b><span>${escapeHtml(t("corruptSlotMain"))}</span></span>
+        <span class="slot-actions"><button data-save="${i}">${escapeHtml(t("saveHere"))}</button> <button data-del-corrupt="${i}">${escapeHtml(t("clear"))}</button></span>`;
     } else {
       html += `<li class="empty">
         <span class="slot-no">${slotNum}</span>
-        <span class="slot-main"><b>No data</b><span>Empty slot</span></span>
-        <span class="slot-actions"><button data-save="${i}">Save here</button></span>`;
+        <span class="slot-main"><b>${escapeHtml(t("noData"))}</b><span>${escapeHtml(t("emptySlot"))}</span></span>
+        <span class="slot-actions"><button data-save="${i}">${escapeHtml(t("saveHere"))}</button></span>`;
     }
     html += `</li>`;
   }
   html += `</ol>
-    <h3>Global profile</h3>
-    <p class="screen-sub native-note">Import <code>Sys.sav</code> with “Import PC saves (.sav)”.
-    It stores read lines (skip-read), visited scripts, high-confidence clear flags,
-    seen choices, and gallery, music and movie unlocks in this browser. It never
-    changes where you are reading.</p>
+    <h3>${escapeHtml(t("profileGroup"))}</h3>
+    <p class="screen-sub native-note">${escapeHtml(t("profileNote"))}</p>
     ${profile ? profileCard(profile, h.sysSlots?.cgRows) : `<ol class="slots profile-card" id="profile-card">
       <li class="empty"><span class="slot-no">PRO</span>
-      <span class="slot-main"><b>No global profile</b><span>Nothing imported yet.</span></span></li></ol>`}
-    <h3>Imported game saves</h3>
-    <p class="screen-sub native-note">Native <code>save_XX.sav</code> / <code>save_Q.sav</code>
-    files from the English-patched PC build. Position and scene text are imported;
-    duplicate lines become separate options. Add <code>Sys.sav</code> for the global
-    read lines, visited scripts, ending clears, seen choices, and gallery/music/movie
-    unlocks — the reading position is left alone.</p>
+      <span class="slot-main"><b>${escapeHtml(t("noProfile"))}</b><span>${escapeHtml(t("noProfileSub"))}</span></span></li></ol>`}
+    <h3>${escapeHtml(t("importedGroup"))}</h3>
+    <p class="screen-sub native-note">${escapeHtml(t("importedNote"))}</p>
     <ol class="slots" id="native-list">`;
   if (nativeImports.length === 0) {
     html += `<li class="empty"><span class="slot-no">--</span>
-      <span class="slot-main"><b>No imported saves</b><span>Use “Import PC saves (.sav)” above.</span></span></li>`;
+      <span class="slot-main"><b>${escapeHtml(t("noImports"))}</b><span>${escapeHtml(t("noImportsSub"))}</span></span></li>`;
   } else {
     nativeImports.forEach((s, i) => {
       const n = s.native;
       if (!n) return;
-      const line = n.preview || n.speaker || "Imported save";
+      const line = n.preview || n.speaker || t("importedSave");
       const where = h.dev
         ? `${n.script}:${s.position.event}`
         : sceneLabel(s.position.script, h.flow, {
@@ -948,18 +985,18 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
         n.speaker,
         n.timestamp || s.updatedAt.slice(0, 10),
         n.file,
-        n.confidence && n.confidence !== "exact" ? `${n.confidence} match` : "",
-        n.candidateCount && n.candidateCount > 1 ? `option ${n.candidate}/${n.candidateCount}` : "",
+        n.confidence && n.confidence !== "exact" ? t("nativeMatch", { c: n.confidence }) : "",
+        n.candidateCount && n.candidateCount > 1 ? t("nativeOption", { a: n.candidate ?? 0, b: n.candidateCount }) : "",
       ].filter(Boolean).map((x) => escapeHtml(String(x))).join(" · ");
       html += `<li>
         <span class="slot-no">N${String(i + 1).padStart(2, "0")}</span>
         <span class="slot-main"><b>${escapeHtml(line)}</b>
         <span>${meta}</span></span>
-        <span class="slot-actions"><button data-native-load="${i}">Load</button> <button data-native-remove="${i}">Remove</button></span>
+        <span class="slot-actions"><button data-native-load="${i}">${escapeHtml(t("load"))}</button> <button data-native-remove="${i}">${escapeHtml(t("remove"))}</button></span>
       </li>`;
     });
   }
-  html += `</ol><button class="back" data-back>← Back</button>`;
+  html += `</ol><button class="back" data-back>${escapeHtml(t("back"))}</button>`;
   el.innerHTML = html;
 
   el.querySelectorAll("[data-slot-page]").forEach((b) =>
@@ -982,13 +1019,13 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     b.addEventListener("click", () => {
       const r = readSlotChecked(storage, Number((b as HTMLElement).dataset.exp));
       if (r.ok) download(saveFilename(r.save), serialize(r.save, { preserveUpdatedAt: true }));
-      else h.notify("That slot has nothing exportable.");
+      else h.notify(t("tNothingExp"));
     }),
   );
   el.querySelectorAll("[data-save]").forEach((b) =>
     b.addEventListener("click", () => {
       const ok = writeSlot(storage, Number((b as HTMLElement).dataset.save), h.save, { replay: h.router.replay });
-      h.notify(ok ? "Saved to slot." : "Browser storage is full or unavailable; slot was not saved.");
+      h.notify(ok ? t("tSlotSaved") : t("tSlotSaveFail"));
       renderSaves(el, h);
     }),
   );
@@ -996,7 +1033,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     b.addEventListener("click", () => {
       const r = readSlotChecked(storage, Number((b as HTMLElement).dataset.load));
       if (r.ok) h.onLoad(r.save);
-      else h.notify("That slot cannot be loaded.");
+      else h.notify(t("tNotLoadable"));
     }),
   );
   el.querySelectorAll("[data-del]").forEach((b) =>
@@ -1005,7 +1042,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
       const label = String(idx + 1).padStart(2, "0");
       if (!confirm(`Delete Slot ${label}? This cannot be undone.`)) return;
       if (deleteSlot(storage, idx)) h.notify(`Deleted Slot ${label}.`);
-      else h.notify("Browser storage is unavailable; slot could not be deleted.");
+      else h.notify(t("tDeleteFail"));
       renderSaves(el, { ...h, profile });
     }),
   );
@@ -1014,35 +1051,35 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
       const idx = Number((b as HTMLElement).dataset.delCorrupt);
       const label = String(idx + 1).padStart(2, "0");
       if (deleteSlot(storage, idx)) h.notify(`Cleared corrupt Slot ${label}.`);
-      else h.notify("Browser storage is unavailable; slot could not be cleared.");
+      else h.notify(t("tClearFail"));
       renderSaves(el, { ...h, profile });
     }),
   );
 
   el.querySelector("[data-quick-save]")?.addEventListener("click", () => {
     const ok = writeQuicksave(storage, h.save, { replay: h.router.replay });
-    h.notify(ok ? "Quick saved." : "Browser storage is full or unavailable; quick save failed.");
+    h.notify(ok ? t("tQuickSaved") : t("tQuickFail"));
     renderSaves(el, h);
   });
   el.querySelector("[data-quick-load]")?.addEventListener("click", () => {
     const q = readQuicksave(storage);
     if (q) h.onLoad(q);
-    else h.notify("No quick save yet.");
+    else h.notify(t("tNoQuick"));
   });
   el.querySelector("[data-quick-exp]")?.addEventListener("click", () => {
     const q = readQuicksave(storage);
     if (q) download(saveFilename(q), serialize(q, { preserveUpdatedAt: true }));
-    else h.notify("No quick save to export.");
+    else h.notify(t("tNoQuickExp"));
   });
   el.querySelector("[data-auto-load]")?.addEventListener("click", () => {
     const a = readAutosave(storage);
     if (a) h.onLoad(a);
-    else h.notify("No autosave yet.");
+    else h.notify(t("tNoAuto"));
   });
   el.querySelector("[data-auto-exp]")?.addEventListener("click", () => {
     const a = readAutosave(storage);
     if (a) download(saveFilename(a), serialize(a, { preserveUpdatedAt: true }));
-    else h.notify("No autosave to export.");
+    else h.notify(t("tNoAutoExp"));
   });
 
   const imp = el.querySelector("[data-imp]") as HTMLInputElement | null;
@@ -1079,7 +1116,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     clearProfile(storage);
     profile = null;
     h.onProfileChange?.(null);
-    h.notify("Global profile removed. Read lines already stored in this browser are kept.");
+    h.notify(t("tProfileRemoved"));
     renderSaves(el, { ...h, profile });
   });
 
@@ -1087,7 +1124,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     b.addEventListener("click", () => {
       const s = readNativeImportsFromStorage(storage)[Number((b as HTMLElement).dataset.nativeLoad)];
       if (s) h.onLoad(s);
-      else h.notify("That imported save is no longer available.");
+      else h.notify(t("tNoLonger"));
     }),
   );
   el.querySelectorAll("[data-native-remove]").forEach((b) =>
@@ -1095,7 +1132,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
       const list = readNativeImportsFromStorage(storage);
       list.splice(Number((b as HTMLElement).dataset.nativeRemove), 1);
       if (!writeNativeImportsToStorage(storage, list)) {
-        h.notify("Browser storage is full; the imported save could not be removed.");
+        h.notify(t("tImportRemoveFail"));
       }
       renderSaves(el, h);
     }),

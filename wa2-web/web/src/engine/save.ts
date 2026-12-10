@@ -14,7 +14,9 @@ import type {
   SaveData,
   StoredSettings,
   SysProfile,
+  UiLang,
 } from "./types";
+import { isUiLang } from "./types";
 
 export const SAVE_VERSION = 1;
 export const BACKUP_KIND = "wa2web-backup" as const;
@@ -69,6 +71,18 @@ function clampNumber(v: unknown, fallback: number, min: number, max: number): nu
   return Math.max(min, Math.min(max, n));
 }
 
+export function sanitizeUiLang(v: unknown): UiLang {
+  return isUiLang(v) ? v : "en";
+}
+
+/** The interface language the player actually chose, or `null` when
+ * `wa2web.uiLang` was never written (first run: the caller seeds from the
+ * browser locale instead of guessing from a sanitized default). */
+export function readStoredUiLang(storage: Storage | null): UiLang | null {
+  const raw = safeGet(storage, "wa2web.uiLang");
+  return raw === null ? null : sanitizeUiLang(raw);
+}
+
 export const SETTINGS_DEFAULTS: StoredSettings = {
   spoiler: false,
   fontSize: 18,
@@ -87,6 +101,7 @@ export const SETTINGS_DEFAULTS: StoredSettings = {
   translation: "",
   translationPicked: false,
   cc: true,
+  uiLang: "en",
 };
 
 const SETTINGS_KEYS = [
@@ -107,6 +122,7 @@ const SETTINGS_KEYS = [
   "wa2web.translation",
   "wa2web.translationPicked",
   "wa2web.cc",
+  "wa2web.uiLang",
 ] as const;
 
 /** Native master * channel mixer product (WA2 preferences `all_vol` stage). */
@@ -551,6 +567,7 @@ export function sanitizeStoredSettings(raw: unknown): StoredSettings {
     translation: typeof raw.translation === "string" ? raw.translation : d.translation,
     translationPicked: typeof raw.translationPicked === "boolean" ? raw.translationPicked : d.translationPicked,
     cc: typeof raw.cc === "boolean" ? raw.cc : d.cc,
+    uiLang: sanitizeUiLang(raw.uiLang),
   };
 }
 
@@ -575,6 +592,7 @@ export function readStoredSettings(storage: Storage | null): StoredSettings {
     translation: safeGet(storage, "wa2web.translation") ?? d.translation,
     translationPicked: safeGet(storage, "wa2web.translationPicked") === "1",
     cc: ccRaw === null ? d.cc : ccRaw === "1",
+    uiLang: sanitizeUiLang(safeGet(storage, "wa2web.uiLang")),
   };
 }
 
@@ -601,6 +619,7 @@ export function writeStoredSettings(storage: Storage | null, s: Partial<StoredSe
       else storage.removeItem("wa2web.translationPicked");
     }
     if (s.cc !== undefined) storage.setItem("wa2web.cc", s.cc ? "1" : "0");
+    if (s.uiLang !== undefined) storage.setItem("wa2web.uiLang", sanitizeUiLang(s.uiLang));
     return true;
   } catch {
     return false;
@@ -854,6 +873,7 @@ function validateBackup(raw: Record<string, unknown>): FullBackupData {
     readKeys,
     nativeImports,
     settings,
+    ...(isPlainObject(raw.settings) && raw.settings.uiLang !== undefined ? { uiLangKnown: true } : {}),
   };
 }
 
@@ -914,7 +934,10 @@ export function restoreFullBackup(storage: Storage | null, backup: FullBackupDat
 
   // Phase 2: write in priority order (settings -> profile -> autosave ->
   // quicksave -> slots -> read lines -> imported PC saves).
-  if (!writeStoredSettings(storage, backup.settings)) {
+  // A pre-i18n backup carries no `uiLang`; writing the sanitized default would
+  // silently reset the player's interface language, so leave that key alone.
+  const { uiLang: _ignoredUiLang, ...legacySettings } = backup.settings;
+  if (!writeStoredSettings(storage, backup.uiLangKnown ? backup.settings : legacySettings)) {
     failed.push("settings");
   }
 
@@ -979,19 +1002,28 @@ export function restoreFullBackup(storage: Storage | null, backup: FullBackupDat
   };
 }
 
-export function backupSummaryParts(backup: FullBackupData): string[] {
+export type BackupSummaryPart =
+  | { kind: "slots"; n: number }
+  | { kind: "autosave" }
+  | { kind: "quicksave" }
+  | { kind: "profile" }
+  | { kind: "read"; n: number }
+  | { kind: "native"; n: number }
+  | { kind: "settings" };
+
+/** Structural summary of a backup. The UI layer turns these into text, so the
+ * engine never carries display strings that a translation would have to fork. */
+export function backupSummaryParts(backup: FullBackupData): BackupSummaryPart[] {
   const slotCount = backup.slots.filter((s) => s !== null).length;
   const readCount = new Set([...backup.readKeys, ...(backup.profile?.readKeys ?? [])]).size;
-  const parts: string[] = [];
-  if (slotCount > 0) parts.push(`${slotCount} slot${slotCount === 1 ? "" : "s"}`);
-  if (backup.autosave) parts.push("autosave");
-  if (backup.quicksave) parts.push("quick save");
-  if (backup.profile) parts.push("global profile");
-  if (readCount > 0) parts.push(`${readCount.toLocaleString("en-US")} read lines`);
-  if (backup.nativeImports.length > 0) {
-    parts.push(`${backup.nativeImports.length} imported PC save${backup.nativeImports.length === 1 ? "" : "s"}`);
-  }
-  parts.push("settings");
+  const parts: BackupSummaryPart[] = [];
+  if (slotCount > 0) parts.push({ kind: "slots", n: slotCount });
+  if (backup.autosave) parts.push({ kind: "autosave" });
+  if (backup.quicksave) parts.push({ kind: "quicksave" });
+  if (backup.profile) parts.push({ kind: "profile" });
+  if (readCount > 0) parts.push({ kind: "read", n: readCount });
+  if (backup.nativeImports.length > 0) parts.push({ kind: "native", n: backup.nativeImports.length });
+  parts.push({ kind: "settings" });
   return parts;
 }
 

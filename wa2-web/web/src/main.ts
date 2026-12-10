@@ -10,6 +10,8 @@ import {
   readProfile,
   readQuicksave,
   readStoredSettings,
+  readStoredUiLang,
+  sanitizeUiLang,
   setSaveNamespace,
   writeAutosave,
   writeProfile,
@@ -32,7 +34,8 @@ import {
   releaseWakeLock,
   type OfflineCacheProgress,
 } from "./engine/pwa";
-import type { FullBackupData, SaveData, SysProfile } from "./engine/types";
+import type { FullBackupData, SaveData, SysProfile, UiLang } from "./engine/types";
+import { detectUiLang, setUiLang, t, UI_LANGS, type UiKey } from "./ui/i18n";
 import {
   activeTranslationId,
   loadGameData,
@@ -79,9 +82,18 @@ interface Settings {
   /** Active alternative translation id ("" = pack default). Persisted;
    * changing it reloads the page so the alternate script set loads. */
   translation: string;
+  /** Interface / UI language (`wa2web.uiLang`, default "en"). */
+  uiLang: UiLang;
 }
 
 const initialSettings = readStoredSettings(getBrowserStorage());
+// `wa2web.uiLang` is written by every settings save, so its absence means the
+// player has never chosen a language: seed from the browser locale instead of
+// pretending the sanitized default ("en") was a choice.
+const storedUiLang = readStoredUiLang(getBrowserStorage());
+const bootUiLang: UiLang = storedUiLang ?? detectUiLang(
+  typeof navigator !== "undefined" ? navigator.languages : null,
+);
 
 const settings: Settings = {
   spoiler: initialSettings.spoiler,
@@ -99,7 +111,19 @@ const settings: Settings = {
   unlockAllChoices: initialSettings.unlockAllChoices,
   hideUnrevealed: initialSettings.hideUnrevealed,
   translation: initialSettings.translation,
+  uiLang: bootUiLang,
 };
+
+/** Propagate the interface language to the i18n module state, the document
+ * `lang` attribute (screen readers, font selection) and re-render. */
+function applyUiLang(lang: UiLang, rerender = true): void {
+  settings.uiLang = sanitizeUiLang(lang);
+  setUiLang(settings.uiLang);
+  document.documentElement.lang = settings.uiLang;
+  if (rerender) render();
+}
+
+applyUiLang(bootUiLang, false);
 
 let skipState = { active: false };
 let skipHold = false;
@@ -251,6 +275,10 @@ function handleBackupRestored(
   settings.skipRead = backup.settings.skipRead;
   settings.dev = backup.settings.dev;
   settings.unlockAllChoices = backup.settings.unlockAllChoices;
+  // Only adopt the backup's interface language when the backup actually
+  // carried one; `restoreFullBackup` leaves the stored key untouched for a
+  // pre-i18n backup, so a zh/ja player is never reset to English.
+  if (backup.uiLangKnown) applyUiLang(backup.settings.uiLang, false);
   settings.hideUnrevealed = backup.settings.hideUnrevealed;
   settings.translation = nextTx;
   translationPicked = backup.settings.translationPicked;
@@ -439,7 +467,7 @@ async function boot(): Promise<void> {
     const el = document.getElementById("boot-status");
     if (el) el.textContent = text;
   };
-  setBootStatus("Loading story data…");
+  setBootStatus(t("bootData"));
   const q = new URLSearchParams(location.search);
   const resolved = resolvePackBase(import.meta.env.VITE_PACK_URL, location.search, location.href);
   packBase = resolved.packBase;
@@ -457,7 +485,7 @@ async function boot(): Promise<void> {
   }
   // The pack default is the base file set; only alternatives overlay.
   data = await loadGameData(packBase, overlayTranslationId(translations, activeTranslation));
-  setBootStatus("Loading interface assets…");
+  setBootStatus(t("bootAssets"));
   setSaveNamespace(dataNamespace());
   // Global progress (Sys.sav import) is stored under the same namespace and
   // is independent of any run save: load it once, seed the read set so
@@ -495,7 +523,7 @@ async function boot(): Promise<void> {
     ? null
     : await loadManifest(packBase ? `${packBase}/assets/manifest.json` : "assets/manifest.json");
   assetsMissing = !data.demo && !!packBase && !manifest;
-  setBootStatus("Preparing the stage…");
+  setBootStatus(t("bootStage"));
   if (data.luts) {
     installLutFilters(data.luts);
   } else if (!data.demo) {
@@ -712,24 +740,24 @@ function beginNewGame(): void {
  * and boot re-enters `beginNewGame` via the pendingNew flag. */
 function showTranslationChoice(confirmReset = true): void {
   const esc = escapeAttr;
-  const cards = translations.map((t) => `
-      <div class="tx-card" data-tx="${esc(t.id)}">
+  const cards = translations.map((tx) => `
+      <div class="tx-card" data-tx="${esc(tx.id)}">
         <div class="tx-card-head">
-          <b>${escapeHtml(t.name ?? t.id)}</b>
-          ${t.label ? `<span class="tx-label">${escapeHtml(t.label)}</span>` : ""}
+          <b>${escapeHtml(tx.name ?? tx.id)}</b>
+          ${tx.label ? `<span class="tx-label">${escapeHtml(tx.label)}</span>` : ""}
         </div>
-        ${t.desc ? `<p class="tx-desc">${escapeHtml(t.desc)}</p>` : ""}
-        ${t.repo ? `<a class="tx-repo" href="${esc(t.repo)}" target="_blank" rel="noopener noreferrer">${escapeHtml(t.repo.replace(/^https?:\/\/(www\.)?/, ""))}</a>` : ""}
-        <button class="tx-pick" data-pick="${esc(t.id)}">${t.id === activeTranslation ? "Read with this translation" : "Switch to this translation"}</button>
+        ${tx.desc ? `<p class="tx-desc">${escapeHtml(tx.desc)}</p>` : ""}
+        ${tx.repo ? `<a class="tx-repo" href="${esc(tx.repo)}" target="_blank" rel="noopener noreferrer">${escapeHtml(tx.repo.replace(/^https?:\/\/(www\.)?/, ""))}</a>` : ""}
+        <button class="tx-pick" data-pick="${esc(tx.id)}">${escapeHtml(tx.id === activeTranslation ? t("txUseCurrent") : t("txSwitchTo"))}</button>
       </div>`).join("");
   const box = document.createElement("div");
   box.className = "tx-modal";
   box.innerHTML = `
     <div class="tx-panel" role="dialog" aria-modal="true" aria-labelledby="tx-title">
-      <h2 id="tx-title">Choose a translation</h2>
-      <p class="tx-hint">Pick the script text for this playthrough. Your saves stay compatible; you can change it later in Settings.</p>
+      <h2 id="tx-title">${escapeHtml(t("txModalTitle"))}</h2>
+      <p class="tx-hint">${escapeHtml(t("txModalHint"))}</p>
       <div class="tx-cards">${cards}</div>
-      <button class="back tx-cancel">← Cancel</button>
+      <button class="back tx-cancel">${escapeHtml(t("cancel"))}</button>
     </div>`;
   app.appendChild(box);
   box.querySelector(".tx-cancel")?.addEventListener("click", () => box.remove());
@@ -739,7 +767,7 @@ function showTranslationChoice(confirmReset = true): void {
   box.querySelectorAll<HTMLButtonElement>("[data-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = btn.dataset.pick ?? "";
-      if (confirmReset && !confirm("Start a new game from the beginning? The autosave resets; existing slots, quick save, and imported saves are kept.")) return;
+      if (confirmReset && !confirm(t("confirmNewGame"))) return;
       markTranslationPicked();
       settings.translation = id;
       persistSettings();
@@ -778,15 +806,16 @@ function applySettings(): void {
 }
 
 function notify(msg: string): void {
-  const t = document.getElementById("toast")!;
-  t.textContent = msg;
-  t.classList.add("show");
+  // Not `t`: that name is the i18n lookup used at every call site.
+  const toast = document.getElementById("toast")!;
+  toast.textContent = msg;
+  toast.classList.add("show");
   // One owner per toast: rapid messages (Q.Save spam, ending + autosave)
   // must not have an older timeout cut the newer message short.
   if (toastTimer !== null) clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     toastTimer = null;
-    t.classList.remove("show");
+    toast.classList.remove("show");
   }, 2500);
 }
 
@@ -795,11 +824,11 @@ function loadSaveIntoGame(next: SaveData): void {
   if (router.replay) return;
   const sc = router.scripts.get(next.position.script);
   if (!sc) {
-    notify(`Save points at unknown script ${next.position.script}; refusing.`);
+    notify(t("saveUnknownScript", { script: next.position.script }));
     return;
   }
   if (next.position.event >= sc.events.length) {
-    notify(`Save position ${next.position.script}:${next.position.event} is past this build; refusing.`);
+    notify(t("savePastBuild", { script: next.position.script, event: next.position.event }));
     return;
   }
   save = next;
@@ -823,15 +852,15 @@ function loadSaveIntoGame(next: SaveData): void {
 
 function quickSave(): void {
   if (router.replay) return;
-  if (writeQuicksave(getBrowserStorage(), save, { replay: router.replay })) notify("Quick saved.");
-  else notify("Browser storage is full or unavailable; quick save failed.");
+  if (writeQuicksave(getBrowserStorage(), save, { replay: router.replay })) notify(t("tQuickSaved"));
+  else notify(t("tQuickFail"));
 }
 
 function quickLoad(): void {
   if (router.replay) return;
   const q = readQuicksave(getBrowserStorage());
   if (!q) {
-    notify("No quick save yet.");
+    notify(t("tNoQuick"));
     return;
   }
   loadSaveIntoGame(q);
@@ -887,16 +916,16 @@ const hooks = {
   },
 };
 
-const CHAPTER_LABEL: Record<string, string> = {
-  intro: "Introductory chapter",
-  closing: "Closing chapter",
-  coda: "Coda",
-  special: "Special",
+const CHAPTER_LABEL: Record<string, UiKey> = {
+  intro: "chIntro",
+  closing: "chClosing",
+  coda: "chCoda",
+  special: "chSpecial",
 };
 
 function chapterLabel(script: string): string {
-  if (script.startsWith("demo")) return "Demo";
-  return CHAPTER_LABEL[chapterOfScript(script)] ?? "Special";
+  if (script.startsWith("demo")) return t("chDemo");
+  return CHAPTER_LABEL[chapterOfScript(script)] ? t(CHAPTER_LABEL[chapterOfScript(script)]) : t("chSpecial");
 }
 
 /** Drawn snowflake mark (not game art): six branched arms around a small
@@ -925,10 +954,18 @@ function snowflakeSvg(): string {
   </svg>`;
 }
 
+/** `<kbd>` chips for the Controls list. Key names are escaped here, so the
+ * dictionary templates above can place them in any order (word order differs
+ * between English, Japanese and Chinese). */
+function kbds(...keys: string[]): string {
+  return keys.map((k) => `<kbd>${escapeHtml(k)}</kbd>`).join(" ");
+}
+
+/** Escapes here, so call sites pass raw localized text. */
 function screenHead(title: string, sub: string): string {
-  return `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div>
-    <h2>${title}</h2>
-    <p class="screen-sub">${sub}</p>
+  return `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>${escapeHtml(t("back"))}</button></div><header class="screen-head"><div>
+    <h2>${escapeHtml(title)}</h2>
+    <p class="screen-sub">${escapeHtml(sub)}</p>
   </div></header>`;
 }
 
@@ -984,67 +1021,81 @@ function go(next: Screen): void {
   render();
 }
 
-const SCREEN_TITLES: Record<Screen, string> = {
-  title: "WHITE ALBUM 2 Extended Edition — Web Port & Browser Engine",
-  read: "Reader — WHITE ALBUM 2 Web Port",
-  flow: "Flowchart — WHITE ALBUM 2 Web Port",
-  guide: "Walkthrough Guide — WHITE ALBUM 2 Web Port",
-  extras: "Extras — WHITE ALBUM 2 Web Port",
-  special: "Special Contents — WHITE ALBUM 2 Web Port",
-  saves: "Save / Load — WHITE ALBUM 2 Web Port",
-  log: "Backlog — WHITE ALBUM 2 Web Port",
-  settings: "Settings — WHITE ALBUM 2 Web Port",
+/** Per-screen leading word for the document title (title screen uses the
+ * full docWordTitle string; every other screen appends the doc suffix). */
+const DOC_WORD: Record<Screen, UiKey> = {
+  title: "docWordTitle",
+  read: "docWordRead",
+  flow: "docWordFlow",
+  guide: "docWordGuide",
+  extras: "docWordExtras",
+  special: "docWordSpecial",
+  saves: "docWordSaves",
+  log: "docWordLog",
+  settings: "docWordSettings",
 };
 
 function render(): void {
-  document.title = SCREEN_TITLES[screen] ?? SCREEN_TITLES.title;
+  document.title = screen === "title"
+    ? t("docWordTitle")
+    : `${t(DOC_WORD[screen])}${t("docSuffix")}`;
   if (screen === "title") {
     const autoNow = data.demo ? null : readAutosave(getBrowserStorage());
     const autoScript = autoNow ? router.scripts.get(autoNow.position.script) : null;
     const hasContinue = !!autoNow && !!autoScript && autoNow.position.event < autoScript.events.length;
     const at = hasContinue ? autoNow! : save;
-    const primary = data.demo ? "Start demo" : hasContinue ? "Continue" : "Start";
+    const primary = data.demo ? t("menuStartDemo") : hasContinue ? t("menuContinue") : t("menuStart");
     const primarySub = data.demo
-      ? "Original placeholder scene · no game assets"
+      ? escapeHtml(t("menuDemoSub"))
       : hasContinue
         ? (settings.dev
-          ? `${chapterLabel(at.position.script)} · ${escapeHtml(at.position.script)}:${at.position.event}`
+          ? `${escapeHtml(chapterLabel(at.position.script))} · ${escapeHtml(at.position.script)}:${at.position.event}`
           : `${escapeHtml(sceneLabel(at.position.script, data.flow, {
             spoiler: true, visited: true,
             bnr: data.bnr?.recs?.[at.position.script],
-          }))} · continue where you left off`)
-        : "Begin the story";
+          }))} · ${escapeHtml(t("menuContinueSub"))}`)
+        : escapeHtml(t("menuStartSub"));
     app.innerHTML = `
       <div class="title">
         <div class="title-snow" aria-hidden="true"></div>
+        <div class="title-lang">
+          <label for="uilang-corner" class="sr-only">${escapeHtml(t("langAria"))}</label>
+          <select id="uilang-corner">
+            ${UI_LANGS.map((u) => `<option value="${escapeAttr(u.id)}" ${u.id === settings.uiLang ? "selected" : ""}>${escapeHtml(u.name)}</option>`).join("")}
+          </select>
+        </div>
         <div class="title-main">
           <div class="title-logo">
             <span class="title-over">ホワイトアルバム2</span>
             <h1><span>WHITE</span><span>ALBUM</span><b>2</b></h1>
             <div class="title-sub">Extended Edition <span class="web">· web port${data.demo ? " · demo" : packFromQuery ? " · external pack" : ""}</span></div>
           </div>
-          ${data.demo && packBase ? `<div class="warn-box">The external pack at <code>${escapeHtml(packBase)}</code> did not load. Check the URL, CORS headers, and that it contains <code>data/</code> and <code>assets/manifest.json</code>. The asset-free demo is shown instead.</div>` : ""}
-          ${data.demo && !packBase ? `<div class="warn-box">Engine demo. No game data or assets are loaded; the scene and prose are original placeholder content. To play the story, build with your own legally-owned copy (docs/BYOA.md).</div>` : ""}
-          ${!data.demo && packBase && assetsMissing ? `<div class="warn-box">The external data pack loaded, but <code>assets/manifest.json</code> did not. Check that the pack root also contains <code>assets/</code> and that CORS allows the JSON request. Visuals and audio will stay unavailable until it loads.</div>` : ""}
-          ${!data.demo && data.translationFallback ? `<div class="warn-box">The selected translation's data did not load, so the pack default is shown. Rebuild the pack with <code>--alt</code> or pick another translation in Settings.</div>` : ""}
-          ${!data.demo && data.incomplete.length > 0 ? `<div class="warn-box">Data incomplete: ${data.incomplete.length} scripts failed to load, usually a stale cache. Hard-refresh with Ctrl+Shift+R. Missing: <code>${escapeHtml(data.incomplete.slice(0, 5).join(", "))}</code></div>` : ""}
-          <nav class="menu" aria-label="Main menu">
-            <button data-m="read" class="primary">${primary}<span class="mi-sub">${primarySub}</span></button>
-            <button data-m="new">${data.demo ? "Restart demo" : "New game"}</button>
-            <button data-m="flow">Flowchart</button>
-            <button data-m="guide">Guide</button>
-            <button data-m="extras">Extras</button>
-            <button data-m="special">Special contents</button>
-            <button data-m="saves">Save / Load</button>
-            <button data-m="settings">Settings</button>
+          ${data.demo && packBase ? `<div class="warn-box">${escapeHtml(t("warnPackNotLoaded", { path: packBase }))}</div>` : ""}
+          ${data.demo && !packBase ? `<div class="warn-box">${escapeHtml(t("warnEngineDemo"))}</div>` : ""}
+          ${!data.demo && packBase && assetsMissing ? `<div class="warn-box">${escapeHtml(t("warnAssetsMissing"))}</div>` : ""}
+          ${!data.demo && data.translationFallback ? `<div class="warn-box">${escapeHtml(t("warnTranslationFallback"))}</div>` : ""}
+          ${!data.demo && data.incomplete.length > 0 ? `<div class="warn-box">${escapeHtml(t("warnDataIncomplete", { n: data.incomplete.length, list: data.incomplete.slice(0, 5).join(", ") }))}</div>` : ""}
+          <nav class="menu" aria-label="${escapeAttr(t("mainMenu"))}">
+            <button data-m="read" class="primary">${escapeHtml(primary)}<span class="mi-sub">${primarySub}</span></button>
+            <button data-m="new">${escapeHtml(data.demo ? t("menuRestartDemo") : t("menuNewGame"))}</button>
+            <button data-m="flow">${escapeHtml(t("menuFlowchart"))}</button>
+            <button data-m="guide">${escapeHtml(t("menuGuide"))}</button>
+            <button data-m="extras">${escapeHtml(t("menuExtras"))}</button>
+            <button data-m="special">${escapeHtml(t("menuSpecial"))}</button>
+            <button data-m="saves">${escapeHtml(t("menuSaves"))}</button>
+            <button data-m="settings">${escapeHtml(t("menuSettings"))}</button>
           </nav>
         </div>
         <div class="title-art">${snowflakeSvg()}</div>
         <div class="title-foot">
-          <span>Fan-made web engine. Bring your own legally-owned assets.</span>
-          <span>No game content is bundled · <a href="https://github.com/naczo5/white-album2-web" target="_blank" rel="noopener noreferrer">GitHub</a></span>
+          <span>${escapeHtml(t("titleFooterLeft"))}</span>
+          <span>${escapeHtml(t("footerRight"))} · <a href="https://github.com/naczo5/white-album2-web" target="_blank" rel="noopener noreferrer">GitHub</a></span>
         </div>
       </div>`;
+    app.querySelector("#uilang-corner")?.addEventListener("change", (e) => {
+      applyUiLang((e.target as HTMLSelectElement).value as UiLang);
+      persistSettings();
+    });
     app.querySelectorAll("[data-m]").forEach((b) =>
       b.addEventListener("click", () => {
         const m = (b as HTMLElement).dataset.m!;
@@ -1058,7 +1109,7 @@ function render(): void {
             showTranslationChoice(hasContinue);
             return;
           }
-          if (!hasContinue || confirm("Start a new game from the beginning? The autosave resets; existing slots, quick save, and imported saves are kept.")) {
+          if (!hasContinue || confirm(t("confirmNewGame"))) {
             beginNewGame();
           }
           return;
@@ -1141,12 +1192,9 @@ function render(): void {
   }
   if (screen === "extras") {
     app.innerHTML = `<div class="screen">
-      ${screenHead(
-        "Extras",
-        "CG gallery, music, and scene replay. Unlocks come from your profile: an imported system save plus what you have seen in play.",
-      )}
+      ${screenHead(t("extrasTitle"), t("extrasSub"))}
       <div id="extras-body"></div>
-      <button class="back" data-back>← Back</button>
+      <button class="back" data-back>${escapeHtml(t("back"))}</button>
     </div>`;
     renderExtras(app.querySelector("#extras-body") as HTMLElement, {
       profile,
@@ -1164,7 +1212,7 @@ function render(): void {
       onPlayMovie: openExtrasMovie,
       onReplay: (scene, replayMode) => {
         if (!router.scripts.has(scene.script)) {
-          notify("That replay scene is not in this build.");
+          notify(t("replayMissing"));
           return;
         }
         if (!data.cfg?.scripts[scene.script]?.["0"]) {
@@ -1191,9 +1239,7 @@ function render(): void {
   }
   if (screen === "special") {
     const novelBase = packBase ? `${packBase}/data/novels/` : "data/novels/";
-    const novelDir = packBase
-      ? "the pack's <code>data/novels/</code>"
-      : "<code>data/novels/</code>";
+    const novelDir = packBase ? `${packBase}/data/novels/` : "data/novels/";
     // The two PDF novels are the 5000 / 5100 script stories as documents;
     // their script ids double as the visited markers for spoiler blur.
     const novels = [
@@ -1215,7 +1261,7 @@ function render(): void {
       return `<h3>${escapeHtml(category)}</h3>${extraHtml}${grid}`;
     };
     const novelList = data.demo
-      ? `<p class="dim">Novel PDFs are not bundled with the engine demo.</p>`
+      ? `<p class="dim">${escapeHtml(t("demoNoNovels"))}</p>`
       : `<ul class="novel-list">${novels.map(({ name, script }) => {
         const blurred = !spoilerVisible(
           settings.spoiler,
@@ -1230,17 +1276,17 @@ function render(): void {
     const hasPlayable = groups.length > 0;
     app.innerHTML = `<div class="screen">
       ${screenHead(
-        "Special contents",
+        t("specialTitle"),
         data.demo
-          ? `Bonus novels and extra scenes. The demo does not include the PDFs or the full scenario set.`
-          : `Bonus novels and extra scenes. Novel PDFs open in a new tab and are not bundled; place them in ${novelDir} (see docs/BYOA.md).${blurNote}`,
+          ? t("specialSubDemo")
+          : `${t("specialSubPack", { dir: novelDir })}${blurNote}`,
       )}
       ${section("Mini AfterStory")}
       ${section("Extra Episode")}
-      ${section("Digital novels", novelList)}
+      ${section(t("novelsHeading"), novelList)}
       ${section("More extra scenarios")}
-      ${!hasPlayable ? `<p class="dim">No extra scenarios in this build.</p>` : ""}
-      <button class="back" data-back>← Back</button>
+      ${!hasPlayable ? `<p class="dim">${escapeHtml(t("noExtraScenarios"))}</p>` : ""}
+      <button class="back" data-back>${escapeHtml(t("back"))}</button>
     </div>`;
     // PDF novels: first plain click on a blurred title reveals it, second
     // opens it. Opening (including Ctrl/Cmd/Alt/middle click, which bypass
@@ -1373,16 +1419,16 @@ function render(): void {
   }
   if (screen === "log") {
     app.innerHTML = `<div class="screen">
-      ${screenHead("Backlog", "Every line shown in this playthrough, oldest first.")}
+      ${screenHead(t("logTitle"), t("logSub"))}
       <ol class="log" id="log">${save.log.map((l, i) => {
         const canPlay = !!(l.at && logVoiceUrl(l.at));
         const btn = canPlay
-          ? `<button type="button" class="log-voice" data-log-voice="${i}" aria-label="Play voice clip" aria-pressed="false">▶</button>`
+          ? `<button type="button" class="log-voice" data-log-voice="${i}" aria-label="${escapeHtml(t("playVoiceAria"))}" aria-pressed="false">▶</button>`
           : "";
         return `<li${canPlay ? ` class="has-voice"` : ""}>${btn}${l.speaker ? `<b>${escapeHtml(l.speaker)}</b> ` : ""}${escapeHtml(l.text)}</li>`;
       }).join("")}
       </ol>
-      <button class="back" id="back">← Back</button>
+      <button class="back" id="back">${escapeHtml(t("back"))}</button>
     </div>`;
     // The backlog exists to re-read the last line: open at the newest
     // entry, not at the top of a 500-line scroll.
@@ -1429,56 +1475,62 @@ function render(): void {
   }
   if (screen === "settings") {
     app.innerHTML = `<div class="screen">
-      ${screenHead("Settings", "Translation, reading pace, audio levels, and what the flowchart may reveal.")}
+      ${screenHead(t("settingsTitle"), t("settingsSub"))}
       <div class="settings">
-        ${translations.length > 1 ? `
         <section class="settings-group">
-          <h3>Translation</h3>
+          <h3>${escapeHtml(t("settingsLanguageGroup"))}</h3>
           <label class="setting">
-            <span class="setting-label">Script translation<small>The English text in the reader, flowchart and guide. Saves stay compatible; switching reloads the page.</small></span>
-            <select id="txsel">
-              ${translations.map((t) => `<option value="${escapeAttr(t.id)}" ${t.id === activeTranslation ? "selected" : ""}>${escapeHtml((t.name ?? t.id) + (t.label ? " — " + t.label : ""))}</option>`).join("")}
+            <span class="setting-label">${escapeHtml(t("settingsUiLang"))}<small>${escapeHtml(t("settingsUiLangDesc"))}</small></span>
+            <select id="uilang">
+              ${UI_LANGS.map((u) => `<option value="${escapeAttr(u.id)}" ${u.id === settings.uiLang ? "selected" : ""}>${escapeHtml(u.name)}</option>`).join("")}
             </select>
           </label>
-          ${(() => { const cur = translations.find((t) => t.id === activeTranslation); return cur?.repo ? `<p class="setting-note">${escapeHtml(cur.desc ?? "")} <a href="${escapeAttr(cur.repo)}" target="_blank" rel="noopener noreferrer">Source repository</a></p>` : cur?.desc ? `<p class="setting-note">${escapeHtml(cur.desc)}</p>` : ""; })()}
-        </section>` : ""}
-        <section class="settings-group">
-          <h3>Reading</h3>
+          ${translations.length > 1 ? `
           <label class="setting">
-            <span class="setting-label">Text size<small>Applies immediately to the dialogue window.</small></span>
+            <span class="setting-label">${escapeHtml(t("settingsGameLang"))}<small>${escapeHtml(t("settingsGameLangDesc"))}</small></span>
+            <select id="txsel">
+              ${translations.map((tx) => `<option value="${escapeAttr(tx.id)}" ${tx.id === activeTranslation ? "selected" : ""}>${escapeHtml((tx.name ?? tx.id) + (tx.label ? " — " + tx.label : ""))}</option>`).join("")}
+            </select>
+          </label>
+          ${(() => { const cur = translations.find((tx) => tx.id === activeTranslation); return cur?.repo ? `<p class="setting-note">${escapeHtml(cur.desc ?? "")} <a href="${escapeAttr(cur.repo)}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("settingsSourceRepo"))}</a></p>` : cur?.desc ? `<p class="setting-note">${escapeHtml(cur.desc)}</p>` : ""; })()}` : ""}
+        </section>
+        <section class="settings-group">
+          <h3>${escapeHtml(t("settingsReadingGroup"))}</h3>
+          <label class="setting">
+            <span class="setting-label">${escapeHtml(t("settingsTextSize"))}<small>${escapeHtml(t("settingsTextSizeDesc"))}</small></span>
             <span class="range-row"><input type="range" id="fs" min="14" max="26" value="${settings.fontSize}"><span class="range-out" id="fs-val">${settings.fontSize}px</span></span>
           </label>
           <label class="setting">
-            <span class="setting-label">Text speed<small>Characters per second; zero reveals each line at once.</small></span>
-            <span class="range-row"><input type="range" id="ts" min="0" max="120" step="5" value="${settings.textSpeed}"> <span class="range-out" id="ts-val">${settings.textSpeed === 0 ? "instant" : settings.textSpeed + "/s"}</span></span>
+            <span class="setting-label">${escapeHtml(t("settingsTextSpeed"))}<small>${escapeHtml(t("settingsTextSpeedDesc"))}</small></span>
+            <span class="range-row"><input type="range" id="ts" min="0" max="120" step="5" value="${settings.textSpeed}"> <span class="range-out" id="ts-val">${settings.textSpeed === 0 ? escapeHtml(t("instant")) : t("cps", { n: settings.textSpeed })}</span></span>
           </label>
           <label class="setting">
-            <span class="setting-label">Auto-play delay<small>Wait this long after a line finishes, then advance.</small></span>
-            <span class="range-row"><input type="range" id="ad" min="0" max="8000" step="500" value="${settings.autoDelay}"> <span class="range-out" id="ad-val">${settings.autoDelay === 0 ? "off" : (settings.autoDelay / 1000) + "s"}</span></span>
+            <span class="setting-label">${escapeHtml(t("settingsAutoDelay"))}<small>${escapeHtml(t("settingsAutoDelayDesc"))}</small></span>
+            <span class="range-row"><input type="range" id="ad" min="0" max="8000" step="500" value="${settings.autoDelay}"> <span class="range-out" id="ad-val">${settings.autoDelay === 0 ? escapeHtml(t("off")) : t("delaySec", { n: settings.autoDelay / 1000 })}</span></span>
           </label>
           <label class="setting">
-            <span class="setting-label">Skip only read text<small>When on, Ctrl / Shift skip stops at the first unread line.</small></span>
+            <span class="setting-label">${escapeHtml(t("settingsSkipRead"))}<small>${escapeHtml(t("settingsSkipReadDesc"))}</small></span>
             <input type="checkbox" id="sr" ${settings.skipRead ? "checked" : ""}>
           </label>
         </section>
 
         <section class="settings-group">
-          <h3>Audio</h3>
+          <h3>${escapeHtml(t("settingsAudioGroup"))}</h3>
           <label class="setting">
             <span class="setting-label">Master volume<small>Scales voice, sound effects, music and movies together. The original default is 77% (all_vol 195/255).</small></span>
-            <span class="range-row"><input type="range" id="mv" min="0" max="100" value="${Math.round(settings.allVol * 100)}"> <span class="range-out" id="mv-val">${Math.round(settings.allVol * 100)}%</span></span>
+            <span class="range-row"><input type="range" id="mv" min="0" max="100" value="${Math.round(settings.allVol * 100)}"> <span class="range-out" id="mv-val">${t("pct", { n: Math.round(settings.allVol * 100) })}</span></span>
           </label>
           <label class="setting">
-            <span class="setting-label">Voice volume<small>Applies to the current line and future clips.</small></span>
-            <span class="range-row"><input type="range" id="vv" min="0" max="100" value="${Math.round(settings.voiceVol * 100)}"> <span class="range-out" id="vv-val">${Math.round(settings.voiceVol * 100)}%</span></span>
+            <span class="setting-label">${escapeHtml(t("settingsVoiceVol"))}<small>${escapeHtml(t("settingsVoiceVolDesc"))}</small></span>
+            <span class="range-row"><input type="range" id="vv" min="0" max="100" value="${Math.round(settings.voiceVol * 100)}"> <span class="range-out" id="vv-val">${t("pct", { n: Math.round(settings.voiceVol * 100) })}</span></span>
           </label>
           <label class="setting">
-            <span class="setting-label">Sound-effect volume<small>SFX and ambient cues. The original game's default is 77% (se_vol 195/255).</small></span>
-            <span class="range-row"><input type="range" id="sv" min="0" max="100" value="${Math.round(settings.seVol * 100)}"> <span class="range-out" id="sv-val">${Math.round(settings.seVol * 100)}%</span></span>
+            <span class="setting-label">${escapeHtml(t("settingsSeVol"))}<small>${escapeHtml(t("settingsSeVolDesc"))}</small></span>
+            <span class="range-row"><input type="range" id="sv" min="0" max="100" value="${Math.round(settings.seVol * 100)}"> <span class="range-out" id="sv-val">${t("pct", { n: Math.round(settings.seVol * 100) })}</span></span>
           </label>
           <label class="setting">
-            <span class="setting-label">Music volume<small>Background music and video audio; sound effects keep their own mix.</small></span>
-            <span class="range-row"><input type="range" id="bv" min="0" max="100" value="${Math.round(settings.bgmVol * 100)}"> <span class="range-out" id="bv-val">${Math.round(settings.bgmVol * 100)}%</span></span>
+            <span class="setting-label">${escapeHtml(t("settingsBgmVol"))}<small>${escapeHtml(t("settingsBgmVolDesc"))}</small></span>
+            <span class="range-row"><input type="range" id="bv" min="0" max="100" value="${Math.round(settings.bgmVol * 100)}"> <span class="range-out" id="bv-val">${t("pct", { n: Math.round(settings.bgmVol * 100) })}</span></span>
           </label>
           <label class="setting">
             <span class="setting-label">Movie quality<small>Chooses the preferred mvNN encode when the pack includes multiple tiers (falls back automatically).</small></span>
@@ -1489,37 +1541,37 @@ function render(): void {
             </select>
           </label>
           <label class="setting">
-            <span class="setting-label">Female voices only in H scenes<small>Original H-scene voice setting: on = 女性ボイスのみ再生 (Haruki muted; other characters remain audible), off = 通常再生 (all voices).</small></span>
+            <span class="setting-label">${escapeHtml(t("eroVoiceTitle"))}<small>${escapeHtml(t("eroVoiceDesc"))}</small></span>
             <input type="checkbox" id="ev" ${settings.eroVoice ? "" : "checked"}>
           </label>
         </section>
 
         <section class="settings-group">
-          <h3>Flowchart and guide</h3>
+          <h3>${escapeHtml(t("flowGroup"))}</h3>
           <label class="setting">
-            <span class="setting-label">Show spoilers<small>Reveal flowchart scenes and special-story titles you have not reached yet. When off, unseen special titles are blurred.</small></span>
+            <span class="setting-label">${escapeHtml(t("spoilerTitle"))}<small>${escapeHtml(t("spoilerDesc"))}</small></span>
             <input type="checkbox" id="sp" ${settings.spoiler ? "checked" : ""}>
           </label>
           <label class="setting">
-            <span class="setting-label">Hide unreached scene frames<small>Flowchart cards for scenes you have not reached stay black instead of showing a blurred still. Turn this off to see frosted previews.</small></span>
+            <span class="setting-label">${escapeHtml(t("hideUnrevealedTitle"))}<small>${escapeHtml(t("hideUnrevealedDesc"))}</small></span>
             <input type="checkbox" id="hu" ${settings.hideUnrevealed ? "checked" : ""}>
           </label>
           <label class="setting">
-            <span class="setting-label">Unlock all choice routes<small>Allow locked NG+ choice options (such as Chiaki True) on a first playthrough.</small></span>
+            <span class="setting-label">${escapeHtml(t("unlockTitle"))}<small>${escapeHtml(t("unlockDesc"))}</small></span>
             <input type="checkbox" id="ul" ${settings.unlockAllChoices ? "checked" : ""}>
           </label>
           <label class="setting">
-            <span class="setting-label">Developer mode<small>Adds a scene-jump button to the flowchart node details.</small></span>
+            <span class="setting-label">${escapeHtml(t("devTitle"))}<small>${escapeHtml(t("devDesc"))}</small></span>
             <input type="checkbox" id="dv" ${settings.dev ? "checked" : ""}>
           </label>
         </section>
 
         <section class="settings-group">
-          <h3>Data &amp; backups</h3>
-          <p class="setting-note">Browser storage can be cleared when switching devices or clearing site data. Export a full backup file to keep all save slots, autosave, quick save, global profile, read history, and settings together.</p>
+          <h3>${escapeHtml(t("dataGroup"))}</h3>
+          <p class="setting-note">${escapeHtml(t("backupNote"))}</p>
           <div class="save-row settings-backup-row">
-            <button type="button" id="set-backup-exp" class="primary">Export full backup</button>
-            <button type="button" id="set-backup-imp-trigger">Import backup / JSON</button>
+            <button type="button" id="set-backup-exp" class="primary">${escapeHtml(t("exportBackup"))}</button>
+            <button type="button" id="set-backup-imp-trigger">${escapeHtml(t("importBackupJson"))}</button>
             <input type="file" id="set-backup-imp" accept="application/json,.json" hidden>
           </div>
         </section>
@@ -1538,39 +1590,39 @@ function render(): void {
         </section>
 
         <section class="settings-group">
-          <h3>Controls</h3>
+          <h3>${escapeHtml(t("controlsGroup"))}</h3>
           <dl class="controls-list">
             <div class="control-row">
-              <dt>Advance / Complete line</dt>
-              <dd><kbd>Click</kbd> <kbd>Enter</kbd> <kbd>Space</kbd> <kbd>PgDn</kbd> <kbd>Scroll ↓</kbd></dd>
+              <dt>${escapeHtml(t("ctlAdvance"))}</dt>
+              <dd>${kbds(t("kbdClick"), "Enter", "Space", "PgDn", t("kbdScrollDown"))}</dd>
             </div>
             <div class="control-row">
-              <dt>Hide / Show text</dt>
-              <dd><kbd>H</kbd> <kbd>Esc</kbd> <kbd>Backspace</kbd> <kbd>Right-click</kbd> <kbd>Middle-click</kbd></dd>
+              <dt>${escapeHtml(t("ctlHide"))}</dt>
+              <dd>${kbds("H", "Esc", "Backspace", t("kbdRightClick"), t("kbdMiddleClick"))}</dd>
             </div>
             <div class="control-row">
-              <dt>Skip (hold / toggle)</dt>
-              <dd><kbd>Ctrl</kbd> hold · <kbd>Shift</kbd> toggle</dd>
+              <dt>${escapeHtml(t("ctlSkip"))}</dt>
+              <dd>${t("ctlSkipDesc", { ctrl: kbds("Ctrl"), hold: t("kbdHold"), shift: kbds("Shift"), toggle: t("kbdToggle") })}</dd>
             </div>
             <div class="control-row">
-              <dt>Backlog</dt>
-              <dd><kbd>Scroll ↑</kbd> <kbd>PgUp</kbd> · close with <kbd>Esc</kbd> <kbd>Backspace</kbd> <kbd>Right-click</kbd> or <kbd>Scroll ↓</kbd> at end</dd>
+              <dt>${escapeHtml(t("ctlBacklog"))}</dt>
+              <dd>${t("ctlBacklogDesc", { open: kbds(t("kbdScrollUp"), "PgUp"), close: kbds("Esc", "Backspace", t("kbdRightClick")), end: kbds(t("kbdScrollDown")) })}</dd>
             </div>
             <div class="control-row">
-              <dt>Choices</dt>
-              <dd><kbd>1</kbd>–<kbd>9</kbd> pick directly · <kbd>↑</kbd> <kbd>↓</kbd> + <kbd>Enter</kbd></dd>
+              <dt>${escapeHtml(t("ctlChoices"))}</dt>
+              <dd>${t("ctlChoicesDesc", { range: `${kbds("1")}–${kbds("9")}`, arrows: kbds("↑", "↓"), enter: kbds("Enter") })}</dd>
             </div>
             <div class="control-row">
-              <dt>Movie</dt>
-              <dd><kbd>Esc</kbd> reveal HUD / skip · <kbd>M</kbd> mute · <kbd>C</kbd> subtitles</dd>
+              <dt>${escapeHtml(t("ctlMovie"))}</dt>
+              <dd>${t("ctlMovieDesc", { esc: kbds("Esc"), hud: t("kbdRevealHud"), m: kbds("M"), mute: t("kbdMute"), c: kbds("C"), subs: t("kbdSubtitles") })}</dd>
             </div>
             <div class="control-row">
-              <dt>Fullscreen</dt>
-              <dd><kbd>Alt</kbd> + <kbd>Enter</kbd> (or <kbd>F11</kbd>)</dd>
+              <dt>${escapeHtml(t("ctlFullscreen"))}</dt>
+              <dd>${kbds("Alt")} + ${kbds("Enter")} ${escapeHtml(t("kbdOrF11"))}</dd>
             </div>
             <div class="control-row">
-              <dt>Menus / Overlays</dt>
-              <dd><kbd>Esc</kbd> <kbd>Backspace</kbd> back (also <kbd>Right-click</kbd> in backlog)</dd>
+              <dt>${escapeHtml(t("ctlMenus"))}</dt>
+              <dd>${kbds("Esc", "Backspace")} ${escapeHtml(t("kbdBack"))} · ${escapeHtml(t("kbdAlsoBacklog"))}</dd>
             </div>
             <div class="control-row">
               <dt>Touch</dt>
@@ -1579,8 +1631,15 @@ function render(): void {
           </dl>
         </section>
       </div>
-      <button class="back" id="back">← Back</button>
+      <button class="back" id="back">${escapeHtml(t("back"))}</button>
     </div>`;
+    const uilang = app.querySelector("#uilang") as HTMLSelectElement | null;
+    if (uilang) {
+      uilang.onchange = () => {
+        applyUiLang(uilang.value as UiLang);
+        persistSettings();
+      };
+    }
     const txsel = app.querySelector("#txsel") as HTMLSelectElement | null;
     if (txsel) {
       txsel.onchange = () => {
@@ -1632,14 +1691,14 @@ function render(): void {
       // Update the readout in place: a full render() replaces the slider
       // node mid-drag, which cancels the drag after the first step.
       const out = app.querySelector("#ts-val");
-      if (out) out.textContent = settings.textSpeed === 0 ? "instant" : `${settings.textSpeed}/s`;
+      if (out) out.textContent = settings.textSpeed === 0 ? t("instant") : t("cps", { n: settings.textSpeed });
     };
     const ad = app.querySelector("#ad") as HTMLInputElement;
     ad.oninput = () => {
       settings.autoDelay = Number(ad.value);
       persistSettings();
       const out = app.querySelector("#ad-val");
-      if (out) out.textContent = settings.autoDelay === 0 ? "off" : `${settings.autoDelay / 1000}s`;
+      if (out) out.textContent = settings.autoDelay === 0 ? t("off") : t("delaySec", { n: settings.autoDelay / 1000 });
     };
     const mv = app.querySelector("#mv") as HTMLInputElement;
     mv.oninput = () => {
@@ -1890,8 +1949,8 @@ boot().catch((err) => {
   const retry = new URL(location.href);
   retry.searchParams.delete("pack");
   app.innerHTML = `<div class="screen">
-    ${screenHead("Could not start", "The player stopped before it could draw the title screen.")}
+    ${screenHead(t("bootFailTitle"), t("bootFailSub"))}
     <p class="dim">${escapeHtml(msg)}</p>
-    <a class="back" href="${escapeAttr(retry.href)}">Reload the asset-free demo</a>
+    <a class="back" href="${escapeAttr(retry.href)}">${escapeHtml(t("bootRetryDemo"))}</a>
   </div>`;
 });

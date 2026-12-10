@@ -293,6 +293,16 @@ class TestWriteTranslationsIndex:
         assert alt["repo"].endswith("WA2EnglishPatch")
         assert "default" not in idx["translations"][0]
 
+    def test_publishes_jp_metadata(self, tmp_path):
+        data_dir = tmp_path / "data"
+        (data_dir / "translations").mkdir(parents=True)
+        B.write_translations_index(str(data_dir), ["jp", "todokanai"])
+        idx = json.loads((data_dir / "translations" / "index.json").read_text())
+        ids = [t["id"] for t in idx["translations"]]
+        assert ids == ["mao", "jp", "todokanai"]
+        jp = next(t for t in idx["translations"] if t["id"] == "jp")
+        assert jp["label"] == "Original Japanese"
+
 
 TD_EN = os.environ.get("WA2_TD_EN_PAK")
 GAME = os.environ.get("WA2_GAME")
