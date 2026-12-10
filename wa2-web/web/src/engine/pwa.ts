@@ -145,7 +145,9 @@ export async function registerServiceWorker(
   } catch {
     // Ignore: an update found before this page loaded is handled next.
   }
-  // A worker that installed while this page was closing is already waiting.
+  // A worker that started installing before `register()` resolved (or is
+  // already waiting from an earlier visit) would be missed by `updatefound`.
+  if (registration.installing) watch(registration.installing);
   if (registration.waiting) notify();
   return registration;
 }
@@ -329,6 +331,7 @@ export function collectStoryDataUrls(
   packBase: string,
   scriptIds: readonly string[],
   overlayTranslation = "",
+  opts: { bundled?: boolean } = {},
 ): string[] {
   const prefix = packPrefix(packBase);
   const ids: string[] = [];
@@ -341,21 +344,29 @@ export function collectStoryDataUrls(
   const urls: string[] = [];
   const add = (path: string) => urls.push(`${prefix}${path}`);
 
-  // Bundled packs (assemble_pack.py / pack_bundle.py --prune) ship data/bundle.json
-  // instead of loose data/scripts/*.json; always include it first alongside the
-  // lazy native-pos side file so pruned packs work offline too.
-  add("data/bundle.json");
-  add("data/native-pos.json");
-  add("data/scripts/index.json");
-  for (const id of ids) add(`data/scripts/${id}.json`);
-  for (const name of [
-    "flow", "links", "terminals", "endings", "bgm", "bnr", "voicemap",
-    "speakers", "cfg", "luts", "sys-slots", "captions",
-  ]) {
-    add(`data/${name}.json`);
+  if (opts.bundled === true) {
+    // Bundled packs (pack_bundle.py --prune / R2) ship data/bundle.json and
+    // prune loose data/scripts/*.json and bundled top-level JSONs. Avoid
+    // firing ~265 guaranteed 404s by requesting only the bundle + unbundled sidecars.
+    add("data/bundle.json");
+    add("data/native-pos.json");
+    add("data/captions.json");
+    add("data/translations/index.json");
+    add("assets/manifest.json");
+  } else {
+    if (opts.bundled !== false) add("data/bundle.json");
+    add("data/native-pos.json");
+    add("data/scripts/index.json");
+    for (const id of ids) add(`data/scripts/${id}.json`);
+    for (const name of [
+      "flow", "links", "terminals", "endings", "bgm", "bnr", "voicemap",
+      "speakers", "cfg", "luts", "sys-slots", "captions",
+    ]) {
+      add(`data/${name}.json`);
+    }
+    add("data/translations/index.json");
+    add("assets/manifest.json");
   }
-  add("data/translations/index.json");
-  add("assets/manifest.json");
 
   const overlay = overlayTranslation.trim();
   if (overlay) {

@@ -36,6 +36,8 @@ export interface GameData {
    * committed table is the fallback, so the importer works with demo and
    * older packs that predate `bundle.sysSlots`. */
   sysSlots: SysSlotsTable;
+  /** True when loaded from `data/bundle.json` (pruned packs omit loose scripts). */
+  bundled?: boolean;
   demo: boolean;
   /** Active alternative translation ("" when the pack default is in use).
    * Scripts, flow and speakers may come from `data/translations/<id>/`. */
@@ -363,6 +365,7 @@ export async function loadGameData(base = "", translation = ""): Promise<GameDat
         captions: captions ?? null,
         luts: unwrapLuts(bundle.luts),
         sysSlots,
+        bundled: true,
         demo: false,
         translation: translationFallback ? "" : translation,
         translationFallback,

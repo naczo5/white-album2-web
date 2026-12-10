@@ -1634,6 +1634,7 @@ function render(): void {
           packBase,
           data.scenarios.map((s) => s.script),
           overlayTranslationId(translations, activeTranslation),
+          { bundled: data.bundled },
         );
         const run = new AbortController();
         cacheRun = run;

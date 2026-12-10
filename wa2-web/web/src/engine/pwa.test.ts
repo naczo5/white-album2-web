@@ -504,6 +504,23 @@ describe("registerServiceWorker", () => {
     expect(onUpdateReady).not.toHaveBeenCalled();
   });
 
+  it("reports a worker that was already installing at registration time", async () => {
+    vi.stubEnv("PROD", true);
+    const worker = makeWorker("installing");
+    const registration = makeRegistration();
+    registration.installing = worker;
+    const onUpdateReady = vi.fn();
+    vi.stubGlobal("navigator", {
+      serviceWorker: { register: vi.fn(async () => registration), controller: {} },
+    });
+    await registerServiceWorker(onUpdateReady);
+    expect(onUpdateReady).not.toHaveBeenCalled();
+
+    worker.state = "installed";
+    worker.fire("statechange");
+    expect(onUpdateReady).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a worker that was already waiting at registration time", async () => {
     vi.stubEnv("PROD", true);
     const registration = makeRegistration({ waiting: makeWorker("installed") });
@@ -778,6 +795,27 @@ describe("collectStoryDataUrls", () => {
     expect(urls).toContain("data/scripts/index.json");
     expect(new Set(urls).size).toBe(urls.length);
     expect(urls.some((url) => url.endsWith("/data/scripts/.json"))).toBe(false);
+  });
+
+  it("omits pruned loose files when bundled is true", () => {
+    const urls = collectStoryDataUrls("https://pack.example/", ["1001", "1002"], "", { bundled: true });
+    expect(urls).toEqual([
+      "https://pack.example/data/bundle.json",
+      "https://pack.example/data/native-pos.json",
+      "https://pack.example/data/captions.json",
+      "https://pack.example/data/translations/index.json",
+      "https://pack.example/assets/manifest.json",
+    ]);
+    expect(urls.some((url) => url.includes("/data/scripts/"))).toBe(false);
+    expect(urls.some((url) => url.endsWith("/data/flow.json"))).toBe(false);
+  });
+
+  it("keeps translation overlay files alongside the bundle when bundled is true", () => {
+    const urls = collectStoryDataUrls("", ["1001"], "todokanai", { bundled: true });
+    expect(urls).toContain("data/bundle.json");
+    expect(urls).toContain("data/translations/todokanai/scripts/index.json");
+    expect(urls).toContain("data/translations/todokanai/scripts/1001.json");
+    expect(urls.some((url) => url === "data/scripts/1001.json")).toBe(false);
   });
 
   it("keeps the overlay per-script list deduplicated too", () => {

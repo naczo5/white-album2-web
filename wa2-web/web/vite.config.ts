@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 const siteUrl = (process.env.VITE_SITE_URL || "https://setsuna.rocks").replace(/\/+$/, "");
-let resolvedOutDir = path.resolve(__dirname, "dist");
+let resolvedOutDir = fileURLToPath(new URL("./dist", import.meta.url));
 
 function walkRelativeFiles(dir: string, base = dir, skipTopDirs?: ReadonlySet<string>): string[] {
   if (!existsSync(dir)) return [];

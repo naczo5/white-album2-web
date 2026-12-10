@@ -34,15 +34,35 @@ function isCacheableResponse(res) {
   return !!res && res.status === 200 && res.type !== "opaque";
 }
 
+function isCoreShellRel(rel) {
+  return rel === "./" || rel === "./index.html" || rel.startsWith("./static/");
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL_CACHE);
     const scope = self.registration.scope;
-    await Promise.allSettled(
-      PRECACHE_URLS.map(async (rel) => {
+    const core = PRECACHE_URLS.filter(isCoreShellRel);
+    const optional = PRECACHE_URLS.filter((rel) => !isCoreShellRel(rel));
+
+    // Core app shell (`index.html`, `/static/*`) must succeed or install aborts
+    // so a flaky network never evicts the previous working offline cache.
+    await Promise.all(
+      core.map(async (rel) => {
         const url = new URL(rel, scope).href;
-        const req = new Request(url, { cache: "reload" });
-        const res = await fetch(req);
+        const res = await fetch(new Request(url, { cache: "reload" }));
+        if (!isCacheableResponse(res)) {
+          throw new Error(`Core shell asset failed to precache: ${rel} (${res.status})`);
+        }
+        await cache.put(url, res);
+      }),
+    );
+
+    // Icons and manifest are best-effort.
+    await Promise.allSettled(
+      optional.map(async (rel) => {
+        const url = new URL(rel, scope).href;
+        const res = await fetch(new Request(url, { cache: "reload" }));
         if (isCacheableResponse(res)) {
           try { await cache.put(url, res); } catch { /* quota */ }
         }

@@ -757,7 +757,10 @@ function wireTouchGestures(el: HTMLElement): void {
       "button, a, input, select, textarea, [role='button'], .hud-btns, .choices",
     );
     const scrollBox = target?.closest(".textbox-scroll") as HTMLElement | null;
-    if (!inInteractive) {
+    // Never capture pointers inside `.textbox-scroll`: pointer capture on `#reader`
+    // retargets the trailing synthetic `click` away from `.textbox-scroll` (so
+    // `textGestureVerdict` would advance past unread clipped text instead of paging).
+    if (!inInteractive && !scrollBox) {
       try {
         el.setPointerCapture?.(e.pointerId);
       } catch {
