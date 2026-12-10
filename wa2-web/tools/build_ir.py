@@ -455,17 +455,65 @@ def rejoin_tail_fragments(en_toks: list[str], bnr_payload: bytes | None,
     return fold_fragments(en_toks, attach, warnings)
 
 
+def merge_split_tokens(
+    jp_toks: list[str],
+    en_toks: list[str],
+    splits: list[tuple[list[str], list[str] | None]],
+) -> tuple[list[str], int]:
+    """Fold translated tokens from `_N` split overlays into the base EN stream.
+
+    The WA2 English patch toolchain splits long / H-scene scripts across
+    `base.txt` and `base_2.txt`, `base_3.txt`, ... leaving the split's
+    range untranslated (verbatim JP) in `base.txt`. Two shapes exist:
+      - EN-only splits (`split_jp_toks is None`, e.g. `2402_2`): full copy
+        of the base JP spine with its own segment translated at the same
+        token indices.
+      - JP-present suffix splits (`split_jp_toks is not None`, e.g.
+        `1012_030_2`): a standalone JP script whose tokens `[1:]` match
+        the exact tail of `jp_toks`; its translated tokens fill that
+        tail in `base`.
+
+    Only tokens still identical to `jp_toks[i]` are replaced, so an
+    already-translated base token is never overwritten. Pure.
+    """
+    merged = list(en_toks)
+    filled = 0
+    n = len(jp_toks)
+    for split_en, split_jp in splits:
+        if split_jp is None:
+            limit = min(n, len(merged), len(split_en))
+            for i in range(limit):
+                if (merged[i] == jp_toks[i]
+                        and split_en[i] and split_en[i] != jp_toks[i]):
+                    merged[i] = split_en[i]
+                    filled += 1
+        else:
+            m = len(split_jp) - 1
+            if m < 10 or m > n or jp_toks[n - m:] != split_jp[1:]:
+                continue
+            off = n - m
+            for k in range(m):
+                bi, si = off + k, 1 + k
+                if (bi < len(merged) and si < len(split_en)
+                        and merged[bi] == jp_toks[bi]
+                        and split_en[si] and split_en[si] != jp_toks[bi]):
+                    merged[bi] = split_en[si]
+                    filled += 1
+    return merged, filled
+
+
 def build_script_ir(jp_txt: bytes | None, en_txt: bytes | None,
                     mao_lines: list[dict] | None,
                     mao_parts: list[list[dict]] | None = None,
                     speaker_map: dict[str, str] | None = None,
-                    en_bnr: bytes | None = None) -> tuple[dict, dict]:
+                    en_bnr: bytes | None = None,
+                    en_splits: list[tuple[bytes, bytes | None, bytes | None]] | None = None) -> tuple[dict, dict]:
     warnings: list[str] = []
     stats = {"manuscript": 0, "fallback": 0}
     if jp_txt is not None and en_txt is not None:
         return _build_hybrid(jp_txt, en_txt, mao_lines, warnings,
                              mao_parts=mao_parts, speaker_map=speaker_map,
-                             en_bnr=en_bnr)
+                             en_bnr=en_bnr, en_splits=en_splits)
     if en_txt is not None:
         toks = naive_tokens(en_txt)
         if en_bnr is not None:
@@ -511,13 +559,32 @@ def _build_hybrid(jp_txt: bytes, en_txt: bytes,
                   warnings: list[str],
                   mao_parts: list[list[dict]] | None = None,
                   speaker_map: dict[str, str] | None = None,
-                  en_bnr: bytes | None = None) -> tuple[dict, dict]:
+                  en_bnr: bytes | None = None,
+                  en_splits: list[tuple[bytes, bytes | None, bytes | None]] | None = None) -> tuple[dict, dict]:
     stats = {"manuscript": 0, "fallback": 0}
     jp_toks = naive_tokens(jp_txt)
     en_toks = naive_tokens(en_txt)
     if en_bnr is not None:
         en_toks, n_fold, _ = rejoin_tail_fragments(en_toks, en_bnr, warnings)
         stats["rejoined"] = n_fold
+    if en_splits:
+        split_toks: list[tuple[list[str], list[str] | None]] = []
+        n = len(jp_toks)
+        for s_en, s_bnr, s_jp in en_splits:
+            s_jp_toks = naive_tokens(s_jp) if s_jp is not None else None
+            if s_jp_toks is not None:
+                m = len(s_jp_toks) - 1
+                if m < 10 or m > n or jp_toks[n - m:] != s_jp_toks[1:]:
+                    continue
+            st = naive_tokens(s_en)
+            if s_bnr is not None:
+                st, sn_fold, _ = rejoin_tail_fragments(st, s_bnr, warnings)
+                stats["rejoined"] = stats.get("rejoined", 0) + sn_fold
+            split_toks.append((st, s_jp_toks))
+        if split_toks:
+            en_toks, n_merged = merge_split_tokens(jp_toks, en_toks, split_toks)
+            if n_merged:
+                stats["split_merged"] = n_merged
 
     hyb: list[str] = []
     notes: dict[str, int] = {}
@@ -696,21 +763,32 @@ def main() -> None:
     has_mao = bool(mao_dir) and os.path.isdir(mao_dir)
     g_spk = global_speaker_map(mao_dir) if has_mao else {}
     index: list[str] = []
-    tot_man = tot_fb = tot_rej = 0
+    tot_man = tot_fb = tot_rej = tot_split = 0
     for script in sorted(emit):
         jp_txt = txt_entry(jp_data, script)
         en_txt = en_txts.get(script)
+        split_names = sorted(
+            (int(m.group(1)), s)
+            for s in en_txts
+            if (m := re.fullmatch(re.escape(script) + r"_(\d+)", s))
+        )
+        en_splits = [
+            (en_txts[s], en_bnrs.get(s), txt_entry(jp_data, s))
+            for _, s in split_names
+        ] or None
         parts = manuscript_parts(mao_dir, script) if has_mao else None
         mao = [l for p in parts for l in p] if parts else None
         spk_map = (speaker_name_map(mao, fallback_map=g_spk)
                    if mao else (g_spk or None))
         ir, stats = build_script_ir(jp_txt, en_txt, mao, mao_parts=parts,
                                     speaker_map=spk_map,
-                                    en_bnr=en_bnrs.get(script))
+                                    en_bnr=en_bnrs.get(script),
+                                    en_splits=en_splits)
         ir["script"] = script
         tot_man += stats["manuscript"]
         tot_fb += stats["fallback"]
         tot_rej += stats.get("rejoined", 0)
+        tot_split += stats.get("split_merged", 0)
         with open(os.path.join(ir_dir, script + ".json"), "w",
                   encoding="utf-8") as f:
             json.dump(ir, f, ensure_ascii=False, indent=1)
@@ -720,9 +798,10 @@ def main() -> None:
     with open(os.path.join(ir_dir, "index.json"), "w",
               encoding="utf-8") as f:
         json.dump(index, f)
+    split_note = f", {tot_split} split tokens merged" if tot_split else ""
     print(f"ir: {len(index)} jp-spine scripts; display text: "
           f"{tot_man} manuscript + {tot_fb} en-token fallback "
-          f"({tot_rej} tail fragments rejoined)")
+          f"({tot_rej} tail fragments rejoined{split_note})")
 
 
 if __name__ == "__main__":

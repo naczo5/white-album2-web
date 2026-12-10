@@ -79,6 +79,51 @@ class TestRejoinGuards:
         assert ir_en["events"][0]["text"] == "Manuscript line."
 
 
+class TestMergeSplitTokens:
+    def test_en_only_split_fills_untranslated_range_only(self):
+        jp = ["前文。", "春希", "「あ」", "本文。", "結び。"]
+        base = ["Intro.", "春希", "「あ」", "Body (base).", "結び。"]
+        split = ["前文。", "Haruki", '"Ah."', "Body (split).", "Ending."]
+        merged, filled = IR.merge_split_tokens(jp, base, [(split, None)])
+        assert merged == ["Intro.", "Haruki", '"Ah."', "Body (base).", "Ending."]
+        assert filled == 3
+
+    def test_jp_suffix_split_aligns_to_tail(self):
+        # Mirrors 1012_030 / 1012_030_2: split JP [1:] == base JP tail.
+        tail_jp = [f"文{i}。" for i in range(12)]
+        jp = ["", "冒頭。", "続き。"] + tail_jp
+        base = ["", "Start.", "Next."] + tail_jp
+        split_jp = [""] + tail_jp
+        split_en = [""] + [f"Line {i}." for i in range(12)]
+        merged, filled = IR.merge_split_tokens(jp, base, [(split_en, split_jp)])
+        assert filled == 12
+        assert merged[:3] == ["", "Start.", "Next."]
+        assert merged[3:] == [f"Line {i}." for i in range(12)]
+
+    def test_unrelated_jp_script_is_ignored(self):
+        jp = [f"文{i}。" for i in range(15)]
+        base = list(jp)
+        other_jp = [""] + [f"別{i}。" for i in range(12)]
+        other_en = [""] + [f"Other {i}." for i in range(12)]
+        merged, filled = IR.merge_split_tokens(jp, base, [(other_en, other_jp)])
+        assert filled == 0
+        assert merged == base
+
+    def test_hybrid_rejoins_split_tail_fragments_before_merging(self):
+        import struct
+        jp = "前文。,後文。".encode("cp932")
+        base_en = "Intro.,後文。".encode("cp932")
+        # Split translates tok 1 with a tail fragment at tok 2 anchored to tok 1.
+        split_en = "前文。,Second ,part.".encode("cp932")
+        split_bnr = b"\x00" * 28 + struct.pack("<10I", 3, 1, 4, 131, 3, 2, 4, 131, 6, 30)
+        ir, stats = IR.build_script_ir(
+            jp, base_en, None, en_splits=[(split_en, split_bnr, None)]
+        )
+        assert stats["split_merged"] == 1
+        assert stats["rejoined"] == 1
+        assert [e["text"] for e in ir["events"]] == ["Intro.", "Second part."]
+
+
 class TestParseAlt:
     def test_parses_id_and_paks(self):
         assert B.parse_alt("todokanai=/a/en.pak,/b/sc.pak") == (

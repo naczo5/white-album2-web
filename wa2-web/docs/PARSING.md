@@ -117,7 +117,13 @@ corpus-verified):
   choice options (manuscript `N．text` rows). Emit rule: all JP pak
   scripts + standalone EN-only omake ids (5200/5400/7000-class, pinned
   by terminals.json) but NOT MAO's `NNNN_N` EN-only splits (2031_2
-  etc. — unreachable toolchain splits of inline JP content).
+  etc. — unreachable toolchain splits of inline JP content). Before
+  hybrid substitution, `merge_split_tokens` folds translated tokens
+  (with their own `.bnr` tail fragments rejoined) from `_N` split
+  overlays into untranslated JP slots of the base script — both the 24
+  EN-only `_2`/`_3`/`_4` splits (same spine indices) and the JP-present
+  tail split `1012_030_2` (tokens `[1:]` match `1012_030[493:]` 1:1) —
+  so manuscript-less builds (e.g. TodokanaiTL) stay 100% translated.
   Event stream is 1:1 with the JP spine (zero drift corpus-wide),
   so `.bnr` `(3,X)` anchors resolve exactly.
 
