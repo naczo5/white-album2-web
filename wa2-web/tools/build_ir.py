@@ -222,7 +222,8 @@ def build_pak_speaker_map(
             jn = (ev.get("name") or "").strip()
             en = strip_quotes(et[tok]).strip()
             if (not jn or not en or en == jn or _CJK_RE.search(en)
-                    or "\\n" in en or len(en) > 40):
+                    or "\ufffd" in en or "\\n" in en or len(en) > 40
+                    or parse_txt.classify_bare(en) != "text"):
                 continue
             cands = votes.setdefault(jn, {})
             cands[en] = cands.get(en, 0) + 1

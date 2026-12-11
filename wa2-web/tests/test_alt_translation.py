@@ -149,6 +149,11 @@ class TestBuildPakSpeakerMap:
         en2 = 'Waiter,"Your order?"'.encode("cp932")
         assert IR.build_pak_speaker_map([(jp1, en1), (jp2, en2)]) == {}
 
+    def test_ignores_mojibake_and_structural_tokens(self):
+        jp1 = "春希,「はい」,雪菜,「うん」".encode("cp932")
+        en1 = b"B0101.tga,\"Yes.\",\x81,\"Yeah.\""
+        assert IR.build_pak_speaker_map([(jp1, en1)]) == {}
+
 
 class TestParseAlt:
     def test_parses_id_and_paks(self):

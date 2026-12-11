@@ -142,3 +142,12 @@ def test_jp_mode_skips_language_checks_but_keeps_mojibake_and_parity(tmp_path):
     res = CT.check_translation(str(ir), lang="jp")
     assert res["errors"] == [] and res["warnings"] == []
     assert res["stats"]["untranslated_bonus"] == 0
+
+    _write_ir(ir, "2403", [
+        {"t": "choice", "tok": 2, "options": [
+            {"n": 1, "goto": None, "text": "選択肢\ufffd"},
+        ]},
+    ])
+    res2 = CT.check_translation(str(ir), lang="jp")
+    assert len(res2["errors"]) == 1
+    assert "2403[0] opt1" in res2["errors"][0] and "mojibake" in res2["errors"][0]

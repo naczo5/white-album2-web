@@ -1559,6 +1559,7 @@ h3::after {
 .textbox {
   --tb-cut: 20px;
   --tb-b: 1px;
+  --tb-border: rgb(160 250 245 / 0.56);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1609,13 +1610,13 @@ h3::after {
 /* Continuous 1px chamfered border around all 8 sides (a standard CSS border
  * gets sliced off at the 4 diagonal corners by `clip-path`). */
 .textbox::before {
-  --tb-in: calc(var(--tb-cut) + 0.414px);
+  --tb-in: calc(var(--tb-cut) + var(--tb-b) * 0.4142);
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 2;
-  background: rgb(160 250 245 / 0.56);
+  background: var(--tb-border);
   clip-path: polygon(
     evenodd,
     var(--tb-cut) 0,

@@ -67,7 +67,7 @@
   max-height: min(78%, 44rem);
   background:
     linear-gradient(180deg, rgb(3 20 26 / 0.78), rgb(1 10 14 / 0.84));
-  border: 1px solid rgb(160 250 245 / 0.18);
+  --tb-border: rgb(160 250 245 / 0.18);
   box-shadow: 0 18px 50px rgb(0 0 0 / 0.35);
   pointer-events: auto;
 }

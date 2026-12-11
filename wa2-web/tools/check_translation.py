@@ -117,6 +117,10 @@ def check_translation(
                 val = ev.get(field) or ""
                 if "\ufffd" in val:
                     errors.append(f"{sid}[{i}] ({t}): mojibake U+FFFD in {field}")
+            if t == "choice":
+                for o in ev.get("options") or []:
+                    if "\ufffd" in (o.get("text") or ""):
+                        errors.append(f"{sid}[{i}] opt{o.get('n')}: mojibake U+FFFD")
 
             # Structural parity & silent empty-text drop vs ref
             if ref_events is not None:
@@ -153,8 +157,6 @@ def check_translation(
                 if t == "choice":
                     for o in ev.get("options") or []:
                         ot = o.get("text") or ""
-                        if "\ufffd" in ot:
-                            errors.append(f"{sid}[{i}] opt{o.get('n')}: mojibake U+FFFD")
                         if CJK_RE.search(ot):
                             errors.append(
                                 f"{sid}[{i}] opt{o.get('n')}: untranslated CJK choice {ot!r}"
