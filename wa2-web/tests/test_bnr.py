@@ -135,13 +135,14 @@ def test_decode_img_op146_bak_sprclear_tod_default():
 
 
 def test_decode_img_op146_x0_fade_still_wipes_sprites():
-    # (4,146) passes arg2=0 to 0x4167e0 regardless of X; a fade cue must
-    # still clear sprites. This is the 2503 ev230/272 transition that left
-    # a previous-scene character on stage.
+    # (4,146) passes arg2=0 to 0x4167e0 regardless of X; X=0,Y=0 loads
+    # B00000{tod}.tga (solid black) and still wipes standing sprites.
     recs = _decode_syn(pushes(1, 0, 0, 120, 0, 0, 0) + [4, 146])
     fade = [r for r in recs if "fadeMs" in r]
     assert len(fade) == 1
     assert fade[0]["sprClear"] is True
+    assert fade[0]["layer"] == "bak"
+    assert fade[0]["clear"] is True
 
 
 def test_decode_img_op147_x0_fade_keeps_sprites():
@@ -149,6 +150,48 @@ def test_decode_img_op147_x0_fade_keeps_sprites():
     fade = [r for r in recs if "fadeMs" in r]
     assert len(fade) == 1
     assert not fade[0].get("sprClear")
+    assert fade[0]["layer"] == "bak"
+    assert fade[0]["clear"] is True
+
+
+def test_decode_img_op147_neg2_reuses_backdrop_never_clears():
+    # WA2.exe 0x4168f1 (cmp ebx, 0xffffffec = -2*10+0) copies the previous BG
+    # texture slot rather than clearing to black (1010_030 ev 848 Kazusa
+    # reposition over b105813.tga).
+    recs = _decode_syn(pushes(1, -2, 0, 30, 0, 0, 0) + [4, 147])
+    reuse = [r for r in recs if r.get("bgReuse")]
+    assert len(reuse) == 1
+    assert reuse[0]["layer"] == "bak"
+    assert reuse[0]["sprClear"] is False
+    assert reuse[0]["fadeMs"] == 30
+    assert not reuse[0].get("clear")
+
+
+def test_decode_img_op146_neg2_reuses_backdrop_and_wipes_sprites():
+    recs = _decode_syn(pushes(1, -2, 0, 15, 0, 0, 0) + [4, 146])
+    reuse = [r for r in recs if r.get("bgReuse")]
+    assert len(reuse) == 1
+    assert reuse[0]["layer"] == "bak"
+    assert reuse[0]["sprClear"] is True
+    assert not reuse[0].get("clear")
+
+
+def test_decode_img_ext_ops_225_226_227():
+    # Extended bak/grp ops (WA2.exe 0x456130/0x4561c0/0x456250) carry float
+    # zoom/angle + trailing wait arg after [effect, X, Y, fade, mode, px, py].
+    recs = _decode_syn(pushes(1, 2006, 0, 120, 0, 0, 50, 0, 0) + [4, 225])
+    _img_row(recs, layer="bak", sprClear=True, stems=["200600"], fade=120)
+
+    recs = _decode_syn(pushes(1, 2006, 0, 60, 0, 0, 0, 0, 0) + [4, 226])
+    _img_row(recs, layer="bak", sprClear=False, stems=["200600"], fade=60)
+
+    recs = _decode_syn(pushes(1, 20020, 0, 120, 0, 0, 0, 0, 0) + [4, 227])
+    row = _img_row(recs, layer="grp", sprClear=True, fade=120)
+    assert "200200" in row["stems"]
+
+    recs = _decode_syn(pushes(1, 0, 0, 90, 0, 0, 0, 0, 0) + [4, 225])
+    clr = [r for r in recs if r.get("clear")]
+    assert len(clr) == 1 and clr[0]["layer"] == "bak" and clr[0]["sprClear"] is True
 
 
 def test_decode_img_op148_x0_fade_wipes_sprites():
@@ -359,6 +402,22 @@ def test_decode_weather_reset_175():
     assert [r for r in recs if "weatherStop" in r] == [
         {"ev": 0, "weatherStop": True, "conf": "high"}
     ]
+
+
+def test_decode_weather_set2_229_and_change2_230():
+    # SetWeather2 (WA2.exe 0x4564b0) pushes 7 args with turbulence as arg 6.
+    recs = _decode_syn(
+        [5, 3, 6, 5, 3, 256, 6, 22] + pushes(3, 7, 90, 2, 1, 5) + [4, 229],
+    )
+    w = [r for r in recs if "weather" in r][0]["weather"]
+    assert w == {
+        "mode": 262, "sx": 3, "sy": 7, "count": 90,
+        "flag2": 2, "index": 1, "turb": 5,
+    }
+
+    recs2 = _decode_syn(pushes(-1000, 12, -1000, -1000, 0, 8) + [4, 230])
+    w2 = [r for r in recs2 if "weather" in r][0]["weather"]
+    assert w2 == {"sy": 12, "index": 0, "turb": 8}
 
 
 def test_decode_shake_150_types_1_and_9_only():

@@ -33,6 +33,7 @@ export interface WeatherState {
 
 export interface WeatherRec {
   ev: number;
+  layer?: "bak" | "grp";
   weather?: {
     mode?: number;
     sx?: number;
@@ -139,13 +140,16 @@ function mergeWeather(
   return next;
 }
 
-/** Latest weather state at/before `event` (ChangeWeather semantics).
+/** Latest weather state at/before `event` (ChangeWeather + BG-clear semantics).
  *
- * A full SetWeather record starts a system. ChangeWeather records may carry
- * only some fields; `-1000` (and an absent field) keeps the previous value,
- * exactly like the engine's ChangeWeather. A change with no active system is
- * a no-op, and ResetWeather (`weatherStop`) clears it. Unknown modes are
- * ignored rather than guessed. */
+ * A full SetWeather/SetWeather2 record starts a system. ChangeWeather records
+ * may carry only some fields; `-1000` (and an absent field) keeps the previous
+ * value, exactly like the engine's ChangeWeather. A change with no active
+ * system is a no-op. ResetWeather (`weatherStop`) clears weather, and — matching
+ * WA2.exe 0x40b8fe-0x40b914 -> 0x406db0(1) — completing an ordinary background
+ * transition (`layer === "bak"`, not an event CG `layer === "grp"`) also clears
+ * weather whose scope (`index`) is 0 (default). Unknown modes are ignored
+ * rather than guessed. */
 export function resolveWeather(
   recs: readonly WeatherRec[] | null | undefined,
   event: number,
@@ -159,6 +163,9 @@ export function resolveWeather(
   for (const { r } of ordered) {
     if (r.conf !== "high" || r.ev > event) continue;
     if (!inExecutedRanges(executedRanges, r.ev, event)) continue;
+    if (r.layer === "bak" && state && (state.index ?? 0) === 0) {
+      state = null;
+    }
     if (r.weatherStop) state = null;
     if (r.weather) state = mergeWeather(state, r.weather);
   }

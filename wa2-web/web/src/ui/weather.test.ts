@@ -93,6 +93,33 @@ describe("weather timeline (bnr SetWeather/ChangeWeather/ResetWeather)", () => {
     ];
     expect(resolveWeather(recs2, 6)?.mode).toBe(6);
   });
+
+  it("clears scope=0 weather on ordinary bak transitions, preserves scope=1 and grp CGs", () => {
+    // Mirrors 1010_030 ev 548 -> 602 -> 603 (outside snow -> indoor ryokan).
+    const recs2: WeatherRec[] = [
+      { ev: 548, layer: "bak", conf: "high" },
+      { ev: 548, weather: { mode: 259, sx: 10, sy: 10, count: 64, index: 0 }, conf: "high" },
+      { ev: 548, weather: { index: 1 }, conf: "high" },
+      // Survives a bak transition while scope (index) is 1
+      { ev: 560, layer: "bak", conf: "high" },
+      { ev: 586, weather: { sx: 30, sy: 30, count: 128, index: 1 }, conf: "high" },
+      // Attach to background (index=0), then cut indoors via bak fade-to-black
+      { ev: 602, weather: { index: 0 }, conf: "high" },
+      { ev: 602, layer: "bak", conf: "high" },
+      { ev: 603, layer: "bak", conf: "high" },
+      // New scope=0 snow: survives grp CG, cleared by subsequent bak
+      { ev: 700, weather: { mode: 3, sx: 5, sy: 10, count: 64, index: 0 }, conf: "high" },
+      { ev: 710, layer: "grp", conf: "high" },
+      { ev: 720, layer: "bak", conf: "high" },
+    ];
+    expect(resolveWeather(recs2, 548)).toEqual({ mode: 3, sx: 10, sy: 10, count: 64, index: 1 });
+    expect(resolveWeather(recs2, 560)).toEqual({ mode: 3, sx: 10, sy: 10, count: 64, index: 1 });
+    expect(resolveWeather(recs2, 586)).toEqual({ mode: 3, sx: 30, sy: 30, count: 128, index: 1 });
+    expect(resolveWeather(recs2, 602)).toBeNull();
+    expect(resolveWeather(recs2, 603)).toBeNull();
+    expect(resolveWeather(recs2, 710)).toEqual({ mode: 3, sx: 5, sy: 10, count: 64, index: 0 });
+    expect(resolveWeather(recs2, 720)).toBeNull();
+  });
 });
 
 describe("calendar stamp", () => {

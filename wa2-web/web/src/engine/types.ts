@@ -181,15 +181,19 @@ export interface BnrRec {
   stems?: string[];
   /** Transition duration ms for an image cue. */
   fade?: number | null;
-  /** Stage clear (engine wipe): barrier for older cues. */
+  /** Stage clear (engine wipe to black, X=0 Y=0 -> B00000{tod}.tga): barrier for older cues. */
   clear?: boolean;
-  /** Weather start/replace (4,173): mode 1/3/4/6, pixel speeds and count.
-   * Decoded from the VM argument shape; renderer maps modes to particles. */
+  /** Background reuse (X=-2 Y=0, WA2.exe 0x4168f1): keeps current backdrop
+   * intact while applying sprite-clear / fade / scope=0 weather stop. */
+  bgReuse?: boolean;
+  /** Weather start/replace (4,173)/(4,229) or partial change (4,174)/(4,230):
+   * mode 0/1/3/4/6, pixel speeds and count. Decoded from the VM argument
+   * shape; renderer maps modes to particles. */
   weather?: {
-    mode: number;
-    sx: number;
-    sy: number;
-    count: number;
+    mode?: number;
+    sx?: number;
+    sy?: number;
+    count?: number;
     turb?: number;
     flag2?: number;
     index?: number;
