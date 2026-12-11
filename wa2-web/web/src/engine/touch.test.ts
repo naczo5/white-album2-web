@@ -422,4 +422,13 @@ describe("gesture bookkeeping", () => {
     expect(up(t, 195, 500, 1300)).toEqual([]);
     expect(t.consumeClickSuppression(1310)).toBe(false);
   });
+
+  it("enforces axis lock: a vertical drag curving sideways does not become a horizontal swipe", () => {
+    const t = tracker();
+    down(t, 200, 400, 1000);
+    // First decisive move locks the axis to vertical.
+    move(t, 200, 425, 1040);
+    // Later curving far left must not trigger horizontal advance.
+    expect(up(t, 80, 425, 1120)).toEqual([]);
+  });
 });

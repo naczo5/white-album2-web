@@ -12,11 +12,11 @@ function walkRelativeFiles(dir: string, base = dir, skipTopDirs?: ReadonlySet<st
   const out: string[] = [];
   const isRoot = dir === base;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (isRoot && entry.isDirectory() && skipTopDirs?.has(entry.name)) continue;
+    if (isRoot && skipTopDirs?.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       out.push(...walkRelativeFiles(full, base));
-    } else {
+    } else if (entry.isFile()) {
       out.push(path.relative(base, full).replace(/\\/g, "/"));
     }
   }

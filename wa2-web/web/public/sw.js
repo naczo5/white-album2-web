@@ -34,6 +34,24 @@ function isCacheableResponse(res) {
   return !!res && res.status === 200 && res.type !== "opaque";
 }
 
+/** Cloudflare Pages / Workers Static Assets redirect `/index.html` -> `/`.
+ * Storing a `redirected === true` Response and serving it for a `mode: "navigate"`
+ * (`redirect: "manual"`) request offline fails in spec-compliant browsers.
+ * Reconstruct a clean Response when `res.redirected` is true. */
+function cleanRedirectedResponse(res) {
+  if (!res || !res.redirected) return res;
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+}
+
+function isHtmlResponse(res) {
+  const ct = (res?.headers?.get("content-type") || "").toLowerCase();
+  return ct.includes("text/html");
+}
+
 function isCoreShellRel(rel) {
   return rel === "./" || rel === "./index.html" || rel.startsWith("./static/");
 }
@@ -54,7 +72,7 @@ self.addEventListener("install", (event) => {
         if (!isCacheableResponse(res)) {
           throw new Error(`Core shell asset failed to precache: ${rel} (${res.status})`);
         }
-        await cache.put(url, res);
+        await cache.put(url, cleanRedirectedResponse(res));
       }),
     );
 
@@ -64,7 +82,7 @@ self.addEventListener("install", (event) => {
         const url = new URL(rel, scope).href;
         const res = await fetch(new Request(url, { cache: "reload" }));
         if (isCacheableResponse(res)) {
-          try { await cache.put(url, res); } catch { /* quota */ }
+          try { await cache.put(url, cleanRedirectedResponse(res)); } catch { /* quota */ }
         }
       }),
     );
@@ -163,14 +181,14 @@ async function staleWhileRevalidate(request, cacheName, event) {
 async function navigate(request, indexHref, scopeHref) {
   try {
     const res = await fetch(request);
-    if (isCacheableResponse(res)) {
+    if (isCacheableResponse(res) && isHtmlResponse(res)) {
       const cache = await caches.open(SHELL_CACHE);
-      await safePut(cache, indexHref, res.clone());
+      await safePut(cache, scopeHref, cleanRedirectedResponse(res.clone()));
     }
     return res;
   } catch {
     const cache = await caches.open(SHELL_CACHE);
-    const cached = (await cache.match(indexHref)) || (await cache.match(scopeHref));
+    const cached = (await cache.match(scopeHref)) || (await cache.match(indexHref));
     return cached || Response.error();
   }
 }
@@ -190,14 +208,15 @@ self.addEventListener("fetch", (event) => {
   if (sameOrigin && url.pathname === `${scopeUrl.pathname}sw.js`) return;
 
   if (request.mode === "navigate") {
-    // Cross-origin or out-of-scope navigations (credit links, pack download
-    // pages) are not ours: answering them from our shell would serve the game
-    // for someone else's URL and overwrite the cached index with foreign HTML.
-    // The scope root without its trailing slash ("/wa2" vs "/wa2/") is still
-    // our own URL, so it stays offline-capable.
+    // Only intercept navigations targeting the app shell (`/` or `/index.html`,
+    // with or without trailing slash and query params). Never intercept
+    // cross-origin links or in-scope non-shell files like `./data/novels/*.pdf`.
     const scopeRoot = scopeUrl.pathname.replace(/\/$/, "");
-    const inScope = url.pathname.startsWith(scopeUrl.pathname) || url.pathname === scopeRoot;
-    if (!sameOrigin || !inScope) return;
+    const isShellNav =
+      url.pathname === scopeUrl.pathname ||
+      url.pathname === scopeRoot ||
+      url.pathname === `${scopeUrl.pathname}index.html`;
+    if (!sameOrigin || !isShellNav) return;
     const indexHref = new URL("./index.html", scopeUrl).href;
     const scopeHref = new URL("./", scopeUrl).href;
     event.respondWith(navigate(request, indexHref, scopeHref));

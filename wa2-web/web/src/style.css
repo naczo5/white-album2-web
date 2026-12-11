@@ -3616,8 +3616,14 @@ ruby rt {
   }
 
   /* Re-asserted after the reset above: a latched tap-hover would otherwise
-   * wipe the "on" chip the moment Skip was tapped. */
-  .hud-btns button.skip-active {
+   * wipe the "on" chip the moment Auto or Skip was tapped. */
+  .hud-btns button.active,
+  .hud-btns button.active:hover {
+    color: var(--gold);
+  }
+
+  .hud-btns button.skip-active,
+  .hud-btns button.skip-active:hover {
     color: var(--gold);
     background: linear-gradient(180deg, rgb(240 220 154 / 0.22), rgb(240 220 154 / 0.1));
   }

@@ -711,12 +711,41 @@ function clearTouchHoldTimer(): void {
   touchHoldTimer = null;
 }
 
-/** Drop the gesture in flight (screen change, pause, a film taking over).
- * A running hold-skip is ended here, so main.ts can never be left skipping. */
-function cancelTouchGesture(): void {
+/** Drop the gesture in flight (screen change, pause, window blur, a film
+ * taking over). A running or pending hold-skip is ended here, so main.ts can
+ * never be left skipping or with a leaked pointer. */
+export function cancelTouchGesture(): void {
   clearTouchHoldTimer();
   activeTouchPointers.clear();
   dispatchTouchActions(touchTracker.onCancel());
+}
+
+/** Global fallback for uncaptured touches (e.g. `.textbox-scroll`, `.hud-btns`,
+ * `.choices`) that slide off `#reader` onto letterbox bars before lifting. */
+let touchWindowCleanupBound = false;
+function wireTouchWindowCleanup(): void {
+  if (touchWindowCleanupBound || typeof window === "undefined") return;
+  touchWindowCleanupBound = true;
+  const finish = (e: PointerEvent, canceled: boolean) => {
+    if (e.pointerType !== "touch" || !activeTouchPointers.has(e.pointerId)) return;
+    activeTouchPointers.delete(e.pointerId);
+    lastTouchAt = performance.now();
+    if (canceled || moviePlaying()) {
+      cancelTouchGesture();
+      return;
+    }
+    const reader = readerShell();
+    const topOffset = reader ? Math.max(0, reader.getBoundingClientRect().top) : 0;
+    dispatchTouchActions(touchTracker.onUp({
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY - topOffset,
+      timeMs: performance.now(),
+    }));
+    armTouchHold();
+  };
+  window.addEventListener("pointerup", (e) => finish(e, false), { passive: true });
+  window.addEventListener("pointercancel", (e) => finish(e, true), { passive: true });
 }
 
 /** Feed touch samples into the tracker. Only `pointerType === "touch"` is
@@ -738,12 +767,16 @@ function wireTouchGestures(el: HTMLElement): void {
   for (const pane of el.querySelectorAll(".textbox-scroll, .reader-bottom")) {
     (pane as HTMLElement).style.touchAction = "pan-y";
   }
-  const sample = (e: PointerEvent) => ({
-    pointerId: e.pointerId,
-    x: e.clientX,
-    y: e.clientY,
-    timeMs: performance.now(),
-  });
+  wireTouchWindowCleanup();
+  const sample = (e: PointerEvent) => {
+    const topOffset = Math.max(0, el.getBoundingClientRect().top);
+    return {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY - topOffset,
+      timeMs: performance.now(),
+    };
+  };
   el.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "touch") return;
     activeTouchPointers.add(e.pointerId);
@@ -769,7 +802,9 @@ function wireTouchGestures(el: HTMLElement): void {
     }
     dispatchTouchActions(touchTracker.onDown({
       ...sample(e),
-      viewportWidth: el.clientWidth || (typeof window === "undefined" ? 0 : window.innerWidth),
+      // `e.clientX` is viewport-relative, so compare against viewport width for
+      // OS side-edge exclusion even when `.reader` is horizontally letterboxed.
+      viewportWidth: typeof window === "undefined" ? el.clientWidth : window.innerWidth,
       viewportHeight: el.clientHeight || (typeof window === "undefined" ? 0 : window.innerHeight),
       // A finger that lands on chrome or a choice owns its own click; a
       // vertical drag belongs to the plate once it actually overflows.
@@ -785,7 +820,7 @@ function wireTouchGestures(el: HTMLElement): void {
     armTouchHold();
   }, { passive: true });
   el.addEventListener("pointerup", (e) => {
-    if (e.pointerType !== "touch") return;
+    if (e.pointerType !== "touch" || !activeTouchPointers.has(e.pointerId)) return;
     activeTouchPointers.delete(e.pointerId);
     lastTouchAt = performance.now();
     // A film owns the stage: close the gesture without a reader action, but
@@ -798,7 +833,7 @@ function wireTouchGestures(el: HTMLElement): void {
     armTouchHold();
   }, { passive: true });
   el.addEventListener("pointercancel", (e) => {
-    if (e.pointerType !== "touch") return;
+    if (e.pointerType !== "touch" || !activeTouchPointers.has(e.pointerId)) return;
     cancelTouchGesture();
   }, { passive: true });
 }

@@ -325,7 +325,9 @@ export class TouchGestureTracker implements TouchTracker {
     return "diagonal";
   }
 
-  /** Single-finger release: classify the whole displacement as a swipe. */
+  /** Single-finger release: classify the whole displacement as a swipe,
+   * respecting the axis locked on the first decisive move so a curved scroll
+   * never flips into a horizontal swipe (or vice versa). */
   private swipeAt(x: number, y: number): TouchAction | null {
     const dx = x - this.startX;
     const dy = y - this.startY;
@@ -333,23 +335,27 @@ export class TouchGestureTracker implements TouchTracker {
     const adx = Math.abs(dx);
     const ady = Math.abs(dy);
 
-    if (dy >= threshold && ady >= adx * ratio) {
-      // Scrollable dialogue owns vertical drags; the top strip is OS/HUD.
-      if (this.inOverflow) return null;
-      if (this.startY < this.cfg.topEdgeExcludePx) return null;
-      return "backlog";
+    if (this.axis !== "horizontal") {
+      if (dy >= threshold && ady >= adx * ratio) {
+        // Scrollable dialogue owns vertical drags; the top strip is OS/HUD.
+        if (this.inOverflow) return null;
+        if (this.startY < this.cfg.topEdgeExcludePx) return null;
+        return "backlog";
+      }
+      if (dy <= -threshold && ady >= adx * ratio) {
+        if (this.inOverflow) return null;
+        return "hide-text";
+      }
     }
-    if (dy <= -threshold && ady >= adx * ratio) {
-      if (this.inOverflow) return null;
-      return "hide-text";
-    }
-    if (dx <= -threshold && adx >= ady * ratio) {
-      if (!this.insideHorizontalBand()) return null;
-      return "advance";
-    }
-    if (dx >= threshold && adx >= ady * ratio) {
-      if (!this.insideHorizontalBand()) return null;
-      return "backlog";
+    if (this.axis !== "vertical") {
+      if (dx <= -threshold && adx >= ady * ratio) {
+        if (!this.insideHorizontalBand()) return null;
+        return "advance";
+      }
+      if (dx >= threshold && adx >= ady * ratio) {
+        if (!this.insideHorizontalBand()) return null;
+        return "backlog";
+      }
     }
     return null;
   }
