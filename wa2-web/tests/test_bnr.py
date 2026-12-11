@@ -608,3 +608,25 @@ def test_dedupe_keeps_duplicate_waits():
     assert len(decode_bnr.dedupe_recs(
         [{"ev": 1, "bmp": {"id": 0, "file": "a.tga", "z": 1},
           "conf": "high"}] * 2)) == 1
+
+
+def test_dedupe_preserves_non_adjacent_state_transitions():
+    # A -> B -> A at the same event (e.g. 3012 ev 721: bak -> clear -> bak,
+    # or 3003 ev 206: index=0 -> SetWeather2(index=1) -> index=0) must keep
+    # the returning A so the final state is A, not B.
+    import decode_bnr
+    a = {"ev": 721, "layer": "bak", "stems": ["208603"], "fade": 30,
+         "sprClear": True, "conf": "high"}
+    b = {"ev": 721, "layer": "bak", "clear": True, "fadeMs": 240,
+         "sprClear": True, "conf": "high"}
+    out = decode_bnr.dedupe_recs([a, b, a])
+    assert out == [a, b, a]
+
+
+def test_decode_img_ext_225_bails_on_tainted_body():
+    # Variable read (2,0) before (4,225) shifts the stack; decoder must bail
+    # rather than falling back to unfolded pushes or shifted args.
+    recs = _decode_syn(
+        [2, 0] + pushes(1, 2006, 0, 120, 0, 0, 0, 0, 0) + [4, 225],
+    )
+    assert not [r for r in recs if r.get("layer") == "bak"]

@@ -241,7 +241,8 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # every other engine call may return a value (GetTimer,
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
-                if arg not in (5, 131, 144, 150, 173, 174, 175, 203, 229, 230):
+                if arg not in (5, 131, 144, 150, 173, 174, 175, 203,
+                               225, 226, 227, 229, 230):
                     tainted = True
         else:
             i += 1
@@ -586,11 +587,15 @@ def _extract_ext_img_args(
 
     Args 0..3 are always integer [effect, X, Y, fade]; trailing pan/zoom/angle/wait
     expressions may carry floats or arithmetic folded by `_eval_stmt_body`.
+    Bails when `body` is tainted (unmodelled variable reads / value-returning
+    calls) rather than falling back to unfolded pushes.
     """
     if body is not None:
-        stack, _bops, _tainted = _eval_stmt_body(body)
-        if len(stack) >= 4 and all(isinstance(v, int) for v in stack[1:4]):
+        stack, _bops, tainted = _eval_stmt_body(body)
+        if (not tainted and len(stack) >= 4
+                and all(isinstance(v, int) for v in stack[1:4])):
             return int(stack[1]), int(stack[2]), int(stack[3])
+        return None, None, None
     if len(s) >= 4:
         return s[1], s[2], s[3]
     return None, None, None
@@ -660,18 +665,19 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
 
 
 def dedupe_recs(recs: list[dict]) -> list[dict]:
-    """Drop identical rows while keeping first-seen order."""
-    seen: set[str] = set()
+    """Collapse consecutive identical rows while preserving A -> B -> A transitions."""
+    prev_key: str | None = None
     out: list[dict] = []
     for r in recs:
         # Waits are a clock, not state: two identical waits at one event
         # mean "twice as long" and must not be collapsed.
         if "wait" in r:
             out.append(r)
+            prev_key = None
             continue
         k = json.dumps(r, sort_keys=True)
-        if k not in seen:
-            seen.add(k)
+        if k != prev_key:
+            prev_key = k
             out.append(r)
     return out
 
@@ -690,11 +696,16 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
     bodies = _stmt_bodies(payload)
     out: list[dict] = []
     tod = 0
+    last_ev = 0
     for idx, _off, pushes, ops, _raw, _fl in iter_statements(payload):
+        ev = anchors[idx]
+        if ev < last_ev:
+            ev = last_ev
+        last_ev = ev
         s = [s32(x) for x in pushes]
         tod = _update_tod(s, ops, tod)
         body = bodies[idx] if idx < len(bodies) else None
-        out.extend(image_records(s, ops, anchors[idx], tod, body))
+        out.extend(image_records(s, ops, ev, tod, body))
     return out
 
 
@@ -929,15 +940,23 @@ def main() -> None:
     # map them through the base JP spine and merge the image records; voices,
     # sprites and ambience already come from the base .bnr.
     if JPGAME is not None:
+        jp_entries = {x.name: x for x in kcap.read_index(JPGAME)
+                      if not x.is_folder}
         for split in sorted(recs):
             if "_" not in split:
+                continue
+            # Standalone JP scripts (e.g. 1008_020..1012_030, 3014_2/_3) exist
+            # in script.pak and own their own timelines; only true MAO-only `_N`
+            # splits (absent from JP script.pak) should merge into their base.
+            if (split + ".txt") in jp_entries:
                 continue
             base = split.rsplit("_", 1)[0]
             if base not in recs:
                 continue
+            e = jp_entries.get(base + ".txt")
+            if e is None:
+                continue
             try:
-                e = {x.name: x for x in kcap.read_index(JPGAME)
-                     if not x.is_folder}[base + ".txt"]
                 txt = JPGAME[e.offset:e.offset + e.length]
                 if e.is_compressed:
                     orig, lz = lzss.split_datahdr(txt)
@@ -948,9 +967,8 @@ def main() -> None:
                 continue
             extra = split_image_records(payload, base_events)
             if extra:
-                merged = dedupe_recs(recs[base] + extra)
-                merged.sort(key=lambda r: r["ev"])
-                recs[base] = merged
+                merged = sorted(recs[base] + extra, key=lambda r: r["ev"])
+                recs[base] = dedupe_recs(merged)
                 print(f"bnr: merged {len(extra)} image recs "
                       f"from {split} into {base}")
     n_high = sum(1 for v in recs.values() for r in v if r["conf"] == "high")
