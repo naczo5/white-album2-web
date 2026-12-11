@@ -237,13 +237,20 @@ def build_translation(alt_id: str, alt_paks: list[str], jp_pak: str,
         elif os.path.isfile(alt_vm_path):
             os.unlink(alt_vm_path)
     print(f"[alt:{alt_id}] flow parity gate")
+    alt_flow = os.path.join(data_dir, "translations", alt_id, "flow.json")
     r = subprocess.run([sys.executable, os.path.join(HERE, "check_flow.py"),
-                        alt_ir,
-                        os.path.join(data_dir, "translations", alt_id,
-                                     "flow.json"),
-                        data_dir])
+                        alt_ir, alt_flow, data_dir])
     if r.returncode != 0:
         print(f"BUILD FAILED: alt:{alt_id} flow parity gate")
+        sys.exit(1)
+    print(f"[alt:{alt_id}] translation integrity gate")
+    alt_lang = "jp" if alt_id == "jp" else "en"
+    r = subprocess.run([sys.executable,
+                        os.path.join(HERE, "check_translation.py"),
+                        alt_ir, "--flow", alt_flow, "--ref", base_ir,
+                        "--lang", alt_lang])
+    if r.returncode != 0:
+        print(f"BUILD FAILED: alt:{alt_id} translation integrity gate")
         sys.exit(1)
 
 
@@ -396,6 +403,13 @@ def main() -> None:
                         ir_dir, os.path.join(data_dir, "flow.json")])
     if r.returncode != 0:
         print("BUILD FAILED: flow parity gate")
+        sys.exit(1)
+    r = subprocess.run([sys.executable,
+                        os.path.join(HERE, "check_translation.py"),
+                        ir_dir, "--flow", os.path.join(data_dir, "flow.json"),
+                        "--lang", "en"])
+    if r.returncode != 0:
+        print("BUILD FAILED: translation integrity gate")
         sys.exit(1)
     if alts:
         if not (spak and os.path.isfile(spak)):
