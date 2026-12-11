@@ -396,6 +396,16 @@ describe("merged stage timeline (txt images + bnr backdrops)", () => {
     expect(resolveStageOverlay(txt, null, 20, "closing")).toBe("assets/cg/g.png");
   });
 
+  it("bgReuse (X=-2) keeps the current backdrop and overlay intact", () => {
+    const bnr = [
+      { ev: 6, layer: "bak" as const, stems: ["100400"], fade: 30, conf: "high" as const },
+      { ev: 10, layer: "bak" as const, bgReuse: true, fadeMs: 30, sprClear: false, conf: "high" as const },
+    ];
+    expect(resolveStageImage([], bnr, 12, "intro")).toBe("assets/ic/bg/b100400.png");
+    const txt = [txtEv({ t: "image", file: "g.tga", layer: "grp" }, 8)];
+    expect(resolveStageOverlay(txt, bnr, 12, "intro")).toBe("assets/cg/g.png");
+  });
+
   it("overlays show grp art and reset on backdrops", () => {
     const txt = [
       txtEv({ t: "image", file: "g.tga", layer: "grp" }, 432),

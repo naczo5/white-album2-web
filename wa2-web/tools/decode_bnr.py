@@ -241,7 +241,8 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # every other engine call may return a value (GetTimer,
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
-                if arg not in (5, 131, 144, 150, 173, 174, 175, 203):
+                if arg not in (5, 131, 144, 150, 173, 174, 175, 203,
+                               225, 226, 227, 229, 230):
                     tainted = True
         else:
             i += 1
@@ -514,6 +515,36 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
     if any(o == 4 and a == 175 for o, a in ops):
         out.append({"ev": ev, "weatherStop": True, "conf": "high"})
 
+    if any(o == 4 and a == 229 for o, a in ops):
+        # SetWeather2 (WA2.exe 0x4564b0 -> 0x40fe50): 7-arg extended SetWeather
+        # [mode, speedX, speedY, count, flag2, index, turb].
+        if len(vals) >= 7:
+            mode, sx, sy, count, flag2, index, turb = vals[-7:]
+            out.append({"ev": ev,
+                        "weather": {"mode": mode, "sx": sx, "sy": sy,
+                                    "count": count, "flag2": flag2,
+                                    "index": index, "turb": turb},
+                        "conf": "high"})
+
+    if any(o == 4 and a == 230 for o, a in ops):
+        # ChangeWeather2 (WA2.exe 0x4564e0): 6-arg extended ChangeWeather
+        # [speedX, speedY, count, ignored, index, turb]; -1000 = unchanged.
+        if len(vals) >= 6:
+            sx, sy, count, _ignored, index, turb = vals[-6:]
+            changed2: dict[str, int] = {}
+            if sx != WEATHER_UNCHANGED:
+                changed2["sx"] = sx
+            if sy != WEATHER_UNCHANGED:
+                changed2["sy"] = sy
+            if count != WEATHER_UNCHANGED:
+                changed2["count"] = count
+            if index != WEATHER_UNCHANGED:
+                changed2["index"] = index
+            if turb != WEATHER_UNCHANGED:
+                changed2["turb"] = turb
+            if changed2:
+                out.append({"ev": ev, "weather": changed2, "conf": "high"})
+
     if any(o == 4 and a == 150 for o, a in ops):
         # SetShake [type, strength, frames, ...]. Types 0/12/13 in the
         # corpus are other operations sharing this id and are not emitted.
@@ -549,40 +580,80 @@ def bak_stem(x: int, y: int, tod: int) -> str:
     return f"{x:04d}{y}{tod}"
 
 
+def _extract_ext_img_args(
+    s: list[int], body: list[int] | None,
+) -> tuple[int | None, int | None, int | None]:
+    """X/Y/fade for extended (4,225)/(4,226)/(4,227) (WA2.exe 0x456130..0x456250).
+
+    Args 0..3 are always integer [effect, X, Y, fade]; trailing pan/zoom/angle/wait
+    expressions may carry floats or arithmetic folded by `_eval_stmt_body`.
+    Bails when `body` is tainted (unmodelled variable reads / value-returning
+    calls) rather than falling back to unfolded pushes.
+    """
+    if body is not None:
+        stack, _bops, tainted = _eval_stmt_body(body)
+        if (not tainted and len(stack) >= 4
+                and all(isinstance(v, int) for v in stack[1:4])):
+            return int(stack[1]), int(stack[2]), int(stack[3])
+        return None, None, None
+    if len(s) >= 4:
+        return s[1], s[2], s[3]
+    return None, None, None
+
+
 def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
-                  tod: int) -> list[dict]:
-    """Decode (4,146)/(4,147)/(4,148) image records for one statement.
+                  tod: int, body: list[int] | None = None) -> list[dict]:
+    """Decode (4,146..148) and extended (4,225..227) image records for one statement.
 
     Shared by the base script decoder and the MAO `_N` split merger so the
     two paths cannot diverge.
+
+    WA2.exe 0x4167e0 semantics (verified against 0x454f30/0x454fc0/0x455050
+    and 0x456130/0x4561c0/0x456250):
+    - X == 0, Y == 0 on bak loads B00000{tod}.tga (1280x720 solid black) ->
+      emitted as clear:True on layer:"bak" (plus fadeMs + sprClear).
+    - X == -2, Y == 0 (param0 == -20 = 0xffffffec at 0x4168f1) copies the
+      previous BG texture slot (0x4495a0 -> 0x440010) and NEVER clears to
+      black -> emitted as bgReuse:True (keeps backdrop, still applies
+      sprClear and ordinary bak weather-clearing).
+    - X > 0 loads B%04d%1d%1d.tga (bak) or v%06d.tga (grp).
     """
     out: list[dict] = []
     has146 = any(o == 4 and a == 146 for o, a in ops)
     has147 = any(o == 4 and a == 147 for o, a in ops)
     has148 = any(o == 4 and a == 148 for o, a in ops)
-    if not (has146 or has147 or has148):
+    has225 = any(o == 4 and a == 225 for o, a in ops)
+    has226 = any(o == 4 and a == 226 for o, a in ops)
+    has227 = any(o == 4 and a == 227 for o, a in ops)
+    is_ext = has225 or has226 or has227
+    if not (has146 or has147 or has148 or is_ext):
         return out
-    x, y, fade = _extract_img_args(s, ops)
+    x, y, fade = (_extract_ext_img_args(s, body) if is_ext
+                  else _extract_img_args(s, ops))
     if x is None:
         return out
+    is_grp = has148 or has227
+    layer = "grp" if is_grp else "bak"
+    spr_clear = has146 or has148 or has225 or has227
     if x == 0:
-        # X=0 is a fade/timing cue, but arg2 is independent of X:
-        # 146/148 still wipe every standing sprite, 147 keeps them.
-        spr_clear = has146 or has148
-        if fade or spr_clear:
+        # On bak with Y==0, 0x41696c formats B00000{tod}.tga (solid black).
+        # arg2 is independent of X: 146/148/225/227 wipe standing sprites,
+        # 147/226 keep them.
+        if not is_grp and (y == 0 or y is None):
+            out.append({"ev": ev, "layer": "bak", "clear": True,
+                        "fadeMs": fade or 0, "sprClear": spr_clear,
+                        "conf": "high"})
+        elif fade or spr_clear:
             out.append({"ev": ev, "fadeMs": fade or 0,
                         "sprClear": spr_clear, "conf": "high"})
-    elif x == -2:
-        layer = "grp" if has148 else "bak"
-        spr_clear = has146 or has148
-        out.append({"ev": ev, "clear": True,
-                    "layer": layer,
-                    "sprClear": spr_clear,
+    elif x == -2 and (y == 0 or y is None):
+        # 0x4168f1 (cmp ebx, 0xffffffec) copies the previous BG texture slot
+        # into the active slot — backdrop is reused, never cleared to black.
+        out.append({"ev": ev, "layer": layer, "bgReuse": True,
+                    "fadeMs": fade or 0, "sprClear": spr_clear,
                     "conf": "high"})
     elif x > 0:
-        layer = "grp" if has148 else "bak"
-        spr_clear = has146 or has148
-        stems = (stem_candidates(x, y) if layer == "grp"
+        stems = (stem_candidates(x, y) if is_grp
                  else [bak_stem(x, y, tod)])
         out.append({"ev": ev,
                     "layer": layer,
@@ -594,18 +665,19 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
 
 
 def dedupe_recs(recs: list[dict]) -> list[dict]:
-    """Drop identical rows while keeping first-seen order."""
-    seen: set[str] = set()
+    """Collapse consecutive identical rows while preserving A -> B -> A transitions."""
+    prev_key: str | None = None
     out: list[dict] = []
     for r in recs:
         # Waits are a clock, not state: two identical waits at one event
         # mean "twice as long" and must not be collapsed.
         if "wait" in r:
             out.append(r)
+            prev_key = None
             continue
         k = json.dumps(r, sort_keys=True)
-        if k not in seen:
-            seen.add(k)
+        if k != prev_key:
+            prev_key = k
             out.append(r)
     return out
 
@@ -621,12 +693,19 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
     """
     next_ev = bnr_anchor.next_event_map(base_events)
     anchors = bnr_anchor.anchor_stmts(payload, next_ev)
+    bodies = _stmt_bodies(payload)
     out: list[dict] = []
     tod = 0
+    last_ev = 0
     for idx, _off, pushes, ops, _raw, _fl in iter_statements(payload):
+        ev = anchors[idx]
+        if ev < last_ev:
+            ev = last_ev
+        last_ev = ev
         s = [s32(x) for x in pushes]
         tod = _update_tod(s, ops, tod)
-        out.extend(image_records(s, ops, anchors[idx], tod))
+        body = bodies[idx] if idx < len(bodies) else None
+        out.extend(image_records(s, ops, ev, tod, body))
     return out
 
 
@@ -776,13 +855,12 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         has157 = any(o == 4 and a == 157 for o, a in ops)
         if (has156 or has157) and s:
             recs.append({"ev": ev, "sprHide": s[0], "conf": "high"})
-        # Backdrops / event art: (4,146)/(4,147)/(4,148) -> 0x4167e0.
-        # arg2 (sprite clear): 0 on 146/148, 1 on 147 (0x416833 vs keep).
-        # arg3 (layer/mode): 0 on 146/147 -> "B%04d%1d%1d.tga" (bak, 0x4a2a00);
-        # 1 on 148 -> "v%06d.tga" (grp, 0x4a2a1c). Handlers 0x454f30,
-        # 0x454fc0, 0x455050. Time-of-day digit comes from ds:0x5218ac via
-        # (4,170) (0x455800); bak stems use (x, y, tod).
-        recs.extend(image_records(s, ops, ev, tod))
+        # Backdrops / event art: (4,146..148) & extended (4,225..227) -> 0x4167e0.
+        # arg2 (sprite clear): 0 on 146/148/225/227, 1 on 147/226 (0x416833 vs keep).
+        # arg3 (layer/mode): 0 on 146/147/225/226 -> "B%04d%1d%1d.tga" (bak, 0x4a2a00);
+        # 1 on 148/227 -> "v%06d.tga" (grp, 0x4a2a1c). Time-of-day digit comes
+        # from ds:0x5218ac via (4,170) (0x455800); bak stems use (x, y, tod).
+        recs.extend(image_records(s, ops, ev, tod, body))
         # fade: mode push + 1000ms + CMD(6,16)
         if (6, 16) in op_set and 1000 in s:
             recs.append({"ev": ev, "fadeMs": 1000, "conf": "high"})
@@ -862,15 +940,23 @@ def main() -> None:
     # map them through the base JP spine and merge the image records; voices,
     # sprites and ambience already come from the base .bnr.
     if JPGAME is not None:
+        jp_entries = {x.name: x for x in kcap.read_index(JPGAME)
+                      if not x.is_folder}
         for split in sorted(recs):
             if "_" not in split:
+                continue
+            # Standalone JP scripts (e.g. 1008_020..1012_030, 3014_2/_3) exist
+            # in script.pak and own their own timelines; only true MAO-only `_N`
+            # splits (absent from JP script.pak) should merge into their base.
+            if (split + ".txt") in jp_entries:
                 continue
             base = split.rsplit("_", 1)[0]
             if base not in recs:
                 continue
+            e = jp_entries.get(base + ".txt")
+            if e is None:
+                continue
             try:
-                e = {x.name: x for x in kcap.read_index(JPGAME)
-                     if not x.is_folder}[base + ".txt"]
                 txt = JPGAME[e.offset:e.offset + e.length]
                 if e.is_compressed:
                     orig, lz = lzss.split_datahdr(txt)
@@ -881,9 +967,8 @@ def main() -> None:
                 continue
             extra = split_image_records(payload, base_events)
             if extra:
-                merged = dedupe_recs(recs[base] + extra)
-                merged.sort(key=lambda r: r["ev"])
-                recs[base] = merged
+                merged = sorted(recs[base] + extra, key=lambda r: r["ev"])
+                recs[base] = dedupe_recs(merged)
                 print(f"bnr: merged {len(extra)} image recs "
                       f"from {split} into {base}")
     n_high = sum(1 for v in recs.values() for r in v if r["conf"] == "high")

@@ -2065,6 +2065,8 @@ export function resolveStageImageEx(
     if (r.layer !== "bak") continue;
     if (r.clear) cues.push({ ev: r.ev, clear: true, rank: 1, seq: seq++ });
     else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, rank: 1, seq: seq++ });
+    // bgReuse (X=-2, WA2.exe 0x4168f1) reuses the active backdrop without
+    // emitting stems or clear, so it intentionally leaves the stage floor.
   }
   // Newest ev first; same-event bnr cues in reverse statement order (last
   // statement wins); txt events keep priority over bnr at the same event.
@@ -2134,7 +2136,7 @@ export function resolveStageOverlay(
   for (const r of bnr ?? []) {
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.layer === "bak") cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++ });
+    if (r.layer === "bak" && !r.bgReuse) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++ });
     else if (r.layer === "grp") {
       if (r.clear) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++ });
       else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, rank: 1, seq: seq++ });
