@@ -1557,6 +1557,8 @@ h3::after {
  * Long lines scroll inside `.textbox-scroll`, so the cut-corner frame and
  * the bottom rule stay put. */
 .textbox {
+  --tb-cut: 20px;
+  --tb-b: 1px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1578,17 +1580,15 @@ h3::after {
   text-shadow:
     0 1px 3px rgb(0 12 16 / 0.95),
     0 0 14px rgb(0 24 32 / 0.72);
-  border: 1px solid rgb(160 250 245 / 0.56);
-  border-radius: 3px;
   clip-path: polygon(
-    20px 0,
-    calc(100% - 20px) 0,
-    100% 20px,
-    100% calc(100% - 20px),
-    calc(100% - 20px) 100%,
-    20px 100%,
-    0 calc(100% - 20px),
-    0 20px
+    var(--tb-cut) 0,
+    calc(100% - var(--tb-cut)) 0,
+    100% var(--tb-cut),
+    100% calc(100% - var(--tb-cut)),
+    calc(100% - var(--tb-cut)) 100%,
+    var(--tb-cut) 100%,
+    0 calc(100% - var(--tb-cut)),
+    0 var(--tb-cut)
   );
   background:
     radial-gradient(120% 140% at 84% 0%, rgb(82 227 221 / 0.22), transparent 54%),
@@ -1604,6 +1604,39 @@ h3::after {
   -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   box-shadow: inset 0 1px rgb(255 255 255 / 0.16);
+}
+
+/* Continuous 1px chamfered border around all 8 sides (a standard CSS border
+ * gets sliced off at the 4 diagonal corners by `clip-path`). */
+.textbox::before {
+  --tb-in: calc(var(--tb-cut) + 0.414px);
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: rgb(160 250 245 / 0.56);
+  clip-path: polygon(
+    evenodd,
+    var(--tb-cut) 0,
+    calc(100% - var(--tb-cut)) 0,
+    100% var(--tb-cut),
+    100% calc(100% - var(--tb-cut)),
+    calc(100% - var(--tb-cut)) 100%,
+    var(--tb-cut) 100%,
+    0 calc(100% - var(--tb-cut)),
+    0 var(--tb-cut),
+    var(--tb-cut) 0,
+    var(--tb-in) var(--tb-b),
+    var(--tb-b) var(--tb-in),
+    var(--tb-b) calc(100% - var(--tb-in)),
+    var(--tb-in) calc(100% - var(--tb-b)),
+    calc(100% - var(--tb-in)) calc(100% - var(--tb-b)),
+    calc(100% - var(--tb-b)) calc(100% - var(--tb-in)),
+    calc(100% - var(--tb-b)) var(--tb-in),
+    calc(100% - var(--tb-in)) var(--tb-b),
+    var(--tb-in) var(--tb-b)
+  );
 }
 
 /* Bottom rule of the plate, like the thin inner line on sys_00100. */
@@ -2963,16 +2996,7 @@ ruby rt {
   }
 
   .textbox {
-    clip-path: polygon(
-      12px 0,
-      calc(100% - 12px) 0,
-      100% 12px,
-      100% calc(100% - 12px),
-      calc(100% - 12px) 100%,
-      12px 100%,
-      0 calc(100% - 12px),
-      0 12px
-    );
+    --tb-cut: 12px;
   }
 }
 
