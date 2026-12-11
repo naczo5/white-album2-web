@@ -124,6 +124,32 @@ class TestMergeSplitTokens:
         assert [e["text"] for e in ir["events"]] == ["Intro.", "Second part."]
 
 
+class TestBuildPakSpeakerMap:
+    def test_recovers_apostrophe_names_and_untranslated_singletons(self):
+        jp1 = "雪菜の母,「ん？」,春希,「はい」".encode("cp932")
+        en1 = "Setsuna's Mother,\"Hmm?\",Haruki,\"Yes.\"".encode("cp932")
+        jp2 = "春希,「ただいま」".encode("cp932")
+        en2 = "春希,\"I'm home.\"".encode("cp932")
+
+        spk = IR.build_pak_speaker_map([(jp1, en1), (jp2, en2)])
+        assert spk == {"雪菜の母": "Setsuna's Mother", "春希": "Haruki"}
+
+        ir1, _ = IR.build_script_ir(jp1, en1, None, speaker_map=spk)
+        assert ir1["events"][0] == {"t": "latch", "name": "Setsuna's Mother", "tok": 0}
+        assert ir1["events"][1]["speaker"] == "Setsuna's Mother"
+
+        ir2, _ = IR.build_script_ir(jp2, en2, None, speaker_map=spk)
+        assert ir2["events"][0] == {"t": "latch", "name": "Haruki", "tok": 0}
+        assert ir2["events"][1]["speaker"] == "Haruki"
+
+    def test_skips_ambiguous_names(self):
+        jp1 = "店員,「いらっしゃい」".encode("cp932")
+        en1 = 'Clerk,"Welcome."'.encode("cp932")
+        jp2 = "店員,「ご注文は」".encode("cp932")
+        en2 = 'Waiter,"Your order?"'.encode("cp932")
+        assert IR.build_pak_speaker_map([(jp1, en1), (jp2, en2)]) == {}
+
+
 class TestParseAlt:
     def test_parses_id_and_paks(self):
         assert B.parse_alt("todokanai=/a/en.pak,/b/sc.pak") == (

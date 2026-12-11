@@ -195,6 +195,40 @@ def global_speaker_map(mao_dir: str) -> dict[str, str]:
     return m
 
 
+def build_pak_speaker_map(
+    pairs: list[tuple[bytes | None, bytes]],
+) -> dict[str, str]:
+    """Corpus-wide unanimous JP -> EN speaker map derived from an EN pak.
+
+    For manuscript-less builds (e.g. TodokanaiTL), EN speaker names that fail
+    `parse_txt.valid_name` (such as apostrophe names like "Setsuna's Mother")
+    or single speaker tokens left untranslated in `en.pak` fall back to the JP
+    spine name in `_replay_spine`. Reading the pak's own JP-latch token pairs
+    recovers those names with zero hardcoded entries. Pure.
+    """
+    votes: dict[str, dict[str, int]] = {}
+    for jp_txt, en_txt in pairs:
+        if jp_txt is None:
+            continue
+        jt = naive_tokens(jp_txt)
+        et = naive_tokens(en_txt)
+        jp_evs, _ = parse_txt.parse_tokens(jt)
+        for ev in jp_evs:
+            if ev.get("t") != "latch":
+                continue
+            tok = ev.get("tok")
+            if not isinstance(tok, int) or tok >= len(et):
+                continue
+            jn = (ev.get("name") or "").strip()
+            en = strip_quotes(et[tok]).strip()
+            if (not jn or not en or en == jn or _CJK_RE.search(en)
+                    or "\\n" in en or len(en) > 40):
+                continue
+            cands = votes.setdefault(jn, {})
+            cands[en] = cands.get(en, 0) + 1
+    return {jn: next(iter(cands)) for jn, cands in votes.items() if len(cands) == 1}
+
+
 def match_en_to_mao(en_texts: list[str], mao_en: list[str],
                     window: int = 60) -> dict[int, int]:
     """EN line ordinal -> manuscript line ordinal by normalized containment.
@@ -761,7 +795,15 @@ def main() -> None:
     # EN paks can carry copies of the engine-internal names too.
     emit -= ENGINE_INTERNAL
     has_mao = bool(mao_dir) and os.path.isdir(mao_dir)
-    g_spk = global_speaker_map(mao_dir) if has_mao else {}
+    if has_mao:
+        g_spk = global_speaker_map(mao_dir)
+    elif en_txts:
+        g_spk = build_pak_speaker_map([
+            (txt_entry(jp_data, s), en_txts[s])
+            for s in jp_scripts if s in en_txts
+        ])
+    else:
+        g_spk = {}
     index: list[str] = []
     tot_man = tot_fb = tot_rej = tot_split = 0
     for script in sorted(emit):
