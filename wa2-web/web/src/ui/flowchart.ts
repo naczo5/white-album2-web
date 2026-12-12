@@ -363,10 +363,24 @@ export function optionSeen(
 }
 
 /** Window resize hook owned by the most recent flowchart render. `.fc-wrap`
- * is capped at 64vh, so a viewport resize can expose rows without any
+ * is capped at 64dvh, so a viewport resize can expose rows without any
  * scroll event; the hook is swapped on every render and self-removes once
  * its chart is detached. */
 let fcResizeHook: (() => void) | null = null;
+
+/** Chart zoom bounds. The route is a long vertical strip, so 0.5 fits a
+ * whole chapter band on a phone while 1.6 is close enough to read a card's
+ * footer text; the step keeps both ends reachable in a handful of taps. */
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 1.6;
+const ZOOM_STEP = 0.15;
+
+/** Quantize to percent so repeated 0.15 steps never drift (0.5 → 0.65 →
+ * 1.1, not 0.6499999). */
+function clampZoom(z: number): number {
+  const pct = Math.round(z * 100);
+  return Math.min(Math.round(ZOOM_MAX * 100), Math.max(Math.round(ZOOM_MIN * 100), pct)) / 100;
+}
 
 export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
   const g = buildChartGraph(
@@ -485,6 +499,9 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
     </g>`;
   }).join("");
 
+  const svgW = g.width + pad * 2;
+  const svgH = g.height + pad * 2;
+
   el.innerHTML = `
     <header class="screen-head"><div><h2>Flowchart</h2>
     <p class="screen-sub">Each card is the first frame of a scene. Seen scenes
@@ -494,7 +511,13 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
     The lit path is where you have been; the gold outline is your current
     position.
     ${h.spoiler ? "Spoilers are on, so unvisited options are shown." : "Spoilers are off; unvisited options stay hidden."}</p></div></header>
-    <div class="fc-wrap"><svg class="fc-svg" width="${g.width + pad * 2}" height="${g.height + pad * 2}">
+    <div class="fc-toolbar" role="group" aria-label="Chart zoom">
+      <button type="button" data-fc-zoom="out" aria-label="Zoom out">−</button>
+      <button type="button" data-fc-zoom="reset" aria-label="Reset zoom"><span class="fc-zoom-val">100%</span></button>
+      <button type="button" data-fc-zoom="in" aria-label="Zoom in">+</button>
+      <button type="button" data-fc-center aria-label="Center on current scene">Now</button>
+    </div>
+    <div class="fc-wrap"><svg class="fc-svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
       <defs>
         <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4"
           markerWidth="6" markerHeight="6" orient="auto">
@@ -526,12 +549,17 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
   // node's chart y is precomputed (data-y), so a scroll pass is a numeric
   // compare, not a layout read per card. A scroll listener on the scroller
   // dies with the screen element — no detached observer targets retained.
-  // A window resize hook covers the 64vh viewport growing without a scroll
+  // A window resize hook covers the 64dvh viewport growing without a scroll
   // event; only one is alive at a time and it removes itself once its chart
   // is detached (see fcResizeHook).
   const wrap = el.querySelector(".fc-wrap") as HTMLElement | null;
+  const svg = el.querySelector(".fc-svg") as SVGSVGElement | null;
+  const zoomValEl = el.querySelector(".fc-zoom-val") as HTMLElement | null;
+  const curPos = g.pos[cur];
+  let zoom = 1;
   const frames = [...el.querySelectorAll<SVGImageElement>("image[data-src]")];
   let pending = frames.length;
+  let loadVisible: (() => void) | null = null;
   const paintFrame = (img: SVGImageElement) => {
     const src = img.dataset.src;
     if (!src) return;
@@ -546,22 +574,28 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
       img,
       y: pad + Number((img.closest(".fc-node") as SVGGElement | null)?.dataset.y ?? 0),
     }));
-    const loadVisible = () => {
+    // Zoom scales the svg in device pixels, so chart coordinates must be
+    // divided by the current zoom before comparing against the scroll
+    // window — otherwise a zoomed-out chart only loads the plates near the
+    // scroll origin and a zoomed-in one skips rows that are already visible.
+    const paintVisible = () => {
       if (pending <= 0) return;
-      const top = wrap.scrollTop - 600;
-      const bottom = wrap.scrollTop + wrap.clientHeight + 600;
+      const scale = 1 / zoom;
+      const top = wrap.scrollTop * scale - 600;
+      const bottom = (wrap.scrollTop + wrap.clientHeight) * scale + 600;
       for (const plate of plates) {
         if (!plate.img.dataset.src) continue;
         if (plate.y + NODE_H >= top && plate.y <= bottom) paintFrame(plate.img);
       }
     };
+    loadVisible = paintVisible;
     let queued = false;
     const schedule = () => {
       if (queued) return;
       queued = true;
       requestAnimationFrame(() => {
         queued = false;
-        loadVisible();
+        paintVisible();
       });
     };
     wrap.addEventListener("scroll", schedule, { passive: true });
@@ -581,10 +615,47 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
     };
     window.addEventListener("resize", onResize, { passive: true });
     fcResizeHook = detach;
-    loadVisible();
+    paintVisible();
     // The auto-scroll below centers the current card; run once more there.
-    requestAnimationFrame(loadVisible);
+    requestAnimationFrame(paintVisible);
   }
+
+  // Zoom controls: resize the svg's CSS box (the viewBox keeps every card
+  // and edge proportional) and keep the scroll viewport's visual center
+  // pinned, so a tap deep in the chart does not throw the player elsewhere.
+  const centerOnCurrent = () => {
+    if (!wrap || !curPos) return;
+    wrap.scrollLeft = Math.max(0, curPos.x * zoom - wrap.clientWidth / 2);
+    wrap.scrollTop = Math.max(0, curPos.y * zoom - wrap.clientHeight / 2);
+  };
+  const setZoom = (next: number) => {
+    const z = clampZoom(next);
+    if (z === zoom) return;
+    const midX = wrap ? (wrap.scrollLeft + wrap.clientWidth / 2) / zoom : 0;
+    const midY = wrap ? (wrap.scrollTop + wrap.clientHeight / 2) / zoom : 0;
+    zoom = z;
+    if (svg) {
+      svg.style.width = `${Math.round(svgW * zoom)}px`;
+      svg.style.height = `${Math.round(svgH * zoom)}px`;
+    }
+    if (zoomValEl) zoomValEl.textContent = `${Math.round(zoom * 100)}%`;
+    if (wrap) {
+      wrap.scrollLeft = Math.max(0, midX * zoom - wrap.clientWidth / 2);
+      wrap.scrollTop = Math.max(0, midY * zoom - wrap.clientHeight / 2);
+    }
+    loadVisible?.();
+  };
+  el.querySelector('[data-fc-zoom="out"]')?.addEventListener("click", () => setZoom(zoom - ZOOM_STEP));
+  el.querySelector('[data-fc-zoom="in"]')?.addEventListener("click", () => setZoom(zoom + ZOOM_STEP));
+  el.querySelector('[data-fc-zoom="reset"]')?.addEventListener("click", () => {
+    setZoom(1);
+    centerOnCurrent();
+    loadVisible?.();
+  });
+  el.querySelector("[data-fc-center]")?.addEventListener("click", () => {
+    centerOnCurrent();
+    loadVisible?.();
+  });
 
   el.querySelectorAll(".fc-node").forEach((nd) => {
     const open = () => showDetail(
@@ -604,11 +675,7 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
     });
   });
   // Auto-scroll so the current position is in view.
-  const curPos = g.pos[cur];
-  if (wrap && curPos) {
-    wrap.scrollLeft = Math.max(0, curPos.x - wrap.clientWidth / 2);
-    wrap.scrollTop = Math.max(0, curPos.y - wrap.clientHeight / 2);
-  }
+  centerOnCurrent();
   el.querySelector("[data-back]")?.addEventListener("click", h.onBack);
 }
 

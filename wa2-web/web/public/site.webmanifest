@@ -1,12 +1,36 @@
 {
+  "id": "./",
   "name": "WHITE ALBUM 2 — Web Port",
   "short_name": "WA2",
   "description": "Fan-made, bring-your-own-assets web engine for WHITE ALBUM 2 Extended Edition.",
+  "lang": "en",
+  "categories": ["games", "entertainment"],
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "background_color": "#04161d",
   "theme_color": "#04161d",
+  "shortcuts": [
+    {
+      "name": "Reader",
+      "short_name": "Read",
+      "url": "./?screen=read",
+      "icons": [{ "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Flowchart",
+      "short_name": "Chart",
+      "url": "./?screen=flow",
+      "icons": [{ "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Save / Load",
+      "short_name": "Saves",
+      "url": "./?screen=saves",
+      "icons": [{ "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
   "icons": [
     {
       "src": "./favicon.svg",

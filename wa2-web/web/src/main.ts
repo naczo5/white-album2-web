@@ -3,6 +3,7 @@ import { Router, chapterOfScript, isExtraScenario } from "./engine/router";
 import {
   clampFont,
   deserialize,
+  formatBytes,
   getBrowserStorage,
   newSave,
   readAutosave,
@@ -17,6 +18,21 @@ import {
   writeStoredSettings,
   type RestoreBackupResult,
 } from "./engine/save";
+import {
+  applyServiceWorkerUpdate,
+  cacheStoryDataForOffline,
+  canInstall,
+  clearOfflineDataCache,
+  collectStoryDataUrls,
+  getOfflineCacheStats,
+  initInstallPrompt,
+  isIosSafari,
+  isStandalone,
+  promptInstall,
+  registerServiceWorker,
+  releaseWakeLock,
+  type OfflineCacheProgress,
+} from "./engine/pwa";
 import type { FullBackupData, SaveData, SysProfile } from "./engine/types";
 import {
   activeTranslationId,
@@ -33,7 +49,7 @@ import { renderFlowchart, sceneLabel } from "./ui/flowchart";
 import { playPreviewAudio, previewPlayingUrl, renderExtras, stopPreviewAudio } from "./ui/gallery";
 import { renderGuide, type GuideData } from "./ui/guide";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture } from "./engine/wheel";
-import { applySeVolume, armWheelCooldown, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, skipLatches, suspendAudio, toggleText } from "./ui/reader";
+import { applySeVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, skipLatches, suspendAudio, toggleText } from "./ui/reader";
 import { stopMovie } from "./ui/movie";
 import { applyProfileToRun, exportFullBackupAction, handleJsonImportFile, renderSaves, type BackupRestoredInfo } from "./ui/saves";
 import "./style.css";
@@ -82,18 +98,40 @@ const settings: Settings = {
 let skipState = { active: false };
 let skipHold = false;
 let skipToggle = false;
+/** Mobile long-press hold-to-skip, owned by the reader's touch tracker. */
+let skipTouchHold = false;
+/** A newer service worker is installed and waiting for this page to reload. */
+let swUpdateReady = false;
+/** Active offline-cache download (module-scoped so re-renders never orphan it). */
+let cacheRun: AbortController | null = null;
+let cacheRunProgress: OfflineCacheProgress | null = null;
 const logWheelState = newWheelState();
 let toastTimer: number | null = null;
 
 function clearSkipFlags(): void {
   skipHold = false;
   skipToggle = false;
+  skipTouchHold = false;
   skipState.active = false;
 }
 
 function syncSkip(): void {
-  const next = skipHold || skipToggle;
+  const next = skipHold || skipToggle || skipTouchHold;
   if (next !== skipState.active) setSkipping(next);
+}
+
+/** Drop every skip source when the window loses focus or the tab is
+ * backgrounded: a still-held Ctrl cannot deliver its keyup there, and a
+ * finger's pointerup never arrives either. */
+function releaseSkipOnBackground(): void {
+  // Always cancel any in-flight touch gesture/hold timer, even before the
+  // 600 ms hold deadline has fired, so it cannot trigger in the background.
+  cancelTouchGesture();
+  if (!(skipHold || skipToggle || skipTouchHold || skipState.active)) return;
+  skipHold = false;
+  skipToggle = false;
+  skipTouchHold = false;
+  syncSkip();
 }
 
 function toggleFullscreen(): void {
@@ -382,6 +420,23 @@ function recordCg(id: number): void {
 
 async function boot(): Promise<void> {
   applySettings();
+  // PWA shell: capture the deferred install prompt (Chromium) and register
+  // the service worker. The update is never applied on its own — a reload
+  // mid-scene loses narration state, so Settings offers the button instead.
+  initInstallPrompt(() => {
+    if (screen === "settings") render();
+  });
+  void registerServiceWorker(() => {
+    swUpdateReady = true;
+    notify("App update ready — reload in Settings to apply.");
+    if (screen === "settings") render();
+  });
+  // Backgrounding or closing the page must release the screen lock: a
+  // wake lock left behind keeps a phone awake for nothing.
+  window.addEventListener("pagehide", () => {
+    releaseWakeLock();
+    cacheRun?.abort();
+  });
   const setBootStatus = (text: string) => {
     const el = document.getElementById("boot-status");
     if (el) el.textContent = text;
@@ -481,7 +536,9 @@ async function boot(): Promise<void> {
     }
   }
   const scr = q.get("screen");
-  if (scr && ["flow", "guide", "settings", "saves", "special", "extras", "log"].includes(scr)) {
+  // `read` is the manifest shortcut target (`./?screen=read`): it resumes the
+  // autosave straight into the reader instead of stopping on the title.
+  if (scr && ["read", "flow", "guide", "settings", "saves", "special", "extras", "log"].includes(scr)) {
     screen = scr as Screen;
   }
   if (!save.flags.cfg || save.flags.cfg.script !== save.position.script) {
@@ -624,12 +681,11 @@ async function boot(): Promise<void> {
       syncSkip();
     }
   });
-  window.addEventListener("blur", () => {
-    if (skipHold || skipToggle || skipState.active) {
-      skipHold = false;
-      skipToggle = false;
-      syncSkip();
-    }
+  window.addEventListener("blur", releaseSkipOnBackground);
+  // A backgrounded tab also stops the reader: its timers are throttled, and
+  // a held Ctrl / finger / toggled Shift must not resume skipping on return.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) releaseSkipOnBackground();
   });
   // A reload mid-replay must not leave the preview in the Continue slot.
   window.addEventListener("pagehide", () => endReplayAutosaveGuard());
@@ -789,6 +845,17 @@ const hooks = {
       render();
       return;
     }
+    if (s === "skip") {
+      // The dock chip: same state Ctrl-hold and Shift-toggle drive, so the
+      // button, the key and the touch hold can never disagree.
+      skipToggle = !skipToggle;
+      syncSkip();
+      return;
+    }
+    if (s === "fullscreen") {
+      toggleFullscreen();
+      return;
+    }
     backTo = screen;
     go(s as Screen);
   },
@@ -798,6 +865,10 @@ const hooks = {
   onCg: recordCg,
   onSkipStop: () => {
     clearSkipFlags();
+  },
+  onTouchHoldSkip: (active: boolean) => {
+    skipTouchHold = active;
+    syncSkip();
   },
   onManualInput: () => {
     if (skipToggle) {
@@ -850,6 +921,28 @@ function screenHead(title: string, sub: string): string {
     <h2>${title}</h2>
     <p class="screen-sub">${sub}</p>
   </div></header>`;
+}
+
+/** Install / update row of the App & offline settings group. The browser
+ * decides which single action is even possible: a waiting update, a deferred
+ * install prompt, an installed app, iOS's manual add-to-home-screen, or
+ * nothing at all. */
+function pwaInstallBlock(): string {
+  if (swUpdateReady) {
+    return `<div class="pwa-status"><b class="pwa-ok">An app update is ready.</b><span>Reload when you are at a stopping point; the open scene is not resumed for you.</span></div>
+      <div class="pwa-actions"><button type="button" id="pwa-update" class="primary">Reload to update</button></div>`;
+  }
+  if (canInstall()) {
+    return `<div class="pwa-status"><b>Install as an app.</b><span>Full screen, its own icon, and — once the story text is cached below — playable offline.</span></div>
+      <div class="pwa-actions"><button type="button" id="pwa-install" class="primary">Install app</button></div>`;
+  }
+  if (isStandalone()) {
+    return `<div class="pwa-status"><b class="pwa-ok">Running as an installed app.</b></div>`;
+  }
+  if (isIosSafari()) {
+    return `<p class="setting-note pwa-ios-note">To install on iOS, tap Share → Add to Home Screen.</p>`;
+  }
+  return `<div class="pwa-status"><span>This browser offers no install prompt. Use its own menu action to install the page as an app (Chrome / Edge: <b>⋮ → Install app</b>).</span></div>`;
 }
 
 /** Every screen change goes through here: leaving the reader pauses Auto,
@@ -1297,6 +1390,19 @@ function render(): void {
         </section>
 
         <section class="settings-group">
+          <h3>App &amp; offline</h3>
+          ${pwaInstallBlock()}
+          ${data.demo ? `<p class="setting-note">The engine demo loads no story data, so there is nothing to cache for offline play.</p>` : `
+          <div class="pwa-status" id="pwa-cache-status"><span>Checking the offline story cache…</span></div>
+          <div class="pwa-actions">
+            <button type="button" id="pwa-cache-data">Cache story text for offline</button>
+            <button type="button" id="pwa-cache-clear">Clear offline cache</button>
+          </div>
+          <div class="pwa-progress" id="pwa-cache-progress" hidden aria-hidden="true"><i></i></div>
+          <p class="setting-note">Only the story text is stored — scripts and timelines, a few MB. Art, voice and movies stay online; a full install is several GB.</p>`}
+        </section>
+
+        <section class="settings-group">
           <h3>Controls</h3>
           <dl class="controls-list">
             <div class="control-row">
@@ -1330,6 +1436,10 @@ function render(): void {
             <div class="control-row">
               <dt>Menus / Overlays</dt>
               <dd><kbd>Esc</kbd> <kbd>Backspace</kbd> back (also <kbd>Right-click</kbd> in backlog)</dd>
+            </div>
+            <div class="control-row">
+              <dt>Touch</dt>
+              <dd><kbd>Tap</kbd> advance / next page · <kbd>Hold</kbd> skip · <kbd>Swipe ↓ / →</kbd> backlog · <kbd>Swipe ↑ / 2-finger tap</kbd> hide text · <kbd>Swipe ←</kbd> advance</dd>
             </div>
           </dl>
         </section>
@@ -1454,6 +1564,122 @@ function render(): void {
         () => render(),
       );
     });
+    // App & offline: the install/update action and the text-only story
+    // cache. Both are optional capabilities; a browser without them simply
+    // shows no button.
+    app.querySelector("#pwa-install")?.addEventListener("click", () => {
+      void promptInstall().then((outcome) => {
+        if (outcome === "accepted") notify("Installing the app…");
+        render();
+      });
+    });
+    app.querySelector("#pwa-update")?.addEventListener("click", () => {
+      // Activates the waiting worker and reloads once it controls the page.
+      void applyServiceWorkerUpdate();
+    });
+    if (!data.demo) {
+      const setCacheBar = (pct: number, opts?: { show?: boolean; done?: boolean }) => {
+        const prog = app.querySelector("#pwa-cache-progress") as HTMLElement | null;
+        const bar = prog?.querySelector("i") as HTMLElement | null;
+        if (!prog || !bar) return;
+        const show = opts?.show ?? true;
+        prog.hidden = !show;
+        prog.setAttribute("aria-hidden", String(!show));
+        prog.classList.toggle("done", !!opts?.done);
+        bar.style.width = `${pct}%`;
+      };
+      const syncCacheControls = () => {
+        const btn = app.querySelector("#pwa-cache-data") as HTMLButtonElement | null;
+        const clear = app.querySelector("#pwa-cache-clear") as HTMLButtonElement | null;
+        const status = app.querySelector("#pwa-cache-status") as HTMLElement | null;
+        const running = cacheRun !== null;
+        if (btn) btn.textContent = running ? "Cancel" : "Cache story text for offline";
+        if (clear) clear.disabled = running;
+        if (running && cacheRunProgress) {
+          const p = cacheRunProgress;
+          const pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : 0;
+          setCacheBar(pct, { show: true, done: false });
+          if (status) status.innerHTML = `<span>Caching story text (${p.done} / ${p.total})…</span>`;
+        }
+      };
+      const applyCacheStats = async () => {
+        if (cacheRun) {
+          syncCacheControls();
+          return;
+        }
+        const status = app.querySelector("#pwa-cache-status") as HTMLElement | null;
+        if (!status) return;
+        const stats = await getOfflineCacheStats();
+        const liveStatus = app.querySelector("#pwa-cache-status") as HTMLElement | null;
+        if (!liveStatus || cacheRun) return;
+        if (!stats.supported) {
+          liveStatus.innerHTML = `<span class="pwa-warn">This browser cannot store the story text offline.</span>`;
+        } else if (stats.cachedCount === 0) {
+          liveStatus.innerHTML = `<span>No story text is cached yet.</span>`;
+        } else {
+          const usage = stats.usageBytes !== null
+            ? ` · ${formatBytes(stats.usageBytes)}${stats.quotaBytes !== null ? ` of ${formatBytes(stats.quotaBytes)}` : ""} site storage used`
+            : "";
+          const kept = stats.persisted ? " · kept on this device" : "";
+          liveStatus.innerHTML = `<b class="pwa-ok">${stats.cachedCount}</b> story files cached${usage}${kept}`;
+        }
+      };
+
+      const cacheBtn = app.querySelector("#pwa-cache-data") as HTMLButtonElement | null;
+      const clearBtn = app.querySelector("#pwa-cache-clear") as HTMLButtonElement | null;
+
+      cacheBtn?.addEventListener("click", () => {
+        if (cacheRun) {
+          cacheRun.abort();
+          return;
+        }
+        const urls = collectStoryDataUrls(
+          packBase,
+          data.scenarios.map((s) => s.script),
+          overlayTranslationId(translations, activeTranslation),
+          { bundled: data.bundled },
+        );
+        const run = new AbortController();
+        cacheRun = run;
+        cacheRunProgress = { done: 0, total: urls.length, cached: 0, failed: 0 };
+        syncCacheControls();
+        void cacheStoryDataForOffline(urls, {
+          signal: run.signal,
+          onProgress: (p: OfflineCacheProgress) => {
+            if (cacheRun !== run) return;
+            cacheRunProgress = p;
+            syncCacheControls();
+          },
+        }).then(async (result) => {
+          if (cacheRun === run) {
+            cacheRun = null;
+            cacheRunProgress = null;
+          }
+          syncCacheControls();
+          if (result.aborted) {
+            setCacheBar(0, { show: false, done: false });
+            notify("Offline caching cancelled.");
+          } else if (result.cached === 0) {
+            setCacheBar(0, { show: false, done: false });
+            notify("Could not cache the story text; storage is unavailable here.");
+          } else {
+            setCacheBar(100, { show: true, done: true });
+            notify(`Cached ${result.cached} story files for offline reading.`);
+          }
+          await applyCacheStats();
+        });
+      });
+      clearBtn?.addEventListener("click", () => {
+        if (cacheRun) return;
+        void clearOfflineDataCache().then(async (ok) => {
+          setCacheBar(0, { show: false, done: false });
+          notify(ok ? "Offline story cache cleared." : "This browser refused to clear the offline cache.");
+          await applyCacheStats();
+        });
+      });
+      syncCacheControls();
+      void applyCacheStats();
+    }
     app.querySelector("#back")?.addEventListener("click", () => go(backTo));
     return;
   }

@@ -13,6 +13,7 @@
 // stalling on a black frame.
 
 import { activeCuesAt, parseVtt, regionBlocksHtml, regionSignature, type VttCue } from "../engine/vtt";
+import { syncWakeLock } from "../engine/pwa";
 
 export interface MovieHooks {
   /** Story advance past the movie event (caller guards the position). */
@@ -244,6 +245,9 @@ function tick(s: MovieState): void {
 }
 
 function startTicking(s: MovieState): void {
+  // A film is the one thing on the stage that must be watched to the end:
+  // hold the screen awake for its whole run.
+  syncWakeLock(true);
   if (s.raf !== null) return;
   s.raf = requestAnimationFrame(() => tick(s));
 }
@@ -283,6 +287,9 @@ function finish(s: MovieState, advance: boolean): void {
     cancelAnimationFrame(s.raf);
     s.raf = null;
   }
+  // The film is over (or was cut): drop the screen lock here. A reader
+  // returning in Auto mode re-acquires it on its next render.
+  syncWakeLock(false);
   const v = s.video;
   if (s.onKey) {
     window.removeEventListener("keydown", s.onKey, true);
@@ -337,6 +344,9 @@ function pauseMovie(): boolean {
     cancelAnimationFrame(s.raf);
     s.raf = null;
   }
+  // Nothing is playing on its own any more: let the phone sleep. The reader
+  // re-syncs its own Auto-driven lock on the next render.
+  syncWakeLock(false);
   return true;
 }
 
@@ -628,6 +638,7 @@ export function openMovie(reader: HTMLElement, opts: MovieOptions): void {
   }
   syncMuteUi(s);
   video.src = opts.url;
+  syncWakeLock(true);
   attemptPlay(s);
   showHud(s);
 }

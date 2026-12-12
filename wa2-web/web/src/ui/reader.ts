@@ -8,6 +8,8 @@ import { displayDate, plainText, renderText, spanize } from "../engine/text";
 import type { BgmData, BnrData, CaptionData, Flags, Position, SaveData, ScenarioEvent } from "../engine/types";
 import { getBrowserStorage, storageKey, writeAutosave } from "../engine/save";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelState } from "../engine/wheel";
+import { createTouchTracker, type TouchAction } from "../engine/touch";
+import { isFullscreenAvailable, syncWakeLock } from "../engine/pwa";
 import { moviePlaying, openMovie, preloadMovieAhead } from "./movie";
 import { applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
 import { clearBmp, paintBmp, pauseBmp } from "./bmp";
@@ -51,6 +53,8 @@ export function setReaderLive(live: boolean): void {
   if (!live) {
     // The reader DOM is about to be replaced: stop every presentation loop
     // and drop the (soon-detached) weather canvas.
+    cancelTouchGesture();
+    syncWakeLock(false);
     clearCaptions();
     captionLineKey = null;
     hideCalendar(typeof document !== "undefined"
@@ -71,6 +75,10 @@ export function pauseReader(): void {
     curHooks.skip.active = false;
     curHooks.onSkipStop();
   }
+  // A finger still down when the screen changes must not keep skipping (or
+  // fire its release into the next screen).
+  cancelTouchGesture();
+  syncWakeLock(false);
   // Presentation loops pause with the reader; the next render remounts the
   // weather layer / captions from the loaded position.
   pauseWeather();
@@ -86,6 +94,9 @@ export function pauseReader(): void {
  * (the text is completed in place by the next render's identity check). */
 export function resetSkip(): void {
   if (curHooks) curHooks.skip.active = false;
+  syncSkipButton(typeof document === "undefined"
+    ? null
+    : document.querySelector('.reader [data-act="skip"]'), false);
   clearAuto();
 }
 
@@ -139,6 +150,17 @@ let advanceHandler: (() => void) | null = null;
 /** Frame-size observer (one per reader skeleton). */
 let observer: ResizeObserver | null = null;
 
+/** Touch gesture classifier. One instance for the session: the reader
+ * skeleton is built once and reused, and only one surface is live at a
+ * time. Mouse and pen samples never reach it (see `wireTouchGestures`). */
+const touchTracker = createTouchTracker();
+/** Pending hold-skip timer, armed from `nextHoldDeadline()`. */
+let touchHoldTimer: number | null = null;
+/** Track active/recent touch pointers so mobile long-press `contextmenu`
+ * suppresses the OS menu without triggering desktop right-click hide-text. */
+let activeTouchPointers = new Set<number>();
+let lastTouchAt = -Infinity;
+
 // .AMP color-grade LUTs (sepia/nega/night/...) mapped to CSS filters.
 // Unknown filters render unfiltered (logged once in console).
 const FILTER_CSS: Record<string, string> = {
@@ -183,6 +205,10 @@ export interface ReaderHooks {
   /** Called on manual reader input (click, wheel-down, right-click) so
    * toggle-skip can be cancelled like the original engine. */
   onManualInput?(): void;
+  /** Mobile long-press hold-to-skip: `true` when a stationary touch started
+   * skipping, `false` when it ended (lift, drag, second finger, teardown).
+   * main.ts folds this into the same skip state Ctrl/Shift drive. */
+  onTouchHoldSkip?(active: boolean): void;
 }
 
 export interface ReaderKeyInput {
@@ -623,6 +649,204 @@ export function textGestureVerdict(target: HTMLElement | null): TextClickVerdict
   return moved || scrolled ? "none" : "reveal";
 }
 
+/** The live reader shell (`.reader`), resolved lazily so a rebuilt skeleton
+ * is never answered from a stale reference. */
+function readerShell(): HTMLElement | null {
+  return typeof document === "undefined"
+    ? null
+    : document.querySelector(".reader") as HTMLElement | null;
+}
+
+/** Run the reader actions a touch gesture resolved to. The tracker decides,
+ * this switch acts: hold-to-skip, backlog, hide-text and advance all reuse
+ * the same paths the mouse/keyboard handlers call. */
+function dispatchTouchActions(actions: readonly TouchAction[]): void {
+  for (const action of actions) {
+    switch (action) {
+      case "hold-skip-start":
+        curHooks?.onTouchHoldSkip?.(true);
+        break;
+      case "hold-skip-end":
+        curHooks?.onTouchHoldSkip?.(false);
+        break;
+      case "backlog":
+        if (!textHidden) curHooks?.open("log");
+        break;
+      case "hide-text":
+        curHooks?.onManualInput?.();
+        toggleText(readerShell());
+        break;
+      case "advance":
+        if (!textHidden) {
+          curHooks?.onManualInput?.();
+          // A cold/deep-link render can have its voice blocked by autoplay:
+          // the swipe starts that clip instead of skipping past it.
+          if (!retryBlockedVoice()) advanceHandler?.();
+        }
+        break;
+    }
+  }
+}
+
+/** Arm exactly one hold-skip timer (or none, when the tracker says the
+ * gesture can no longer become a hold: it moved, gained a finger, ended). */
+function armTouchHold(): void {
+  clearTouchHoldTimer();
+  const deadline = touchTracker.nextHoldDeadline();
+  if (deadline === null || typeof window === "undefined") return;
+  // A timer fires on the millisecond boundary, which can be a hair *before*
+  // the deadline; `tick()` is a no-op then, so wait slightly past it and
+  // re-arm if the hold still did not start (the finger is still down).
+  touchHoldTimer = window.setTimeout(() => {
+    touchHoldTimer = null;
+    const actions = touchTracker.tick(performance.now());
+    dispatchTouchActions(actions);
+    if (actions.length === 0) armTouchHold();
+  }, Math.max(0, deadline - performance.now()) + 20);
+}
+
+function clearTouchHoldTimer(): void {
+  if (touchHoldTimer === null) return;
+  clearTimeout(touchHoldTimer);
+  touchHoldTimer = null;
+}
+
+/** Drop the gesture in flight (screen change, pause, window blur, a film
+ * taking over). A running or pending hold-skip is ended here, so main.ts can
+ * never be left skipping or with a leaked pointer. */
+export function cancelTouchGesture(): void {
+  clearTouchHoldTimer();
+  activeTouchPointers.clear();
+  dispatchTouchActions(touchTracker.onCancel());
+}
+
+/** Global fallback for uncaptured touches (e.g. `.textbox-scroll`, `.hud-btns`,
+ * `.choices`) that slide off `#reader` onto letterbox bars before lifting. */
+let touchWindowCleanupBound = false;
+function wireTouchWindowCleanup(): void {
+  if (touchWindowCleanupBound || typeof window === "undefined") return;
+  touchWindowCleanupBound = true;
+  const finish = (e: PointerEvent, canceled: boolean) => {
+    if (e.pointerType !== "touch" || !activeTouchPointers.has(e.pointerId)) return;
+    activeTouchPointers.delete(e.pointerId);
+    lastTouchAt = performance.now();
+    if (canceled || moviePlaying()) {
+      cancelTouchGesture();
+      return;
+    }
+    const reader = readerShell();
+    const topOffset = reader ? Math.max(0, reader.getBoundingClientRect().top) : 0;
+    dispatchTouchActions(touchTracker.onUp({
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY - topOffset,
+      timeMs: performance.now(),
+    }));
+    armTouchHold();
+  };
+  window.addEventListener("pointerup", (e) => finish(e, false), { passive: true });
+  window.addEventListener("pointercancel", (e) => finish(e, true), { passive: true });
+}
+
+/** Feed touch samples into the tracker. Only `pointerType === "touch"` is
+ * classified: mouse and pen keep the existing click/wheel behavior. */
+function wireTouchGestures(el: HTMLElement): void {
+  if (el.dataset.touchTrack === "1") return;
+  el.dataset.touchTrack = "1";
+  // The reader owns its gestures. Without this the browser claims any drag as
+  // a page pan and sends `pointercancel` after the first move, so the tracker
+  // never sees the release and every swipe silently does nothing. Scrollable
+  // panes inside (the dialogue plate, `.reader-bottom`) keep their own
+  // `touch-action`, so a long line is still scrolled by finger.
+  el.style.touchAction = "none";
+  // The bottom stack (dialogue plate + hint/choices) is a vertical scroller,
+  // and a horizontal swipe can never scroll it (`overflow-x: hidden`):
+  // `pan-y` keeps finger scrolling while letting swipe-left/right reach the
+  // tracker. Vertical swipes over those panes stay browser-owned, which is
+  // what `inScrollableOverflow` already assumes.
+  for (const pane of el.querySelectorAll(".textbox-scroll, .reader-bottom")) {
+    (pane as HTMLElement).style.touchAction = "pan-y";
+  }
+  wireTouchWindowCleanup();
+  const sample = (e: PointerEvent) => {
+    const topOffset = Math.max(0, el.getBoundingClientRect().top);
+    return {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY - topOffset,
+      timeMs: performance.now(),
+    };
+  };
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch") return;
+    activeTouchPointers.add(e.pointerId);
+    lastTouchAt = performance.now();
+    if (moviePlaying()) {
+      cancelTouchGesture();
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    const inInteractive = !!target?.closest(
+      "button, a, input, select, textarea, [role='button'], .hud-btns, .choices",
+    );
+    const scrollBox = target?.closest(".textbox-scroll") as HTMLElement | null;
+    // Never capture pointers inside `.textbox-scroll`: pointer capture on `#reader`
+    // retargets the trailing synthetic `click` away from `.textbox-scroll` (so
+    // `textGestureVerdict` would advance past unread clipped text instead of paging).
+    if (!inInteractive && !scrollBox) {
+      try {
+        el.setPointerCapture?.(e.pointerId);
+      } catch {
+        /* pointer capture unsupported or synthetic event */
+      }
+    }
+    dispatchTouchActions(touchTracker.onDown({
+      ...sample(e),
+      // `e.clientX` is viewport-relative, so compare against viewport width for
+      // OS side-edge exclusion even when `.reader` is horizontally letterboxed.
+      viewportWidth: typeof window === "undefined" ? el.clientWidth : window.innerWidth,
+      viewportHeight: el.clientHeight || (typeof window === "undefined" ? 0 : window.innerHeight),
+      // A finger that lands on chrome or a choice owns its own click; a
+      // vertical drag belongs to the plate once it actually overflows.
+      inInteractive,
+      inScrollableOverflow: !!scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight + 2,
+    }));
+    armTouchHold();
+  }, { passive: true });
+  el.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "touch" || moviePlaying()) return;
+    dispatchTouchActions(touchTracker.onMove(sample(e)));
+    // Travel past the slop kills the hold: this drops the pending timer.
+    armTouchHold();
+  }, { passive: true });
+  el.addEventListener("pointerup", (e) => {
+    if (e.pointerType !== "touch" || !activeTouchPointers.has(e.pointerId)) return;
+    activeTouchPointers.delete(e.pointerId);
+    lastTouchAt = performance.now();
+    // A film owns the stage: close the gesture without a reader action, but
+    // a hold-skip that is still running must still receive its end.
+    if (moviePlaying()) {
+      cancelTouchGesture();
+      return;
+    }
+    dispatchTouchActions(touchTracker.onUp(sample(e)));
+    armTouchHold();
+  }, { passive: true });
+  el.addEventListener("pointercancel", (e) => {
+    if (e.pointerType !== "touch" || !activeTouchPointers.has(e.pointerId)) return;
+    cancelTouchGesture();
+  }, { passive: true });
+}
+
+/** Skip dock button: on/off is state, not a re-render (a render restarted
+ * the typewriter mid-line; see setSkipping). */
+function syncSkipButton(btn: HTMLElement | null, active: boolean): void {
+  if (!btn) return;
+  btn.setAttribute("aria-pressed", String(active));
+  btn.classList.toggle("active", active);
+  btn.classList.toggle("skip-active", active);
+}
+
 /** Next page offset for a clipped line (pure: test-pinned). One page is
  * 85% of the plate, so a line of prose never jumps past a whole screenful. */
 export function nextTextPage(scrollTop: number, clientHeight: number, scrollHeight: number): number {
@@ -841,6 +1065,9 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   curHooks = h;
   readerLive = true;
   setWeatherLive(true);
+  // Keep the phone awake only while something advances on its own (Auto, or
+  // a film). A still line is read at the player's own pace.
+  syncWakeLock(h.settings.autoDelay > 0 || moviePlaying());
   currentCaptions = h.captions ?? null;
   const { router, save } = h;
   const pos = save.position;
@@ -883,6 +1110,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
           </div>
           <span class="hud-btns" role="group" aria-label="Reader menu">
             <button data-act="auto" title="Auto-play"></button>
+            <button data-act="skip" title="Skip (Ctrl / Shift)">Skip</button>
             <button data-act="log">Log</button>
             <button data-quick="save" class="hud-quick" title="Quick save">Q.Save</button>
             <button data-quick="load" class="hud-quick" title="Quick load">Q.Load</button>
@@ -894,6 +1122,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
               <button data-quick="save" class="hud-more-quick" role="menuitem" title="Quick save">Quick save</button>
               <button data-quick="load" class="hud-more-quick" role="menuitem" title="Quick load">Quick load</button>
               <button data-act="hide" role="menuitem" title="Hide text (H)">Hide text</button>
+              <button data-act="fullscreen" role="menuitem" hidden>Fullscreen</button>
               <button data-act="title" role="menuitem">Title</button>
             </span>
             <button data-act="more" class="hud-expand" aria-haspopup="true" aria-expanded="false" aria-label="More menu">More</button>
@@ -939,11 +1168,22 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     );
     wireDismissListeners();
     wirePointerTracking(el);
+    wireTouchGestures(el);
     // Overflow fades follow the scroll position, not just the paint: at
     // scrollTop 0 the top fade must go away so the first line is not grey.
     el.addEventListener("scroll", (e) => {
       const t = e.target as HTMLElement | null;
       if (t?.classList.contains("textbox-scroll")) syncOverflowEdges(t);
+    }, true);
+    // Capture-phase click suppression: if a swipe, two-finger tap, or
+    // hold-skip release just completed, swallow the trailing synthetic click
+    // BEFORE it can reach a `.choice-btn` or other button that appeared
+    // underneath the finger during skip.
+    el.addEventListener("click", (e) => {
+      if (touchTracker.consumeClickSuppression(performance.now())) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
     }, true);
     el.addEventListener("click", (e) => {
       const t = e.target as HTMLElement | null;
@@ -971,12 +1211,18 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       advanceHandler?.();
     });
     // Right-click hides/shows the dialogue plate (original default Right-Click
-    // Action = Hide Text), cancelling any active skip toggle.
+    // Action = Hide Text), cancelling any active skip toggle. Mobile browsers
+    // also synthesize `contextmenu` on long-press (~500 ms): suppress the OS
+    // menu there, but never toggle hide-text so hold-to-skip can fire cleanly.
     el.addEventListener("contextmenu", (e) => {
       if (moviePlaying()) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, select, textarea")) return;
       e.preventDefault();
+      const pointerType = (e as MouseEvent & { pointerType?: string }).pointerType;
+      if (pointerType === "touch" || activeTouchPointers.size > 0 || performance.now() - lastTouchAt < 800) {
+        return;
+      }
       curHooks?.onManualInput?.();
       toggleText(el.querySelector(".reader") as HTMLElement);
     });
@@ -1048,6 +1294,21 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   // the on/off meaning, and the dock stays narrow on phones.
   autoBtn.textContent = "Auto";
   autoBtn.title = autoOn ? "Auto-play on (click to pause)" : "Auto-play off";
+
+  // Skip is a state chip: the dock reflects Ctrl/Shift/touch hold live (see
+  // setSkipping, which updates it without re-rendering the line).
+  syncSkipButton(el.querySelector('[data-act="skip"]'), h.skip.active);
+  // Fullscreen is a browser capability, not a reader setting: the menu item
+  // only exists where the API can take the document fullscreen. An installed
+  // PWA is already fullscreen, so it stays hidden there too. The inline
+  // display is required: the compact HUD gives its menu items
+  // `display: block`, which outranks the `hidden` attribute.
+  const fsBtn = el.querySelector('[data-act="fullscreen"]') as HTMLButtonElement | null;
+  if (fsBtn) {
+    const fsAvailable = isFullscreenAvailable();
+    fsBtn.hidden = !fsAvailable;
+    fsBtn.style.display = fsAvailable ? "" : "none";
+  }
 
   const seVol = h.settings.seVol ?? 0.765;
   paintStage(el.querySelector("#stage") as HTMLElement, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, ev?.t === "movie");
@@ -1537,6 +1798,11 @@ let curHooks: ReaderHooks | null = null;
 export function setSkipping(active: boolean): void {
   if (!curHooks) return;
   curHooks.skip.active = active;
+  // Paint the dock chip from the same call: a re-render would restart the
+  // typewriter mid-line, and the button would lie about the live state.
+  syncSkipButton(typeof document === "undefined"
+    ? null
+    : document.querySelector('.reader [data-act="skip"]'), active);
   if (active) {
     // Ctrl pressed while a voiced line is still on the loading plate:
     // repaint immediately with the gate bypassed, then let skip run.
