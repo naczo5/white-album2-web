@@ -13,7 +13,7 @@ SCRIPT_PAK = os.environ.get("WA2_SCRIPT_PAK") or os.path.join(
     HERE, "..", "..", ".cache", "game", "script.pak")
 
 from extract_assets import _pak_tag, decode_lac_name, voice_line_key  # noqa: E402
-from proto_bgm import find_bgm, find_se, iter_statements  # noqa: E402
+from proto_bgm import find_bgm, find_bgm_vol, find_se, iter_statements  # noqa: E402
 
 
 def xor_name(s: str) -> bytes:
@@ -81,7 +81,33 @@ def test_find_bgm_channel_variant_is_play():
         stmt([5, 3, 20, 5, 3, 2, 5, 3, 0, 5, 3, 0, 6, 23, 4, 158]))
     plays, stops, _ = find_bgm(payload)
     assert len(plays) == 1 and plays[0]["track"] == 20
+    assert plays[0]["vol"] == 0
     assert stops == []
+
+
+def test_find_bgm_op159_stop_and_op161_vol():
+    payload = lscr_payload(
+        stmt([5, 3, 1, 5, 3, 120, 5, 3, 1, 5, 3, 255, 4, 158]) +
+        stmt([5, 3, 40, 5, 3, 60, 4, 161]) +
+        stmt([5, 3, 180, 4, 159]))
+    plays, stops, n = find_bgm(payload)
+    vols = find_bgm_vol(payload)
+    assert n == 3
+    assert len(plays) == 1 and plays[0]["track"] == 1 and plays[0]["vol"] == 255
+    assert len(stops) == 1 and stops[0]["stmt"] == 2 and stops[0]["fade"] == 180
+    assert len(vols) == 1 and vols[0] == {"stmt": 1, "off": vols[0]["off"], "vol": 40, "fade": 60}
+
+
+def test_decode_bnr_op167_amb_vol():
+    recs = _decode_syn(
+        [5, 3, 2, 5, 3, 9700, 5, 3, 0, 5, 3, 1, 5, 3, 0, 5, 3, 1, 4, 165],
+        [5, 3, 2, 5, 3, 150, 5, 3, 60, 4, 167],
+        # 2411.bnr stmt 1033 shape: ch=3, vol=(255*30)/100=76, fade=60*4=240
+        [5, 3, 3, 5, 3, 255, 5, 3, 30, 6, 18, 5, 3, 100, 6, 19,
+         5, 3, 60, 5, 3, 4, 6, 18, 4, 167],
+    )
+    vols = [r["ambVol"] for r in recs if "ambVol" in r]
+    assert vols == [{"ch": 2, "vol": 150}, {"ch": 3, "vol": 76}]
 
 
 def test_find_se_shape():

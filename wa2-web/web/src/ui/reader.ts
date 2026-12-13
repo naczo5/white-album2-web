@@ -2455,11 +2455,11 @@ function paintOverlay(stage: HTMLElement, save: SaveData): string | null {
   return url;
 }
 
-/** BGM timeline state at the current position (data/bgm.json, .bnr (4,158)).
+/** BGM timeline state at the current position (data/bgm.json, .bnr (4,158)/(4,159)/(4,161)).
  * Latest cue at/before the event wins; files with no cue inherit prior BGM
  * (sustain); `missing` tracks (no file in BGM.PAKs) also sustain — the
  * player never inserts silence except on explicit stops. */
-export function bgmCueAt(save: SaveData): { kind: "play"; url: string; loopUrl?: string; track?: number } | { kind: "stop" } | { kind: "sustain" } {
+export function bgmCueAt(save: SaveData): { kind: "play"; url: string; loopUrl?: string; track?: number; vol?: number } | { kind: "stop" } | { kind: "sustain"; vol?: number } {
   const cues = bgmLookup?.(save.position.script);
   if (!cues || cues.length === 0) return { kind: "sustain" };
   const ch = chapterOfScript(save.position.script);
@@ -2483,39 +2483,53 @@ export function bgmCueAt(save: SaveData): { kind: "play"; url: string; loopUrl?:
   return cue;
 }
 
-/** Pure BGM cue resolver with loop-pair support (DOM-free; test-pinned).
+/** Pure BGM cue resolver with loop-pair and volume support (DOM-free; test-pinned).
  * The engine plays `_A` (intro) once and then loops `_B`; when only one part
  * exists it loops that. Missing/unresolvable tracks sustain the previous
- * BGM exactly like resolveBgmTimeline. */
+ * BGM exactly like resolveBgmTimeline. `(4,161)` volume-only cues (`vol`
+ * without `track`/`stop`) update the effective track volume (`0..255`); a
+ * subsequent play cue resets volume to its own `vol ?? 255`. */
 export function resolveBgmCue(
-  cues: { ev: number; track?: number; stop?: boolean; missing?: boolean }[],
+  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean }[],
   event: number,
   resolve: (track: number) => { url: string; loopUrl?: string } | null,
   executedRanges?: readonly [number, number][],
-): { kind: "play"; url: string; loopUrl?: string } | { kind: "stop" } | { kind: "sustain" } {
+): { kind: "play"; url: string; loopUrl?: string; vol?: number } | { kind: "stop" } | { kind: "sustain"; vol?: number } {
   let pending: { kind: "play"; url: string; loopUrl?: string } | { kind: "stop" } | null = null;
+  let vol: number | undefined;
   for (const c of cues) {
     if (c.ev > event) break;
     if (!cueInExecutedRanges(executedRanges, c.ev, event)) continue;
     if (c.stop) {
       pending = { kind: "stop" };
+      vol = undefined;
     } else if (c.track !== undefined && !c.missing) {
       const r = resolve(c.track);
-      if (r) pending = { kind: "play", ...r };
+      if (r) {
+        pending = { kind: "play", ...r };
+        vol = c.vol !== undefined ? Math.max(0, Math.min(255, c.vol)) : 255;
+      }
+    } else if (c.track === undefined && c.vol !== undefined) {
+      if (pending?.kind !== "stop") {
+        vol = Math.max(0, Math.min(255, c.vol));
+      }
     }
   }
-  return pending ?? { kind: "sustain" };
+  const volProp = vol !== undefined && vol !== 255 ? { vol } : {};
+  if (!pending) return { kind: "sustain", ...volProp };
+  if (pending.kind === "stop") return pending;
+  return { ...pending, ...volProp };
 }
 
 /** Pure BGM timeline resolver (DOM-free; test-pinned).
  * Latest cue at/before `event` wins; stops silence; missing tracks and
  * unresolvable files sustain previous BGM (never silence for a play cue). */
 export function resolveBgmTimeline(
-  cues: { ev: number; track?: number; stop?: boolean; missing?: boolean }[],
+  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean }[],
   event: number,
   resolve: (track: number) => string | null,
   executedRanges?: readonly [number, number][],
-): { kind: "play"; url: string } | { kind: "stop" } | { kind: "sustain" } {
+): { kind: "play"; url: string; vol?: number } | { kind: "stop" } | { kind: "sustain"; vol?: number } {
   return resolveBgmCue(
     cues,
     event,
@@ -2536,7 +2550,7 @@ export function setBgmLookup(fn: BgmLookup | null): void {
 function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
   const audio = document.getElementById("bgm") as HTMLAudioElement | null;
   if (!audio) return;
-  audio.volume = Math.max(0, Math.min(1, bgmVol));
+  applyBgmVolume(bgmVol);
   // A film or a menu owns the mix right now: track state, make no sound.
   // `movieNext` covers the frame before a movie opens (the render that
   // paints `ev.t === "movie"`): starting the previous scene's cue there
@@ -2566,6 +2580,7 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
     audio.play().catch(() => undefined);
   };
   const stop = () => {
+    delete audio.dataset.vol;
     if (!audio.dataset.cue) return;
     delete audio.dataset.cue;
     delete audio.dataset.cur;
@@ -2586,6 +2601,10 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
   };
   const cue0 = bgmCueAt(save);
   let cue = cue0;
+  const trackVol = cue.kind === "stop" ? 255 : (cue.vol ?? 255);
+  const trackScale = Math.max(0, Math.min(255, trackVol)) / 255;
+  audio.dataset.vol = String(trackScale);
+  audio.volume = Math.max(0, Math.min(1, bgmVol * trackScale));
   if (cue.kind === "sustain") {
     // The engine inherits BGM across files. On a fresh page / save load the
     // audio element has no state, and after jumping to another script it may
@@ -2596,7 +2615,7 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
     } else if (save.bgm && typeof save.bgm.track === "number") {
       const target = trackParts(save.bgm.track);
       if (target && audio.dataset.cue !== target.url) {
-        cue = { kind: "play", track: save.bgm.track, ...target };
+        cue = { kind: "play", track: save.bgm.track, ...target, ...(cue.vol !== undefined ? { vol: cue.vol } : {}) };
       }
     }
   }
@@ -2822,7 +2841,7 @@ export function resolveAmbientEvents(
 export type AmbTimelineEntry = { kind: "play"; cue: AmbCue };
 
 export function resolveAmbientTimeline(
-  recs: { ev: number; amb?: AmbCue; ambStop?: number; conf: string }[],
+  recs: { ev: number; amb?: AmbCue; ambStop?: number; ambVol?: { ch: number; vol: number }; conf: string }[],
   event: number,
   executedRanges?: readonly [number, number][],
 ): Map<number, AmbTimelineEntry> {
@@ -2834,12 +2853,17 @@ export function resolveAmbientTimeline(
     if (r.amb) {
       if (r.amb.loop) out.set(r.amb.ch, { kind: "play", cue: r.amb });
       else out.delete(r.amb.ch);
-    } else if (r.ambStop !== undefined) out.delete(r.ambStop);
+    } else if (r.ambStop !== undefined) {
+      out.delete(r.ambStop);
+    } else if (r.ambVol) {
+      const cur = out.get(r.ambVol.ch);
+      if (cur) out.set(r.ambVol.ch, { kind: "play", cue: { ...cur.cue, vol: r.ambVol.vol } });
+    }
   }
   return out;
 }
 
-// Ambient channel state (engine .bnr (4,165)/(4,166)): looping channel
+// Ambient channel state (engine .bnr (4,165)/(4,166)/(4,167)): looping channel
 // players plus one-shot channel players. The engine keeps one record per
 // channel (0..15; the corpus uses 0..6), so a new cue replaces whatever that
 // channel was playing and a finished one-shot frees it. A script switch cuts
@@ -3239,6 +3263,16 @@ let audioSuspended = false;
 
 function ambElsPlaying(): HTMLAudioElement[] {
   return [...ambEls.values()];
+}
+
+/** Apply a new BGM gain to the active track, preserving any per-cue
+ * `(4,161)` volume ducking stored in `data-vol`. */
+export function applyBgmVolume(vol: number): void {
+  const level = Math.max(0, Math.min(1, vol));
+  const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
+  if (!bgm) return;
+  const base = Number(bgm.dataset.vol ?? 1);
+  bgm.volume = Math.max(0, Math.min(1, (Number.isFinite(base) ? base : 1) * level));
 }
 
 /** Apply a new sound-effect gain to everything already playing. Each

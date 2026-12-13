@@ -114,15 +114,18 @@ export interface Position {
   event: number;
 }
 
-/** BGM cue table (built by tools/build_bgm.py from .bnr opcode (4,158)).
+/** BGM cue table (built by tools/build_bgm.py from .bnr opcodes (4,158) play,
+ * (4,159) stop, (4,161) volume).
  * Cues are timeline data: latest cue at/before the event wins; `stop`
- * silences; files with no cue inherit prior BGM. `missing` tracks have no
- * file in BGM.PAKs (player sustains previous BGM, never silence). */
+ * silences; volume-only cues (`vol` without `track`/`stop`) scale the active
+ * BGM (`0..255`, default `255`); files with no cue inherit prior BGM. `missing`
+ * tracks have no file in BGM.PAKs (player sustains previous BGM, never silence). */
 export interface BgmCue {
   ev: number;
   track?: number;
   stop?: boolean;
   fade?: number | null;
+  vol?: number;
   missing?: boolean;
 }
 
@@ -164,6 +167,9 @@ export interface BnrRec {
   /** Ambient channel end (4,166) [ch, V]: V>0 fades to silence over V ms,
    * V<=0 stops immediately. The player stops the channel for both. */
   ambStop?: number;
+  /** Ambient channel volume change (4,167) [ch, vol, fade]: scales an active
+   * looping channel's volume (0-255) without restarting playback. */
+  ambVol?: { ch: number; vol: number };
   cam?: { zoom: number; dur: number };
   fadeMs?: number;
   /** Standing sprite show (4,154)/(4,155): prefix id + full filename
