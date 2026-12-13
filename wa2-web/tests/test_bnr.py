@@ -46,6 +46,7 @@ def test_sprite_show_folds_expression_and_rejects_unknown_values(monkeypatch):
     rows = decode_bnr.decode_script(b"", "test")
     assert any(r.get("spr") == {"id": 2, "stem": "set101115", "pos": 1}
                for r in rows)
+    assert not any("fadeMs" in r for r in rows)
     for unknown in ([1, 1], [2, 1], [6, 16]):
         body[:0] = unknown
         assert not any("spr" in r for r in decode_bnr.decode_script(b"", "test"))
@@ -236,13 +237,13 @@ def test_decode_img_ext_ops_225_226_227():
     # Extended bak/grp ops (WA2.exe 0x456130/0x4561c0/0x456250) carry float
     # zoom/angle + trailing wait arg after [effect, X, Y, fade, mode, px, py].
     recs = _decode_syn(pushes(1, 2006, 0, 120, 0, 0, 50, 0, 0) + [4, 225])
-    _img_row(recs, layer="bak", sprClear=True, stems=["200600"], fade=2000)
+    _img_row(recs, layer="bak", sprClear=True, stems=["200600"], fadeMs=2000)
 
     recs = _decode_syn(pushes(1, 2006, 0, 60, 0, 0, 0, 0, 0) + [4, 226])
-    _img_row(recs, layer="bak", sprClear=False, stems=["200600"], fade=1000)
+    _img_row(recs, layer="bak", sprClear=False, stems=["200600"], fadeMs=1000)
 
     recs = _decode_syn(pushes(1, 20020, 0, 120, 0, 0, 0, 0, 0) + [4, 227])
-    row = _img_row(recs, layer="grp", sprClear=True, fade=2000)
+    row = _img_row(recs, layer="grp", sprClear=True, fadeMs=2000)
     assert "200200" in row["stems"]
 
     recs = _decode_syn(pushes(1, 0, 0, 90, 0, 0, 0, 0, 0) + [4, 225])
@@ -298,7 +299,7 @@ def test_decode_img_multiop_trailing_6_slice():
         + [6, 18, 6, 19, 4, 196, 4, 148, 6, 21],
     )
     row = _img_row(recs, layer="grp")
-    assert row["fade"] == 750
+    assert row["fadeMs"] == 750
     assert "200101" in row["stems"]
 
 
@@ -316,7 +317,7 @@ def test_decode_img_6_27_variant_slice():
         + [4, 148],
     )
     row = _img_row(recs, layer="grp")
-    assert row["fade"] == 117
+    assert row["fadeMs"] == 117
     assert "908" in row["stems"]
 
 
@@ -328,7 +329,7 @@ def test_decode_img_3907_resolution_pushes():
         + pushes(1280, 720)
         + [4, 146],
     )
-    _img_row(recs, layer="bak", stems=["501020"], fade=1500)
+    _img_row(recs, layer="bak", stems=["501020"], fadeMs=1500)
 
 
 def test_decode_amb_channel_is_not_clamped_to_three():
@@ -706,9 +707,9 @@ def test_decode_img_ext_225_bails_on_tainted_body():
 
 def test_image_transition_ticks_and_instant_effect():
     row = _img_row(_decode_syn(pushes(1, 1001, 0, 120, 0, 0, 0) + [4, 146]))
-    assert row["fade"] == 2000
+    assert row["fadeMs"] == 2000
     row = _img_row(_decode_syn(pushes(-1, 1001, 0, 120, 0, 0, 0) + [4, 146]))
-    assert row["fade"] == 0
+    assert row["fadeMs"] == 0
 
 
 def test_amp_composes_master_after_channel_tables():

@@ -192,7 +192,7 @@ export interface BnrRec {
   /** Backdrop/event-art cue: filename stems (prefix resolved at lookup). */
   layer?: "bak" | "grp";
   stems?: string[];
-  /** Transition duration ms for an image cue. */
+  /** Version 1 image transition duration in native frames (version 2 uses fadeMs). */
   fade?: number | null;
   /** Stage clear (engine wipe to black, X=0 Y=0 -> B00000{tod}.tga): barrier for older cues. */
   clear?: boolean;

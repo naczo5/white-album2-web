@@ -113,6 +113,7 @@ let captionLineKey: string | null = null;
 /** Last rendered script:event, used to fire transient presentation records
  * (shake) exactly once on a forward step and never on load/backlog re-entry. */
 let presentationCursor: { script: string; ev: number } | null = null;
+let stageSeekPending = true;
 let calendarCursor: { script: string; ev: number; seq: number } | null = null;
 /** Latest high-confidence EroMode state (used by the voice filter). */
 let currentEro = false;
@@ -128,6 +129,7 @@ export function resetPaintState(): void {
   clearCaptions();
   captionLineKey = null;
   presentationCursor = null;
+  stageSeekPending = true;
   calendarCursor = null;
   clearShake();
   clearBmp();
@@ -1920,7 +1922,7 @@ function paintStage(
   movieNext = false,
 ): void {
   const st = stageImageState(save);
-  paintBackdrop(stage, st, bnrFadeAt(save));
+  paintBackdrop(stage, st, stageTransitionMs(st.fadeMs, stageSeekPending));
   // The demo has no game assets; draw an original placeholder scene rather
   // than an empty stage. It is removed as soon as a real backdrop or an
   // engine clear takes over.
@@ -1957,7 +1959,8 @@ function paintStage(
     tag?.remove();
   }
   stage.style.filter = stageFilter(save);
-  const overlay = paintOverlay(stage, save);
+  const overlay = paintOverlay(stage, save, stageSeekPending);
+  stageSeekPending = false;
   // Gallery unlock: the overlay filename is the engine CG id (v%06d; h%06d
   // is Region B part 1 = 1_000_000 + id). Fire on every paint; the parent
   // hook is idempotent and only writes when the profile actually grows.
@@ -2160,7 +2163,8 @@ function scheduleLayerRemoval(l: HTMLImageElement, ms: number): void {
 function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | null): void {
   const layers = [...stage.querySelectorAll(":scope > img.stage-bg")] as HTMLImageElement[];
   const active = layers.find((l) => l.dataset.active === "1") ?? null;
-  const duration = Math.max(0, ms ?? 0);
+  // A cold load or seek with no painted backdrop reconstructs state immediately.
+  const duration = active ? Math.max(0, ms ?? 0) : 0;
   if (!st.url) {
     setStageBusy(stage, false);
     if (duration === 0) {
@@ -2282,6 +2286,7 @@ function stageImageState(save: SaveData): StageImageState {
     save.position.event,
     chapterOfScript(save.position.script),
     activeExecutedRanges(save),
+    bnrVersion,
   );
 }
 
@@ -2302,6 +2307,7 @@ export type StageImageState = {
   cleared: boolean;
   /** Last unresolvable cue's filename (install hint), if that's why. */
   missingFile?: string;
+  fadeMs?: number;
 };
 
 export function resolveStageImageEx(
@@ -2310,8 +2316,9 @@ export function resolveStageImageEx(
   event: number,
   chapter: string,
   executedRanges?: readonly [number, number][],
+  version = 1,
 ): StageImageState {
-  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; rank: number; seq: number };
+  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; fadeMs?: number; rank: number; seq: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
@@ -2329,8 +2336,9 @@ export function resolveStageImageEx(
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
     if (r.layer !== "bak") continue;
-    if (r.clear) cues.push({ ev: r.ev, clear: true, rank: 1, seq: seq++ });
-    else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, rank: 1, seq: seq++ });
+    const fadeMs = imageFadeMs(r, version);
+    if (r.clear) cues.push({ ev: r.ev, clear: true, fadeMs, rank: 1, seq: seq++ });
+    else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs, rank: 1, seq: seq++ });
     // bgReuse (X=-2, WA2.exe 0x4168f1) reuses the active backdrop without
     // emitting stems or clear, so it intentionally leaves the stage floor.
   }
@@ -2340,7 +2348,7 @@ export function resolveStageImageEx(
   let missingFile: string | undefined;
   for (const c of cues) {
     if (c.ev > event) continue;
-    if (c.clear) return { url: null, cleared: true };
+    if (c.clear) return { url: null, cleared: true, ...(c.fadeMs !== undefined && { fadeMs: c.fadeMs }) };
     if (c.file) {
       const url = imageUrl(c.file, chapter);
       if (url) return { url, cleared: false };
@@ -2352,7 +2360,7 @@ export function resolveStageImageEx(
       // cross-prefix fall-through — grp uses (4,148) -> v%06d.tga.
       for (const stem of c.stems) {
         const url = imageUrl(`b${stem}.tga`, chapter);
-        if (url) return { url, cleared: false };
+        if (url) return { url, cleared: false, ...(c.fadeMs !== undefined && { fadeMs: c.fadeMs }) };
       }
       missingFile = `b${c.stems[0]}.tga`;
     }
@@ -2373,13 +2381,14 @@ export function resolveStageImage(
 /** Latest grp-layer overlay at/before position (event CGs, spotlights).
  * Merged timeline like the background: txt grp images + .bnr grp records;
  * any bak cue (txt or .bnr) or clear resets the overlay slate. */
-function stageOverlayHint(save: SaveData): string | null {
-  return resolveStageOverlay(
+function stageOverlayHint(save: SaveData): { url: string; fadeMs?: number } | null {
+  return resolveStageOverlayEx(
     indexedEventsBefore(save),
     bnrLookup?.(save.position.script) ?? null,
     save.position.event,
     chapterOfScript(save.position.script),
     activeExecutedRanges(save),
+    bnrVersion,
   );
 }
 
@@ -2390,7 +2399,16 @@ export function resolveStageOverlay(
   chapter: string,
   executedRanges?: readonly [number, number][],
 ): string | null {
-  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; rank: number; seq: number };
+  return resolveStageOverlayEx(txt, bnr, event, chapter, executedRanges)?.url ?? null;
+}
+
+export function resolveStageOverlayEx(
+  txt: { e: ScenarioEvent; i: number }[],
+  bnr: BnrData["recs"][string] | null | undefined,
+  event: number, chapter: string,
+  executedRanges?: readonly [number, number][], version = 1,
+): { url: string; fadeMs?: number } | null {
+  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; fadeMs?: number; rank: number; seq: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
@@ -2405,7 +2423,7 @@ export function resolveStageOverlay(
     if (r.layer === "bak" && !r.bgReuse) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++ });
     else if (r.layer === "grp") {
       if (r.clear) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++ });
-      else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, rank: 1, seq: seq++ });
+      else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs: imageFadeMs(r, version), rank: 1, seq: seq++ });
     }
   }
   // Same ordering as the backdrop resolver (newest ev; last statement
@@ -2422,15 +2440,16 @@ export function resolveStageOverlay(
       : (c.stems ?? []).flatMap((s) => [`v${s}.tga`, `tv${s}.tga`]);
     for (const f of files) {
       const url = imageUrl(f, chapter);
-      if (url) return url;
+      if (url) return { url, fadeMs: c.fadeMs };
     }
   }
   return null;
 }
 
-function paintOverlay(stage: HTMLElement, save: SaveData): string | null {
+function paintOverlay(stage: HTMLElement, save: SaveData, seeking: boolean): string | null {
   const prev = stage.querySelector(":scope > img.stage-ov");
-  const url = stageOverlayHint(save);
+  const cue = stageOverlayHint(save);
+  const url = cue?.url;
   if (!url) {
     prev?.remove();
     return null;
@@ -2441,7 +2460,7 @@ function paintOverlay(stage: HTMLElement, save: SaveData): string | null {
   img.className = "stage-ov";
   img.dataset.cur = url;
   img.alt = "";
-  const ms = bnrFadeAt(save) ?? 0;
+  const ms = stageTransitionMs(cue?.fadeMs, seeking);
   if (ms > 0) {
     img.style.opacity = "0";
     img.style.transition = `opacity ${ms}ms`;
@@ -2644,37 +2663,6 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
   }
 }
 
-/** Backdrop fade duration from high-confidence .bnr fade records.
- * Capped: a wrong semantic here must degrade to a slightly-off fade, never
- * a stuck stage. No record -> default CSS duration. */
-export function bnrFadeAt(save: SaveData): number | null {
-  const recs = bnrLookup?.(save.position.script);
-  if (!recs) return null;
-  return resolveFade(recs, save.position.event, activeExecutedRanges(save));
-}
-
-/** Pure fade resolver (DOM-free; test-pinned). */
-export function resolveFade(
-  recs: { ev: number; fadeMs?: number; fade?: number | null; stems?: string[]; clear?: boolean; se?: number[]; cam?: unknown; conf: string }[],
-  event: number,
-  executedRanges?: readonly [number, number][],
-): number | null {
-  const cap = (v: number) => Math.max(0, Math.min(60_000, v));
-  let pending: number | null = null;
-  for (const r of recs) {
-    if (r.ev > event || r.conf !== "high") continue;
-    if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.fadeMs !== undefined) {
-      pending = cap(r.fadeMs);
-    } else if (r.stems?.length || r.clear) {
-      // An image change carries its own transition, including instant cuts.
-      pending = r.fade != null ? cap(r.fade) : null;
-    }
-    // se/cam-only recs are not visual timing: ignored, never reset.
-  }
-  return pending;
-}
-
 /** Fire-and-forget high-confidence SE triggers (data/bnr.json).
  * Hypothesis-confidence records are deliberately ignored (docs/QA.md). */
 export function seCueAt(save: SaveData): string | null {
@@ -2716,10 +2704,24 @@ export function resolveSeRec(
   return null;
 }
 
+/** Reconstructing a saved position must not replay its historical transition. */
+export function stageTransitionMs(fadeMs: number | undefined, seeking: boolean): number {
+  return seeking ? 0 : fadeMs ?? 0;
+}
+
+/** Version 1 image timing fields were native frames; version 2 uses ms. */
+export function imageFadeMs(r: { fade?: number | null; fadeMs?: number }, version: number): number | undefined {
+  const value = version >= 2 ? r.fadeMs : (r.fade ?? r.fadeMs);
+  if (value == null || !Number.isFinite(value)) return undefined;
+  return Math.max(0, Math.min(60_000, Math.round(value * (version >= 2 ? 1 : 1000 / 60))));
+}
+
+let bnrVersion = 1;
 type BnrLookup = (script: string) => BnrData["recs"][string] | undefined;
 let bnrLookup: BnrLookup | null = null;
-export function setBnrLookup(fn: BnrLookup | null): void {
+export function setBnrLookup(fn: BnrLookup | null, version = 1): void {
   bnrLookup = fn;
+  bnrVersion = version;
 }
 
 // Last position whose SEs have fired. A render only fires the events
@@ -3123,6 +3125,7 @@ export function installLutFilters(luts: Record<string, { r: number[]; g: number[
   for (const [name, lut] of Object.entries(luts)) {
     const f = document.createElementNS(NS, "filter");
     f.setAttribute("id", `wa2lut-${name.toLowerCase()}`);
+    f.setAttribute("color-interpolation-filters", "sRGB");
     const t = document.createElementNS(NS, "feComponentTransfer");
     for (const [tag, ch] of [["feFuncR", lut.r], ["feFuncG", lut.g], ["feFuncB", lut.b]] as const) {
       const fn = document.createElementNS(NS, tag);

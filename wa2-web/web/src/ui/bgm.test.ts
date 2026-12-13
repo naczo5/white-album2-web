@@ -1,6 +1,6 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
-import { resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, resolveFade, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageOverlay, skipBlocked, spriteLeftPct } from "./reader";
+import { resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, spriteLeftPct } from "./reader";
 import { loadManifest } from "../engine/assets";
 import type { BnrRec } from "../engine/types";
 
@@ -525,30 +525,14 @@ describe("SE trigger gate (bnr confidence)", () => {
   });
 });
 
-describe("fade resolver (bnr fadeMs)", () => {
-  it("returns the latest high-confidence fade, capped", () => {
-    const recs = [
-      { ev: 2, fadeMs: 1000, conf: "high" },
-      { ev: 5, fadeMs: 99999, conf: "high" },
-      { ev: 9, stems: ["100400"], conf: "high" },
-    ];
-    expect(resolveFade(recs, 1)).toBeNull();
-    expect(resolveFade(recs, 2)).toBe(1000);
-    expect(resolveFade(recs, 6)).toBe(60000);
-    // image change without fade value: default timing
-    expect(resolveFade(recs, 10)).toBeNull();
-  });
-
-  it("ignores non-visual records without resetting", () => {
-    const recs = [
-      { ev: 2, fadeMs: 1000, conf: "high" },
-      { ev: 5, se: [447], conf: "high" },
-    ];
-    expect(resolveFade(recs, 6)).toBe(1000);
-  });
-
-  it("ignores hypothesis records", () => {
-    expect(resolveFade([{ ev: 1, fadeMs: 500, conf: "hypothesis" }], 5)).toBeNull();
+describe("image timing compatibility", () => {
+  it("converts version 1 frames and reads version 2 milliseconds", () => {
+    expect(imageFadeMs({ fade: 30 }, 1)).toBe(500);
+    expect(imageFadeMs({ fadeMs: 60 }, 1)).toBe(1000);
+    expect(imageFadeMs({ fadeMs: 500 }, 2)).toBe(500);
+    expect(imageFadeMs({ fadeMs: 0 }, 2)).toBe(0);
+    expect(stageTransitionMs(500, true)).toBe(0);
+    expect(stageTransitionMs(500, false)).toBe(500);
   });
 });
 
@@ -587,7 +571,7 @@ describe("CFG executedRanges branch filtering", () => {
     // Event 15/20 were never executed, so b100400 and fade 400 stay active at event 40
     expect(resolveStageImage(txt, bnr, 40, "intro", ranges)).toBe("assets/ic/bg/b100400.png");
     expect(resolveStageOverlay(txt, bnr, 40, "closing", ranges)).toBeNull();
-    expect(resolveFade(bnr, 40, ranges)).toBe(400);
+    expect(resolveStageImageEx(txt, bnr, 40, "intro", ranges, 2).fadeMs).toBe(400);
   });
 
   it("excludes skipped-branch BGM, SE, ambient, and standing sprite cues", () => {
@@ -629,7 +613,31 @@ describe("CFG executedRanges branch filtering", () => {
 
 
 
-it("preserves an instant backdrop transition", () => {
-  expect(resolveFade([{ ev: 1, stems: ["100100"], fade: 0, conf: "high" }], 1)).toBe(0);
-  expect(resolveFade([{ ev: 1, clear: true, fadeMs: 0, conf: "high" }], 1)).toBe(0);
+it("uses timing from the selected resolvable image and ignores standalone and grp cues", () => {
+  const recs: BnrRec[] = [
+    { ev: 1, layer: "bak", stems: ["100400"], fade: 30, conf: "high" },
+    { ev: 2, layer: "bak", stems: ["999999"], fade: 90, conf: "high" },
+    { ev: 3, fadeMs: 1000, conf: "high" },
+    { ev: 4, layer: "grp", stems: ["123456"], fade: 180, conf: "high" },
+  ];
+  expect(resolveStageImageEx([], recs, 4, "intro").fadeMs).toBe(500);
+  expect(resolveStageImageEx([], [...recs, { ev: 5, layer: "bak", clear: true, fadeMs: 0, conf: "high" }], 5, "intro")).toEqual({ url: null, cleared: true, fadeMs: 0 });
+  expect(resolveStageOverlayEx([], recs, 4, "intro")).toBeNull();
+});
+
+
+it("installs LUT component transfer in sRGB", () => {
+  const nodes: { tag: string; attrs: Record<string, string>; style: Record<string, string>; children: unknown[]; setAttribute: (k: string, v: string) => void; appendChild: (child: unknown) => void }[] = [];
+  const makeNode = (_ns: string, tag: string) => {
+    const node = { tag, attrs: {} as Record<string, string>, style: {} as Record<string, string>, children: [] as unknown[],
+      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+      appendChild(child: unknown) { this.children.push(child); } };
+    nodes.push(node);
+    return node;
+  };
+  vi.stubGlobal("document", { createElementNS: makeNode, body: { appendChild: () => {} } });
+  try {
+    installLutFilters({ test: { r: [0, 255], g: [0, 255], b: [0, 255] } });
+    expect(nodes.find((node) => node.tag === "filter")?.attrs["color-interpolation-filters"]).toBe("sRGB");
+  } finally { vi.unstubAllGlobals(); }
 });

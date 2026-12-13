@@ -5,8 +5,7 @@ This module decodes the remaining LSCR idioms identified by static analysis
 (see docs/PARSING.md):
 
 - image show anchors: token indices matching .txt grp/bak cues (verified)
-- fades: `5,3,{101,104,111} + 5,3,1000 + 6,16` (1000 = ms; shape consistent
-  across scripts, semantics medium confidence)
+- historical standalone fade heuristics are not emitted (6,16 is arithmetic).
 - camera/zoom: `6,27 ... 5,4,FLOAT ... 6,18` (floats are seconds/magnitudes;
   medium confidence)
 
@@ -698,7 +697,7 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
         out.append({"ev": ev,
                     "layer": layer,
                     "stems": stems,
-                    "fade": fade or 0,
+                    "fadeMs": fade or 0,
                     "sprClear": spr_clear,
                     "conf": "high"})
     return out
@@ -915,9 +914,6 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         # 1 on 148/227 -> "v%06d.tga" (grp, 0x4a2a1c). Time-of-day digit comes
         # from ds:0x5218ac via (4,170) (0x455800); bak stems use (x, y, tod).
         recs.extend(image_records(s, ops, ev, tod, body))
-        # fade: mode push + 1000ms + CMD(6,16)
-        if (6, 16) in op_set and 1000 in s:
-            recs.append({"ev": ev, "fadeMs": 1000, "conf": "high"})
         # camera/zoom: CMD(6,27)..CMD(6,18) with float args
         if (6, 27) in op_set and (6, 18) in op_set and fl:
             zoom = next((f for f in fl if 0.5 <= f <= 4.0), None)
@@ -1048,7 +1044,7 @@ def main() -> None:
     print(f"bnr: overlays: bmp={n_bmp} release={n_bmprel} alpha={n_bmpa} "
           f"geometry={n_bmpp}; novel={n_novel} ero={n_ero}")
     with open(out_path, "w", encoding="utf-8") as f:
-        json.dump({"version": 1, "recs": recs}, f)
+        json.dump({"version": 2, "recs": recs}, f)
     print(f"wrote {out_path}")
 
 

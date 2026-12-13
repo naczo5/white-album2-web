@@ -476,7 +476,7 @@ async function boot(): Promise<void> {
   });
   setScenarioLookup((script) => router.scripts.get(script));
   setBgmLookup((script) => data.bgm?.cues[script]);
-  setBnrLookup((script) => data.bnr?.recs[script]);
+  setBnrLookup((script) => data.bnr?.recs[script], data.bnr?.version ?? 1);
   // Map hit (even null = unvoiced step) beats comma-tok; scripts without
   // a map fall back to tok via undefined.
   setVoiceChrLookup((script, ev) =>

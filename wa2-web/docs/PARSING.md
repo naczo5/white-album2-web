@@ -339,7 +339,7 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | `(fade,1,255),(4,5),(3,X),(4,158)` | BGM stop via `track > 199` fallback (`0x40fb85` → `0x40fbbe` → `0x406d00`) | high |
 | `(5,3,vol),(5,3,fade),(4,161)` | BGM volume (`MV`, 39 uses across 12 main scripts; ramps active BGM to `clamp(vol,0,255)` over `max(1,fade)` frames, e.g. `1002` `ev=51`/`ev=124` ducks BGM to `40/255` under Haruki's guitar) | high (exe `0x4556c0` → `0x406d90` → `0x406bd0` + `SceneMusic::volume`) |
 | track `0` | pause → normalized to stop | medium (exe `BGM-PAUSE`) |
-| `(5,3,mode),(5,3,1000),(6,16)` | backdrop fade, 1000 ms | high (shape; player applies, capped) |
+| `(5,3,mode),(5,3,1000),(6,16)` | arithmetic expression; no standalone backdrop fade emitted | high (`6,16` also occurs in sprite arithmetic; the old shape was not a reliable image cue) |
 | `(6,27)…(5,4,float)…(6,18)` | camera/zoom | medium (reference only) |
 | `(4,132)` + `[ignored]` | EndMessage; cancels an active finite-duration shake and returns immediately | high (Android `scene_dialogue.cpp` / `scene_shake.hpp`; 445×/2001) |
 | `(5,3,0),(5,3,SCRIPT),(4,137)` | VI voice-chapter selector (two arguments) | high |
@@ -690,7 +690,7 @@ First three decoded by hand from the handler prologue (each starts
 - `(4,171)` → `0x455820`: ctx `+0x2c`, `+0x18` → `FUN_00401880`,
   the int variant writing `DAT_00521910`/`DAT_00521914`.
 
-Backdrop transition durations in decoded image records are milliseconds, converted from native 60 Hz frame counts. Effect `-1` is an instant cut when the effect argument can be identified unambiguously. Masked and zoom transitions remain approximated by a dissolve. Five-table AMP palettes compose channel tables 1–3 through master table 0, matching the native image-colour loop; palette selection and layer scope remain approximations.
+BNR version 2 image `fadeMs` fields are milliseconds, converted from native 60 Hz frame counts. Version 1 image `fade` and image-associated `fadeMs` fields are native frames; standalone `fadeMs` records are ignored as ambiguous. Version 1 output from the brief intermediate decoder that wrote milliseconds is indistinguishable and must be rebuilt. Effect `-1` is an instant cut when the effect argument can be identified unambiguously. Masked and zoom transitions remain approximated by a dissolve. Five-table AMP palettes compose channel tables 1–3 through master table 0, matching the native image-colour loop; SVG filters use sRGB to apply byte channel tables. Palette selection and layer scope remain approximations.
 
 Additional static corroboration from the Android port (documentation only;
 no new player behavior):
