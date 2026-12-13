@@ -22,7 +22,7 @@ export interface ReaderSettings {
   seVol?: number; // 0..1
   bgmVol: number;
   /** Original `ero_voice` setting: true = play every voice during an
-   * EroMode scene; false = heroines only (slots 1..5). Default true. */
+   * EroMode scene; false = mute protagonist in EroMode. Default true. */
   eroVoice?: boolean; // 0..1
   /** Skip mode: "all" skips everything, "read" stops at unread lines. */
   skipRead: boolean;
@@ -892,7 +892,7 @@ function positionIs(save: SaveData, script: string, event: number): boolean {
 }
 
 /** Original `ero_voice` filter (pure, test-pinned). `playAll` = true is
- * 通常再生; false is 女性ボイスのみ再生. Unknown character ids stay
+ * 通常再生; false mutes speaker 0 during EroMode. Unknown ids stay
  * audible (never guess). */
 export function eroVoiceAllowed(
   chr: number | undefined,
@@ -900,7 +900,7 @@ export function eroVoiceAllowed(
   playAll: boolean,
 ): boolean {
   if (!ero || playAll || chr === undefined) return true;
-  return ERO_CHARS.has(chr);
+  return chr !== 0;
 }
 
 function eroSuppressed(script: string, event: number): boolean {
@@ -1832,7 +1832,6 @@ export function stepForward(h: ReaderHooks): void {
   // Nor may auto outrun a voice clip that is still loading; Ctrl-skip opts
   // out of the gate (see voiceGateBlocking).
   if (voiceGateBlocking(h)) return;
-  cutVoice();
   lastPainted = null;
   const recordEnding = (id: string, verb = "Ending recorded") => {
     if (!id || save.endings.includes(id)) return;
@@ -2808,10 +2807,11 @@ export function resolveAmbStop(
  * those 114+ same-event cases. */
 export type AmbChannelEvent =
   | { kind: "play"; cue: AmbCue }
-  | { kind: "stop"; ch: number };
+  | { kind: "stop"; ch: number }
+  | { kind: "volume"; ch: number; vol: number };
 
 export function resolveAmbientEvents(
-  recs: { ev: number; amb?: AmbCue; ambStop?: number; conf: string }[],
+  recs: { ev: number; amb?: AmbCue; ambStop?: number; ambVol?: { ch: number; vol: number }; conf: string }[],
   from: number,
   to: number,
   executedRanges?: readonly [number, number][],
@@ -2824,6 +2824,7 @@ export function resolveAmbientEvents(
     if (!(r.ev > from && r.ev <= to)) continue;
     if (r.amb) out.push({ kind: "play", cue: r.amb });
     else if (r.ambStop !== undefined) out.push({ kind: "stop", ch: r.ambStop });
+    else if (r.ambVol) out.push({ kind: "volume", ...r.ambVol });
   }
   return out;
 }
@@ -2871,6 +2872,7 @@ export function resolveAmbientTimeline(
 const ambEls = new Map<number, HTMLAudioElement>();
 const oneShotEls = new Map<number, HTMLAudioElement>();
 const oneShotSeq = new Map<number, number>();
+const oneShotVolumes = new Map<number, number>();
 let ambScript: string | null = null;
 
 function stopAmbChannel(ch: number): void {
@@ -2885,6 +2887,7 @@ function stopAmbChannel(ch: number): void {
 
 function stopOneShotChannel(ch: number): void {
   oneShotSeq.set(ch, (oneShotSeq.get(ch) ?? 0) + 1);
+  oneShotVolumes.delete(ch);
   const a = oneShotEls.get(ch);
   if (a) {
     clearCaptionForAudio(a);
@@ -2913,6 +2916,7 @@ function playChannelOneShot(cue: AmbCue, url: string, seVol = 0.765): void {
   const ch = cue.ch;
   stopOneShotChannel(ch);
   const seq = oneShotSeq.get(ch) ?? 0;
+  oneShotVolumes.set(ch, cue.vol);
   const start = (src: string) => {
     if ((oneShotSeq.get(ch) ?? 0) !== seq) return;
     let a = oneShotEls.get(ch);
@@ -2923,8 +2927,9 @@ function playChannelOneShot(cue: AmbCue, url: string, seVol = 0.765): void {
     }
     a.pause();
     a.loop = false;
-    a.dataset.vol = String(cue.vol / 255);
-    a.volume = Math.max(0, Math.min(1, (cue.vol / 255) * seVol));
+    const volume = (oneShotVolumes.get(ch) ?? cue.vol) / 255;
+    a.dataset.vol = String(volume);
+    a.volume = Math.max(0, Math.min(1, volume * seVol));
     a.src = src;
     const cues = seCaptionCues(currentCaptions, cue.se);
     if (cues) showCaption(a, cues);
@@ -2982,6 +2987,17 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
       if (item.kind === "stop") {
         stopAmbChannel(item.ch);
         stopOneShotChannel(item.ch);
+        continue;
+      }
+      if (item.kind === "volume") {
+        if (oneShotVolumes.has(item.ch)) {
+          oneShotVolumes.set(item.ch, item.vol);
+          const a = oneShotEls.get(item.ch);
+          if (a) {
+            a.dataset.vol = String(item.vol / 255);
+            a.volume = Math.max(0, Math.min(1, item.vol / 255 * seVol));
+          }
+        }
         continue;
       }
       const cue = item.cue;
@@ -3142,8 +3158,6 @@ let voiceChrLookup: VoiceChrLookup | null = null;
 export function setVoiceChrLookup(fn: VoiceChrLookup | null): void {
   voiceChrLookup = fn;
 }
-/** Wa2Def.EroChar: kazusa, setsuna, koharu, izumi, mari. */
-const ERO_CHARS = new Set([1, 2, 3, 4, 5]);
 
 /** Display-name overrides (data/speakers.json, built from the MAO
  * manuscript's speakerEn): JP speaker labels map to EN names by
@@ -3372,10 +3386,7 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
     return;
   }
   audio.volume = Math.max(0, Math.min(1, vol));
-  if (eroSuppressed(save.position.script, save.position.event)) {
-    cutVoice();
-    return;
-  }
+  if (eroSuppressed(save.position.script, save.position.event)) return;
   const url = voiceUrlFor(save.position.script, save.position.event, ev);
   const cues = voiceCaptionCues(
     currentCaptions,
@@ -3405,8 +3416,6 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
         });
       }
     }
-  } else {
-    cutVoice();
   }
 }
 

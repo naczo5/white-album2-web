@@ -351,9 +351,14 @@ def test_decode_rejects_multi_op_165_with_short_pushes():
     assert not [r for r in recs if "amb" in r]
 
 
+def test_decode_165_prepare_replaces_channel_without_audible_play():
+    recs = _decode_syn(pushes(2, 2210, 0, 0, 255, 1) + [4, 165])
+    assert not [r for r in recs if "amb" in r]
+    assert [r["ambStop"] for r in recs if "ambStop" in r] == [2]
+
+
 def test_decode_165_mode2_is_not_a_play():
-    # Mode 2 only adjusts an already-active channel; it must not be emitted
-    # as a new play (there is no handle to start).
+    # Mode 2 starts a prepared handle; it cannot safely be emitted alone.
     recs = _decode_syn(pushes(0, 2210, 0, 0, 255, 2) + [4, 165])
     assert not [r for r in recs if "amb" in r]
 
@@ -372,10 +377,12 @@ def test_split_image_records_anchor_to_base_token():
     # next_event_map. 2504_2's grp CGs must land on base 2504 ev 730 etc.
     from decode_bnr import split_image_records
     payload = lscr_payload(
-        stmt(pushes(1, 20490, 0, 90, 0, 0, 0) + [4, 148])
+        stmt(pushes(1) + [4, 221])
+        + stmt(pushes(1, 20490, 0, 90, 0, 0, 0) + [4, 148])
         + stmt([3, 730, 4, 144]),
     )
     recs = split_image_records(payload, [{"tok": 730}])
+    assert {"ev": 0, "ero": True, "conf": "high"} in recs
     grp = [r for r in recs if r.get("layer") == "grp"]
     assert len(grp) == 1
     assert grp[0]["ev"] == 0

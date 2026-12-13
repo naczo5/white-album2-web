@@ -145,8 +145,8 @@ def build(paks: list[str], game_dir: str | None = None,
                 frac = p["stmt"] / max(1, n)
                 ev = min(m - 1, int(frac * m)) if m else 0
             if p["track"] == 0:
-                # Track 0 = silence/pause (cf. exe "BGM-PAUSE"): normalize
-                # to an explicit stop so the player never looks for a file.
+                # Existing compatibility treatment maps track 0 to a stop.
+                # The BGM-PAUSE diagnostic does not establish this meaning.
                 rows.append({"ev": ev, "_stmt": p["stmt"], "stop": True})
                 n_stop += 1
                 continue

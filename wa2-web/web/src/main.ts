@@ -1353,7 +1353,7 @@ function render(): void {
             <span class="range-row"><input type="range" id="bv" min="0" max="100" value="${Math.round(settings.bgmVol * 100)}"> <span class="range-out" id="bv-val">${Math.round(settings.bgmVol * 100)}%</span></span>
           </label>
           <label class="setting">
-            <span class="setting-label">Female voices only in H scenes<small>Original H-scene voice setting: on = 女性ボイスのみ再生 (heroine slots 1–5 only; Haruki and side characters muted), off = 通常再生 (all voices).</small></span>
+            <span class="setting-label">Female voices only in H scenes<small>Original H-scene voice setting: on = 女性ボイスのみ再生 (Haruki muted; other characters remain audible), off = 通常再生 (all voices).</small></span>
             <input type="checkbox" id="ev" ${settings.eroVoice ? "" : "checked"}>
           </label>
         </section>

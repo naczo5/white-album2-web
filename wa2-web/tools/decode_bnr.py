@@ -18,9 +18,9 @@ during development), so value-range SE candidates are never emitted.
 The true SE opcode is (4,164): statement [SE,255]+(4,164) (LSCR thunk
 0x455720 -> SE channel allocator 0x406450; 12/12 corpus occurrences
 address real SE.PAK numbers) and IS emitted below with conf="high".
-Ambient channel playback is (4,165) [ch, se, fade_ms, loop, vol, ?]
+Ambient channel playback is (4,165) [ch, se, fade_frames, loop, vol, mode]
 (0x40f400; 99% of ids are SE.PAK numbers). (4,166) [ch,V] ends the
-channel: V>0 fades it to silence over V ms, V<=0 stops immediately;
+channel: V>0 fades it to silence over V frames, V<=0 stops immediately;
 both emitted with conf="high" (see docs/PARSING.md).
 Standing sprites are (4,154)/(4,155) [prefix_id, face, base, ...] ->
 char\{prefix}{base+face:06d}.tga; face 4000 hides the slot. Proven by
@@ -698,9 +698,7 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
 
     A split .bnr still carries `(3,X)` JP-token labels; X maps through the
     base JP spine's `next_event_map`, so 2504_2's grp CGs land on 2504's
-    ev 730/886/973 instead of being dropped with the split. Only image
-    records are merged: voices, sprites and ambience already come from the
-    base .bnr.
+    ev 730/886/973 instead of being dropped with the split. Image and EroMode records are merged; other split records remain separate.
     """
     next_ev = bnr_anchor.next_event_map(base_events)
     anchors = bnr_anchor.anchor_stmts(payload, next_ev)
@@ -717,6 +715,7 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
         tod = _update_tod(s, ops, tod)
         body = bodies[idx] if idx < len(bodies) else None
         out.extend(image_records(s, ops, ev, tod, body))
+        out.extend(r for r in mode_records(body, ev, False) if "ero" in r)
     return out
 
 
@@ -794,7 +793,7 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         if idx in se_by_stmt:
             recs.append({"ev": ev, "se": [se_by_stmt[idx]],
                          "conf": "high"})
-        # Ambient/channel SE (opcode (4,165)): [ch, se_id, fade_ms, loop,
+        # Ambient/channel SE (opcode (4,165)): [ch, se_id, fade_frames, loop,
         # volume, mode] -> thunk chain 0x40f400 (6 args); 645/646 distinct
         # ids exist as SE_%04d in SE.PAK (99%, conf high). Volume is the
         # raw 0-255 push. The engine keeps 16 channel records at 0x5e7360;
@@ -805,28 +804,31 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         #
         # (4,166) [ch, V] is a channel END, not a volume set: 0x40f590 ->
         # 0x4067a0(ch, target_volume=0, duration=V), i.e. V>0 fades the
-        # channel to silence over V ms and V<=0 stops it immediately.
+        # channel to silence over V frames and V<=0 stops it immediately.
         # The player treats both as a stop (fade is presentation-only).
         has165 = any(o == 4 and a == 165 for o, a in ops)
         has166 = any(o == 4 and a == 166 for o, a in ops)
         has167 = any(o == 4 and a == 167 for o, a in ops)
-        # Mode 2 adjusts an already-active channel (0x40f400's param_6==2
-        # branch only touches the existing handle); it is not a new play and
-        # has no handle to start. Modes >=3 make 0x4065d0 fail. Only 0/1
-        # are plays. Out-of-range channels are not the 16-record array: the
-        # 4 corpus cases like (4,166)[120,0] carry a duration in s[0] and
-        # are rejected instead of clamped into a fake channel 15.
+        # Mode 1 prepares silently; mode 2 starts the prepared handle.
+        # Until prepared transport is implemented, mode 1 only clears the
+        # replaced channel and mode 2 is omitted to avoid a wrong sound.
+        # Out-of-range channels are rejected.
         #
         # (4,167) [ch, vol, fade] is SEV (SetSEVolume): handler 0x455790 ->
         # ramps channel ch volume to clamp(vol, 0, 255) over fade frames
         # (162 uses across 50 scripts; e.g. 1002 ev 181 fades in Kazusa's
         # piano on ch 2 from vol 0 to 150).
         if (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
-                and s[5] in (0, 1) and 0 <= s[0] <= 15):
+                and s[5] == 0 and 0 <= s[0] <= 15):
             recs.append({"ev": ev,
                          "amb": {"se": s[1], "ch": s[0],
                                  "vol": s[4], "loop": bool(s[3])},
                          "conf": "high"})
+        elif (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
+              and s[5] == 1 and 0 <= s[0] <= 15):
+            # Preparation replaces the old channel, but is silent. Starting
+            # the prepared handle (mode 2) is not implemented yet.
+            recs.append({"ev": ev, "ambStop": s[0], "conf": "high"})
         elif (has166 and ops and ops[0] == (4, 166) and len(s) >= 2
               and 0 <= s[0] <= 15):
             recs.append({"ev": ev, "ambStop": s[0], "conf": "high"})
@@ -965,7 +967,7 @@ def main() -> None:
             recs[script] = rows
     # MAO `_N` splits carry the H-scene image/CG timeline for a few scripts
     # (e.g. 2504_2 -> 2504). Their (3,X) labels are JP token coordinates, so
-    # map them through the base JP spine and merge the image records; voices,
+    # map them through the base JP spine and merge image and EroMode records; voices,
     # sprites and ambience already come from the base .bnr.
     if JPGAME is not None:
         jp_entries = {x.name: x for x in kcap.read_index(JPGAME)
@@ -997,7 +999,7 @@ def main() -> None:
             if extra:
                 merged = sorted(recs[base] + extra, key=lambda r: r["ev"])
                 recs[base] = dedupe_recs(merged)
-                print(f"bnr: merged {len(extra)} image recs "
+                print(f"bnr: merged {len(extra)} image/mode recs "
                       f"from {split} into {base}")
     n_high = sum(1 for v in recs.values() for r in v if r["conf"] == "high")
     n_hyp = sum(1 for v in recs.values() for r in v if r["conf"] != "high")

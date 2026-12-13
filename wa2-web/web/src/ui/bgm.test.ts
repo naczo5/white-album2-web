@@ -218,6 +218,18 @@ describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
     expect(resolveAmbientTimeline(recs, 100).size).toBe(1);
   });
 
+  it("emits volume changes in channel order for active one-shots", () => {
+    const recs = [
+      { ev: 1, amb: { ch: 2, se: 17, vol: 255, loop: false }, conf: "high" },
+      { ev: 2, ambVol: { ch: 2, vol: 64 }, conf: "high" },
+      { ev: 3, ambVol: { ch: 2, vol: 9 }, conf: "hypothesis" },
+    ];
+    expect(resolveAmbientEvents(recs, 0, 3)).toEqual([
+      { kind: "play", cue: recs[0].amb },
+      { kind: "volume", ch: 2, vol: 64 },
+    ]);
+  });
+
   it("applies (4,167) ambVol updates to active looping channels without dropping them", () => {
     const recs = [
       { ev: 170, amb: { se: 9700, ch: 2, vol: 0, loop: true }, conf: "high" },
