@@ -145,6 +145,30 @@ describe("BGM timeline (bnr (4,158) cues)", () => {
     // missing/unresolvable still sustains
     expect(resolveBgmCue(cues, 3, () => null)).toEqual({ kind: "sustain" });
   });
+
+  it("applies (4,161) BGM volume ducking and resets on a new play or stop", () => {
+    const cues = [
+      { ev: 0, track: 3 },
+      { ev: 51, vol: 40, fade: 60 },
+      { ev: 61, vol: 255, fade: 120 },
+      { ev: 81, track: 1 },
+      { ev: 124, vol: 40, fade: 60 },
+      { ev: 166, stop: true, fade: 180 },
+      { ev: 168, track: 9, vol: 128 },
+    ];
+    expect(resolveBgmTimeline(cues, 10, RESOLVE)).toEqual({ kind: "play", url: "bgm/BGM_003_B.OGG" });
+    expect(resolveBgmTimeline(cues, 55, RESOLVE)).toEqual({ kind: "play", url: "bgm/BGM_003_B.OGG", vol: 40 });
+    expect(resolveBgmTimeline(cues, 65, RESOLVE)).toEqual({ kind: "play", url: "bgm/BGM_003_B.OGG" });
+    expect(resolveBgmTimeline(cues, 124, RESOLVE)).toEqual({ kind: "play", url: "bgm/BGM_001_B.OGG", vol: 40 });
+    expect(resolveBgmTimeline(cues, 166, RESOLVE)).toEqual({ kind: "stop" });
+    expect(resolveBgmTimeline(cues, 168, RESOLVE)).toEqual({ kind: "play", url: "bgm/BGM_009_B.OGG", vol: 128 });
+    // volume-only cue on inherited BGM (before any play in the script)
+    expect(resolveBgmTimeline([{ ev: 5, vol: 40 }], 5, RESOLVE)).toEqual({ kind: "sustain", vol: 40 });
+    // volume-only cue after an explicit stop stays stopped
+    expect(resolveBgmTimeline([{ ev: 1, track: 3 }, { ev: 5, stop: true }, { ev: 6, vol: 40 }], 6, RESOLVE)).toEqual({
+      kind: "stop",
+    });
+  });
 });
 
 describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
@@ -192,6 +216,24 @@ describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
     expect(resolveAmbientTimeline(recs, 100).has(3)).toBe(false); // hypothesis
     // stepping over the background-change events still yields their cues
     expect(resolveAmbientTimeline(recs, 100).size).toBe(1);
+  });
+
+  it("applies (4,167) ambVol updates to active looping channels without dropping them", () => {
+    const recs = [
+      { ev: 170, amb: { se: 9700, ch: 2, vol: 0, loop: true }, conf: "high" },
+      { ev: 181, ambVol: { ch: 2, vol: 150 }, conf: "high" },
+      { ev: 181, ambVol: { ch: 5, vol: 120 }, conf: "high" },
+      { ev: 182, ambStop: 2, conf: "high" },
+    ];
+    expect(resolveAmbientTimeline(recs, 170).get(2)).toEqual({
+      kind: "play", cue: { se: 9700, ch: 2, vol: 0, loop: true },
+    });
+    const at181 = resolveAmbientTimeline(recs, 181);
+    expect(at181.get(2)).toEqual({
+      kind: "play", cue: { se: 9700, ch: 2, vol: 150, loop: true },
+    });
+    expect(at181.has(5)).toBe(false);
+    expect(resolveAmbientTimeline(recs, 182).has(2)).toBe(false);
   });
 
   it("fires only the one-shots crossed by a step, in order, high confidence only", () => {

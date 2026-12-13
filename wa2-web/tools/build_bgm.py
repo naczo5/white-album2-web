@@ -2,8 +2,11 @@
 
 Finding (tools/proto_bgm_report.md): LSCR statement with opcode (4,158)
 is a BGM play; pushes[0] = track (BGM_%03d; engine derives _a/_b loop
-pair or solo file); pushes[1] = fade. Shape (-2,1,255)+(4,5),(3,X),(4,158)
-is an explicit stop (rare; engine otherwise sustains BGM across files).
+pair or solo file); pushes[1] = fade (60 Hz frames); pushes[3] = volume
+(0..255, emitted when != 255). Opcode (4,159) [fade] is the primary
+StopBGM (1,257 uses in en_main.pak); shape (-2,1,255)+(4,5),(3,X),(4,158)
+is also an explicit stop. Opcode (4,161) [vol, fade] adjusts active BGM
+volume. Engine otherwise sustains BGM across files.
 
 Placement: with `--jp` the .bnr `(3,X)` line labels anchor each play to the
 JP-spine event exactly (tools/bnr_anchor.py); without it, the
@@ -12,7 +15,7 @@ lines within it).
 
 Output (build artifact, NOT committed game content - only track numbers +
 event indices, like flow.json option labels):
-  {version: 1, cues: {script: [{ev, track?, stop?, fade?}, ...]}}
+  {version: 1, cues: {script: [{ev, track?, stop?, vol?, fade?}, ...]}}
 Files with no cue inherit prior BGM (player must NOT stop on file change).
 
 Usage:
@@ -35,7 +38,7 @@ import kcap  # noqa: E402
 import lzss  # noqa: E402
 import parse_txt  # noqa: E402
 import bnr_anchor  # noqa: E402
-from proto_bgm import code_off, find_bgm, load_bnr  # noqa: E402
+from proto_bgm import code_off, find_bgm, find_bgm_vol, load_bnr  # noqa: E402
 
 
 def scene_events(txt_payload: bytes):
@@ -93,7 +96,7 @@ def build(paks: list[str], game_dir: str | None = None,
             JPDATA = f.read()
         print(f"bgm: exact anchors via {jp_path}")
     cues: dict[str, list[dict]] = {}
-    n_play = n_stop = 0
+    n_play = n_stop = n_vol = 0
     missing_tracks: set[int] = set()
     for script in sorted(src):
         data = src[script]
@@ -102,6 +105,7 @@ def build(paks: list[str], game_dir: str | None = None,
         except KeyError:
             continue
         plays, stops, n = find_bgm(payload)
+        vols = find_bgm_vol(payload)
         # Exact anchors via the JP token spine (bnr_anchor); fractional
         # fallback without --jp.
         anchors: list[int] | None = None
@@ -148,6 +152,8 @@ def build(paks: list[str], game_dir: str | None = None,
                 continue
             row: dict = {"ev": ev, "track": p["track"],
                          "fade": p["fade"], "_stmt": p["stmt"]}
+            if p.get("vol", 255) != 255:
+                row["vol"] = p["vol"]
             if have and p["track"] not in have:
                 row["missing"] = True
                 missing_tracks.add(p["track"])
@@ -159,8 +165,20 @@ def build(paks: list[str], game_dir: str | None = None,
             else:
                 frac = s["stmt"] / max(1, n)
                 ev = min(m - 1, int(frac * m)) if m else 0
-            rows.append({"ev": ev, "_stmt": s["stmt"], "stop": True})
+            srow: dict = {"ev": ev, "_stmt": s["stmt"], "stop": True}
+            if s.get("fade") is not None:
+                srow["fade"] = s["fade"]
+            rows.append(srow)
             n_stop += 1
+        for v in vols:
+            if anchors is not None:
+                ev = anchors[v["stmt"]]
+            else:
+                frac = v["stmt"] / max(1, n)
+                ev = min(m - 1, int(frac * m)) if m else 0
+            rows.append({"ev": ev, "_stmt": v["stmt"],
+                         "vol": v["vol"], "fade": v["fade"]})
+            n_vol += 1
         # Statement order breaks ties at one event (plays were appended
         # before stops, so an event with both always stopped before).
         rows.sort(key=lambda r: (r["ev"], r["_stmt"]))
@@ -168,7 +186,7 @@ def build(paks: list[str], game_dir: str | None = None,
             del r["_stmt"]
         if rows:
             cues[script] = rows
-    print(f"bgm: {len(cues)} scripts, {n_play} plays, {n_stop} stops")
+    print(f"bgm: {len(cues)} scripts, {n_play} plays, {n_stop} stops, {n_vol} vol cues")
     if missing_tracks:
         print(f"bgm: tracks cued but absent from BGM.PAKs: {sorted(missing_tracks)} "
               f"(player sustains previous BGM; see docs/QA.md)")

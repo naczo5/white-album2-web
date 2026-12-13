@@ -49,7 +49,7 @@ import { renderFlowchart, sceneLabel } from "./ui/flowchart";
 import { playPreviewAudio, previewPlayingUrl, renderExtras, stopPreviewAudio } from "./ui/gallery";
 import { renderGuide, type GuideData } from "./ui/guide";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture } from "./engine/wheel";
-import { applySeVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, skipLatches, suspendAudio, toggleText } from "./ui/reader";
+import { applyBgmVolume, applySeVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, skipLatches, suspendAudio, toggleText } from "./ui/reader";
 import { stopMovie } from "./ui/movie";
 import { applyProfileToRun, exportFullBackupAction, handleJsonImportFile, renderSaves, type BackupRestoredInfo } from "./ui/saves";
 import "./style.css";
@@ -286,8 +286,7 @@ function handleBackupRestored(
   applySeVolume(settings.seVol);
   const voiceEl = document.getElementById("voice") as HTMLAudioElement | null;
   if (voiceEl) voiceEl.volume = settings.voiceVol;
-  const bgmEl = document.getElementById("bgm") as HTMLAudioElement | null;
-  if (bgmEl) bgmEl.volume = settings.bgmVol;
+  applyBgmVolume(settings.bgmVol);
 
   // Sync live `save` with the restored autosave (without jumping into reader).
   const auto = data.demo ? null : (readAutosave(storage) ?? backup.autosave);
@@ -1524,8 +1523,7 @@ function render(): void {
     const bv = app.querySelector("#bv") as HTMLInputElement;
     bv.oninput = () => {
       settings.bgmVol = Number(bv.value) / 100;
-      const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
-      if (bgm) bgm.volume = settings.bgmVol;
+      applyBgmVolume(settings.bgmVol);
       const out = app.querySelector("#bv-val");
       if (out) out.textContent = `${Math.round(settings.bgmVol * 100)}%`;
       persistSettings();

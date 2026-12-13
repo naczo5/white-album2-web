@@ -333,9 +333,11 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 
 | shape | meaning | confidence |
 |---|---|---|
-| `(5,3,track),(5,3,fade),(5,3,1),(5,3,255),(4,158)` | BGM play `BGM_%03d` | high (exe call chain + census) |
+| `(5,3,track),(5,3,fade),(5,3,1),(5,3,vol),(4,158)` | BGM play `BGM_%03d` (vol 0..255, default 255) | high (exe `0x455660` → `0x40fb80` + census) |
 | same pushes + `(6,23)` prefix | BGM play (channel variant) | high |
-| `(fade,1,255),(4,5),(3,X),(4,158)` | BGM stop (fade varies) | high |
+| `(5,3,fade),(4,159)` | BGM stop (`MS`, primary StopBGM: 1,257 uses across 204 main scripts; fades BGM to 0 over `max(1,fade)` frames) | high (exe `0x455690` → `0x406d00` → `0x406b40` + `SceneMusic::stop`) |
+| `(fade,1,255),(4,5),(3,X),(4,158)` | BGM stop via `track > 199` fallback (`0x40fb85` → `0x40fbbe` → `0x406d00`) | high |
+| `(5,3,vol),(5,3,fade),(4,161)` | BGM volume (`MV`, 39 uses across 12 main scripts; ramps active BGM to `clamp(vol,0,255)` over `max(1,fade)` frames, e.g. `1002` `ev=51`/`ev=124` ducks BGM to `40/255` under Haruki's guitar) | high (exe `0x4556c0` → `0x406d90` → `0x406bd0` + `SceneMusic::volume`) |
 | track `0` | pause → normalized to stop | medium (exe `BGM-PAUSE`) |
 | `(5,3,mode),(5,3,1000),(6,16)` | backdrop fade, 1000 ms | high (shape; player applies, capped) |
 | `(6,27)…(5,4,float)…(6,18)` | camera/zoom | medium (reference only) |
@@ -344,6 +346,7 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | `(5,3,SE),(5,3,255),(4,164)` | sound effect `SE_%04d` (2 pushes only; vol hardcoded 255) | high (thunk→allocator chain + 12/12 census) |
 | `(4,165)` + `[ch, se, fade_ms, loop, vol, mode]` | channel SE play: ch 0-15 (16 records at `0x5e7360`, stride `0x34`; valid 6-push shapes use 0-6), fade ms (0/30/60/120 common), **loop flag** (raw main corpus 1: 955×, 0: 3528×), volume 0-255 (255/128/80/180/60 seen), mode 0/1/2. **Mode 2 only adjusts an already-active channel and is not emitted as a play**; modes 0/1 start. **Valid shape is op-first with six pushes**; intro statements like `(4,5),(3,1),(4,165)` carry only five and are not this handler. Thunk 0x40f400 closes the old handle on a new play. **loop=0 is a one-shot**: the 16-channel updater (0x40f8f0 → 0x40fa54) frees the record when the non-looping handle ends, so it must never persist as channel state; loop=1 keeps playing until replaced or `(4,166)`. 645/646 distinct ids are `SE_%04d` in SE.PAK (99%; only id 180 absent, sfx max 9801) | high (dispatch entry 37 → 0x40f400 + channel updater 0x40f8f0 + shape census) |
 | `(4,166)` + `[ch, V]` | channel **end**, not a volume set: `0x40f590` → `0x4067a0(ch, target_volume=0, duration=V)`. V>0 fades the channel to silence over V ms (10-480 common; 300/360/420/480 seen), V≤0 stops immediately. Emitted as `ambStop`; the player stops the channel for both (the sub-500 ms fade is approximated as a hard cut) | high (0x40f590 → 0x4067a0 + 2-push census) |
+| `(4,167)` + `[ch, vol, fade]` | channel SE volume (`SEV`, 162 uses across 50 main scripts; handler `0x455790` ramps channel `ch` volume to `clamp(vol,0,255)` over `fade` frames, e.g. `1002` `ev=181` fades in Kazusa's piano `SE_9700` on ch 2 from `0` to `150`). Emitted as `ambVol:{ch,vol}` | high (exe `0x455790` + `SceneEffects::volume` + corpus) |
 | `(4,2)` + `[entry]` | same-script `call` to a helper entry point (peer `Wa2Func` id `0x02`, `call`); `entry` is an LSCR point index, **not** a byte offset. Compiled story scripts emit 68 calls, all to `9999` (timer/BMP helper); corpus-wide 113 of 129 `(4,2)` calls target 9999, the rest are `99`/`199` in `catch*.bnr` (engine-internal) and `9994`/`9995` inside ≥9000 helper entries. `build_cfg.py` skips helper entries ≥9000, emits `{t:"call",entry}` and the CFG VM deliberately has no handler for it (no-op) | high (peer cross-validation + OP0-aware corpus census; cfg-vm no-op) |
 | `(4,150)` + `[type,strength,frames,…]` | screen shake (peer `0x96` SetShake → `AnimatorMgr.AddShakeAnimation(type,strength,frames)`). Emit `shake` only for types **1** and **9** (77 corpus records); types 0/12/13 are SetShake calls that the peer handler ignores (no animation), so they are not emitted | high (peer + corpus shape/type census) |
 | `(4,173)` / `(4,229)` + `[mode,sx,sy,count,flag2,index(,turb)]` | weather start (`0xad` SetWeather → `0x455860` / `0xe5` SetWeather2 → `0x4564b0`, both calling `0x40fe50(mode,sx,sy,turb,count,flag2,index)`). `(6,22)` bitwise-OR / `(6,23)` negate words are folded back into the argument stack. Emitted as `weather`. On ordinary non-CG background completion (`ds:0x521748 == 0`), `WA2.exe 0x40b8fe`–`0x40b914` stops weather immediately via `0x406db0(1)` whenever `scope` (`index`, `ds:0x5267ec`) is `0`; `scope == 1` survives until a `(4,174)` sets `index=0` before the next `bak` transition (0/31 main weather scripts stop solely via `(4,175)`) | high (exe `0x455860`/`0x4564b0`/`0x40b8fe` + peer + corpus) |
@@ -692,11 +695,12 @@ table slot; the 5 with `id < 128` use the inlined chain in
 First three decoded by hand from the handler prologue (each starts
 `mov eax,[esp+4]`, loads ctx fields `[eax+N]`, pushes them, calls):
 
-- `(4,159)` → `0x455690`: loads ctx `+0x18`, calls `FUN_00406d00`,
-  which sets `DAT_004be52c = -1` then `FUN_00406b40(DAT_00a391f8, arg)`.
-  `DAT_004be52c` is the current text/voice-page id (written by
-  `FUN_0040faa0` @`0x40fbb4`, read by `0x403850`/`0x40fbd0`), so this
-  is a **page/voice-state reset**, not a stage effect.
+- `(4,159)` → `0x455690`: loads ctx `+0x18` (`fade`), calls `FUN_00406d00`,
+  which sets `DAT_004be52c = -1` (current BGM track id) then
+  `FUN_00406b40(DAT_00a391f8, fade)` (sets BGM slot state `0x4bf640 = 4`,
+  fading out to `0`). This is **`MS` (`StopBGM`)** — an earlier note
+  misidentified `DAT_004be52c` as a page/voice-state id. Now decoded by
+  `proto_bgm.py` / `build_bgm.py`.
 - `(4,172)` → `0x455840`: ctx `+0x2c`, `+0x10` → `FUN_004018c0`,
   a strcpy-style pair writer into `DAT_005218d0`/`DAT_005218f0`.
 - `(4,171)` → `0x455820`: ctx `+0x2c`, `+0x18` → `FUN_00401880`,

@@ -1,12 +1,14 @@
 """Prototype BGM scene->track extractor (static only, no game execution).
 
 Finding (see report in __doc__ tail / tools/proto_bgm_report.md):
-  LSCR bytecode statement containing opcode (4,158) == BGM play.
+  LSCR bytecode statement containing opcode (4,158) == BGM play:
   pushes[0] = track number (BGM_%03d; engine derives _a/_b loop pair).
-  pushes[1] = fade/mode (-2 = default, else ms-ish 0/1/2/60/120/180/240).
-  pushes[2..3] ~= (1, 255|0|30|128|200) (channel/volume-ish, not decoded).
+  pushes[1] = fade in 60 Hz logic frames (-2 = default, else 0/1/2/60/120/180/240).
+  pushes[2] = mode (inert in WA2.exe), pushes[3] = volume (0..255, default 255).
   Variant shape pushes+(6,23),(4,158) is also a play (same arg0 = track).
-  Shape (-2,1,255)+(4,5),(3,X),(4,158) is a BGM stop (rare; X = JP tok).
+  Opcode (4,159) [fade] is the primary BGM stop (MS); shape
+  (-2,1,255)+(4,5),(3,X),(4,158) is also a BGM stop (track > 199 fallback).
+  Opcode (4,161) [vol, fade] is BGM volume (MV, 0..255).
 
 Provenance:
   exe  WA2.exe  fn 0x4068a0 formats "BGM_%03d[.ogg|_a.ogg|_b.ogg]" from its
@@ -38,6 +40,8 @@ import parse_txt  # noqa: E402
 
 NEG2 = 0xFFFFFFFF - 1  # 0xFFFFFFFE (-2)
 OP_BGM = 158
+OP_BGM_STOP = 159
+OP_BGM_VOL = 161
 OP_SE = 164
 TRACK_MAX_EXE = 199  # exe 0x40fb85 bound (real tracks: 1..79 per BGM.PAK)
 SE_VOL = 255  # pushes[1] of every (4,164) statement (cf. exe push 0xff)
@@ -99,30 +103,58 @@ def s32(u: int) -> int:
 
 
 def find_bgm(payload: bytes):
-    """Return (plays, stops, n_stmts). plays: dicts with stmt/offset/track/fade.
+    """Return (plays, stops, n_stmts). plays: dicts with stmt/offset/track/fade/vol.
 
-    Stop shape is ops-based: (4,5),(3,X),(4,158) with pushes (fade,1,255)
-    (explicit silence; fade varies, e.g. 120 seen in 1011_020). Anything
-    with (4,5) in ops is a stop, regardless of pushes[0] value.
+    BGM play is (4,158) [track, fade, mode, vol] (handler 0x455660 -> 0x40fb80).
+    BGM stop is either:
+      - (4,159) [fade] (handler 0x455690 -> 0x406d00, the primary StopBGM op:
+        1,257 uses across 204 scripts in en_main.pak), or
+      - (4,158) with (4,5) in ops or track > 199 (0x40fb85 -> 0x40fbbe -> 0x406d00).
     """
     plays, stops = [], []
     n = 0
     for idx, off, pushes, ops, _raw, _floats in iter_statements(payload):
         n = idx + 1
+        if any(o == 4 and a == OP_BGM_STOP for o, a in ops):
+            sp = [s32(x) for x in pushes]
+            stops.append({"stmt": idx, "off": off,
+                          "fade": sp[0] if sp else None,
+                          "pushes": sp, "ops": ops})
+            continue
         if not any(o == 4 and a == OP_BGM for o, a in ops):
             continue
         if any(o == 4 and a == 5 for o, a in ops):
             stops.append({"stmt": idx, "off": off,
                           "pushes": [s32(x) for x in pushes], "ops": ops})
         elif pushes and pushes[0] <= TRACK_MAX_EXE:
+            vol = s32(pushes[3]) if len(pushes) >= 4 else 255
+            vol = max(0, min(255, vol))
             plays.append({"stmt": idx, "off": off, "track": pushes[0],
                           "fade": s32(pushes[1]) if len(pushes) > 1 else None,
+                          "vol": vol,
                           "pushes": [s32(x) for x in pushes],
                           "ops": ops})
         else:
             stops.append({"stmt": idx, "off": off,
                           "pushes": [s32(x) for x in pushes], "ops": ops})
     return plays, stops, n
+
+
+def find_bgm_vol(payload: bytes):
+    """Return list of BGM volume cues: {stmt, off, vol, fade}.
+
+    Opcode (4,161) [vol, fade] -> handler 0x4556c0 -> 0x406d90 -> 0x406bd0:
+    ramps active BGM volume to clamp(vol, 0, 255) over max(1, fade) frames.
+    39/39 corpus occurrences in en_main.pak have ops == [(4,161)] with 2 pushes.
+    """
+    out = []
+    for idx, off, pushes, ops, _raw, _floats in iter_statements(payload):
+        if ops == [(4, OP_BGM_VOL)] and len(pushes) >= 2:
+            vol = s32(pushes[0])
+            if 0 <= vol <= 255:
+                out.append({"stmt": idx, "off": off, "vol": vol,
+                            "fade": s32(pushes[1])})
+    return out
 
 
 def find_se(payload: bytes):
