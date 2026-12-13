@@ -22,10 +22,10 @@ Ambient channel playback is (4,165) [ch, se, fade_frames, loop, vol, mode]
 (0x40f400; 99% of ids are SE.PAK numbers). (4,166) [ch,V] ends the
 channel: V>0 fades it to silence over V frames, V<=0 stops immediately;
 both emitted with conf="high" (see docs/PARSING.md).
-Standing sprites are (4,154)/(4,155) [prefix_id, face, base, ...] ->
-char\{prefix}{base+face:06d}.tga; face 4000 hides the slot. Proven by
-exe disassembly + corpus file-existence check (14315/14319); emitted as
-spr/sprHide recs with conf="high" (docs/PARSING.md).
+Standing sprites are (4,154)/(4,155) [prefix_id, number, position, ...] ->
+char\{prefix}{number:06d}.tga. The number is usually a folded sum of
+pose and expression pushes. Dedicated (4,156)/(4,157) calls hide slots.
+See docs/PARSING.md for the static evidence and confidence gates.
 
 Presentation ops (peer cross-validated against galhack/WhiteAlbum2_iOS,
 Apache-2.0; see docs/PARSING.md):
@@ -163,8 +163,12 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
     tainted = False
 
     def pop() -> int:
-        v = stack.pop() if stack else 0
-        return v if isinstance(v, int) else 0
+        nonlocal tainted
+        value = stack.pop() if stack else None
+        if isinstance(value, int):
+            return value
+        tainted = True
+        return 0
 
     i = 0
     while i < len(body):
@@ -195,7 +199,7 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
             stack.append(struct.unpack(
                 "<f", struct.pack("<I", body[i + 2]))[0])
             i += 3
-        elif w in (2, 3, 4, 6) and i + 1 < len(body):
+        elif w in (1, 2, 3, 4, 6) and i + 1 < len(body):
             op, arg = w, body[i + 1]
             ops.append((op, arg))
             i += 2
@@ -841,42 +845,36 @@ def decode_script(data: bytes, script: str) -> list[dict]:
                 recs.append({"ev": ev,
                              "ambVol": {"ch": args[0], "vol": args[1]},
                              "conf": "high"})
-        # Standing sprites (4,154)/(4,155): [pid, face, base, pos, ...].
+        # Standing sprites (4,154)/(4,155): [pid, number, pos, ...].
         # WA2.exe: handlers 0x4553f0/0x455590 -> 0x4160e0 -> filename
         # sprintf("%s%06d.tga", table[prefix_id], file) under char\ ;
-        # corpus proof: base+face hits a real char.pak file for
-        # 14315/14319 statements (docs/PARSING.md). Slot records are keyed
+        # The script normally computes number as face+base. Fold the full
+        # expression before reading the number and position. Slot records are keyed
         # by character id (0x402220 scans the 8 slot records comparing the
         # id), so a new show of the same char moves/changes it and the
-        # previous pose is replaced. arg3 is the screen position index:
+        # previous pose is replaced. arg2 is the screen position index:
         # stored to record+8 (dedupe-compared at 0x416189) and resolved to
         # an x-offset via exe table 0x4be0bc: [-288, 0, 288, -384, 384,
         # -480, 480, -480, -160, 160, 480] px on the 1280-wide stage.
-        # face==4000 hides the slot (1008_030 tail hides kaz/set/koh this
-        # way). The 38-entry prefix table below is the exe's stack table
+        # The 38-entry prefix table below is the exe's stack table
         # (0x4a2904..0x4a2980, built at 0x415bf8); ids 6-9 are dud entries
-        # ('a'/uninit) and never occur in the corpus. Bases < 100 only
+        # ('a'/uninit) and never occur in the corpus. Numbers < 100 only
         # occur in the LF3 digital novel (3 statements) and are ignored as
         # malformed.
         if (4, 154) in op_set or (4, 155) in op_set:
             sprite_args, _, sprite_tainted = _eval_stmt_body(body)
-            if (not sprite_tainted and len(sprite_args) >= 3
-                    and all(isinstance(v, int) for v in sprite_args[:3])):
-                pid, face, base = sprite_args[:3]
+            argc = 8 if (4, 154) in op_set else 6
+            if (not sprite_tainted and len(sprite_args) == argc
+                    and all(isinstance(v, int) for v in sprite_args[:2])):
+                pid, number, position = sprite_args[:3]
                 prefix = SPRITE_PREFIXES.get(pid)
-                if prefix:
-                    if face == 4000:
-                        recs.append({"ev": ev, "sprHide": pid, "conf": "high"})
-                    elif base >= 100:
-                        pos = (sprite_args[3] if len(sprite_args) >= 4
-                               and isinstance(sprite_args[3], int)
-                               and 0 <= sprite_args[3] <= 10 else None)
-                        recs.append({"ev": ev,
-                                     "spr": {"id": pid,
-                                             "stem": "%s%06d" % (prefix,
-                                                                 base + face),
-                                             "pos": pos},
-                                     "conf": "high"})
+                if prefix and 100 <= number <= 999999:
+                    pos = (position if isinstance(position, int)
+                           and 0 <= position <= 10 else None)
+                    recs.append({"ev": ev,
+                                 "spr": {"id": pid, "stem": f"{prefix}{number:06d}",
+                                         "pos": pos},
+                                 "conf": "high"})
         # Sprite hides: (4,156) [pid, mode, param] and (4,157) [pid] both
         # call the shared sprite-clear routine 0x402610(pid, mode, param)
         # (handlers 0x4555e0/0x455640; 0x402220 finds the char's slot,

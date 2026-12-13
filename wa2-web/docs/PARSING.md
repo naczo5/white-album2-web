@@ -440,18 +440,15 @@ docs/QA.md verification log):
   **handler index = opcode − 128** (validated: entry 36 = op 164 = SE
   thunk 0x455720, entry 37 = op 165 = channel-SE 0x40f400). Push values
   reach handlers from ctx `+0x18 + 0x14*i` (push[i] at 0x18, 0x2c, 0x40…).
-- **Sprite show = (4,154)/(4,155), pushes `[char_id, face, base, pos, …]` →
-  file `char\{prefix}{base+face:06d}.tga`.** Proven end-to-end:
-  handlers 0x4553f0/0x455590 call the sprite function 0x4160e0, which
-  builds the filename via sprintf at 0x415cbf–0x415cdf with format
-  `%s%06d.tga` (0x4a28f8) under `char\%s` (0x4a28f0), taking the prefix
-  string from a 38-slot table indexed by the slot-state WORD at
-  +0xf6 and the number from DWORD +0xf8. Corpus proof: base+face
-  addresses a real char.pak/IC file for **14315/14319** statements
-  (99.97%; the 4 residuals are one hide-with-garbage-base and 3
-  statements in the LF3 digital novel, excluded as malformed — bases
-  < 100 never occur as real bases). A second format `'0@%s%05d%d.tga'`
-  exists (5-digit + face digit); not needed for decode.
+- **Sprite show = (4,154)/(4,155).** The evaluated arguments begin with
+  `[char_id, number, position, layer]`. Opcode 154 has eight arguments and
+  opcode 155 has six (Android `scene_characters.cpp` dispatch). The executable
+  handlers `0x4553f0` and `0x455590` call `0x4160e0`, which uses the number
+  and slot's prefix to format `char\{prefix}{number:06d}.tga`. Raw pushes
+  often split the number into two or three operands. For example, `1002`
+  at `0x350` adds `111 + 1000` and passes position 1, while `1005` at
+  `0x651c` adds `115 + 1000 + 100000` and passes position 1. Emit only
+  known direct calls with the expected arity and a statically resolved number.
 - **Prefix table** (exe .rdata 0x4a2904–0x4a2980 as a stack array built
   at 0x415bf8; ids 6–9 are dud 'a'/uninitialized slots that never occur
   in the corpus): 0 har, 1 kaz, 2 set, 3 koh, 4 izu, 5 mar, 10 tak,
@@ -460,29 +457,15 @@ docs/QA.md verification log):
   27 ueh, 28 yos, 29 tan, 30 ham, 31 mat, 32 kiz, 33 suz, 34 saw,
   35 miy, 36 yan. (29 and 17 both reference the 'tan' string — exactly
   as written in the exe; id 17's two statements use tan-range files.)
-- **Hide = same ops with face sentinel 4000** (e.g. 1008_030 tail hides
-  kaz/set/koh slots with bases 2/1/-1 = don't-care). face==0 is a real
-  face (files X000 exist); base values seen 1000..31000 = per-character
-  pose/outfit groups.
-- `base` is what varies per route/state (e.g. Kazusa base 1000 early,
-  101000 late-route 6-digit files); `face` is the expression index.
-- **Slot records are keyed by character id, and arg3 = screen position.**
-  The slot-finder 0x402220 scans the 8 sprite slot records (stride 0x74,
-  base 0x5267f6) comparing the record's char-id word; 8 = not present.
-  The show call maps statement args → 0x4160e0(p1=arg0 char_id, p2=arg1
-  face, p3=arg2 base, p4=mode flag, p5=arg3 position, …); p5 is stored to
-  record+8 and dedupe-compared (0x416189). Position → x-offset table at
-  .rdata/**0x4be0bc**: `[-288, 0, +288, -384, +384, -480, +480, -480,
-  -160, +160, +480]` px from centre on the 1280-wide stage (indices 0..10;
-  corpus distribution 0/1/2 dominate, 3/4 next, 7-10 rare, one oddball
-  form with 100000 emits pos=null). The engine allows multiple chars at
-  the same position (they stack, draw order = slot allocation order =
-  show order).
+- **Slot records are keyed by character id.** The slot-finder `0x402220`
+  scans 8 sprite slots. Position indexes the x-offset table at `0x4be0bc`:
+  `[-288, 0, +288, -384, +384, -480, +480, -480, -160, +160, +480]` px
+  from centre on the 1280-wide stage.
 - **Hide = dedicated ops (4,156) `[char_id, mode, param]` and (4,157)
-  `[char_id]`** → shared sprite-clear routine 0x402610(pid, mode, param)
-  (handlers 0x4555e0/0x455640; mode 3 = the (4,157) constant form; corpus
-  553+175 = 831 hides, all pids valid char ids). Plus the face==4000
-  sentinel inside show ops (1 corpus occurrence, 1008_030 tail).
+  `[char_id]`** → shared sprite-clear routine `0x402610` (handlers
+  `0x4555e0` and `0x455640`). The raw `4000` literal in the compound
+  `1008_030` statement at `0x58fc` is followed by timer arithmetic. It
+  does not establish a hide sentinel on the sprite opcode.
 - **Sprite wipe is arg2 on 0x4167e0, not the bak/grp format choice (arg3).**
   arg2=0 on (4,146) and (4,148) reaches clear-all `0x402680`; (4,147) passes
   arg2=1 and keeps standing sprites while updating the bak layer. arg3=0 on

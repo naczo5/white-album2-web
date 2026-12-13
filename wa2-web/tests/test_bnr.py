@@ -38,15 +38,32 @@ def pushes(*vals: int) -> list[int]:
 
 def test_sprite_show_folds_expression_and_rejects_unknown_values(monkeypatch):
     import decode_bnr
-    body = pushes(2, 115, 1000, 100000) + [6, 16] + pushes(1) + [4, 154]
+    body = (pushes(2, 115, 1000, 100000) + [6, 16, 6, 16]
+            + pushes(1, 0, 256, 128) + [4, 155])
     monkeypatch.setattr(decode_bnr, "load_bnr",
                         lambda *_: (lscr_payload(stmt(body)), None))
     monkeypatch.setattr(decode_bnr.kcap, "read_index", lambda *_: [])
     rows = decode_bnr.decode_script(b"", "test")
     assert any(r.get("spr") == {"id": 2, "stem": "set101115", "pos": 1}
                for r in rows)
-    body[:0] = [2, 1]
-    assert not any("spr" in r for r in decode_bnr.decode_script(b"", "test"))
+    for unknown in ([1, 1], [2, 1], [6, 16]):
+        body[:0] = unknown
+        assert not any("spr" in r for r in decode_bnr.decode_script(b"", "test"))
+        del body[:len(unknown)]
+
+
+@pytest.mark.skipif(not os.path.isfile(SCRIPT_PAK),
+                    reason="BYOA JP script.pak not present")
+def test_corpus_sprite_show_numbers_and_positions():
+    import decode_bnr
+    with open(SCRIPT_PAK, "rb") as f:
+        data = f.read()
+    for sid, sprite in (
+            ("1002", {"id": 10, "stem": "tak001111", "pos": 1}),
+            ("1005", {"id": 2, "stem": "set101115", "pos": 1})):
+        rows = decode_bnr.decode_script(data, sid)
+        assert sum("spr" in row for row in rows) > 50
+        assert any(row.get("spr") == sprite for row in rows)
 
 
 def test_decode_lac_name_accepts_bgm_se_voice():
