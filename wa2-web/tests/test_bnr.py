@@ -623,6 +623,10 @@ def test_bmp_alpha_move_and_zoom_shapes():
                                   "w": 283, "h": 199}
     scale = decode_bnr.bmp_records(pushes(0, 640, 360, 8) + [4, 191], None, 2)
     assert scale[0]["bmpScale"] == {"id": 0, "x": 640, "y": 360, "scale": 8}
+    import struct
+    bits = struct.unpack("<I", struct.pack("<f", 1.5))[0]
+    scale = decode_bnr.bmp_records(pushes(0, 640, 360) + [5, 4, bits, 4, 191], None, 2)
+    assert scale[0]["bmpScale"]["scale"] == 1.5
     rel = decode_bnr.bmp_records(pushes(0) + [4, 180], None, 2)
     assert rel[0]["bmpRelease"] == 0
 

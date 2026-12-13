@@ -419,11 +419,13 @@ def bmp_records(body: list[int], tokens: list[str] | None,
                      "conf": "high"}]
         return []
     if target == 191:  # SetBmpZoom2 [id, x, y, scale]
-        if len(ints) >= 4 and 0 <= ints[0] <= 99 and all(
-                0 <= v <= 8192 for v in ints[1:3]) and 0.05 <= ints[3] <= 16:
+        if (len(args) == 4 and all(isinstance(v, int) for v in args[:3])
+                and isinstance(args[3], (int, float)) and 0 <= args[0] <= 99
+                and all(0 <= v <= 8192 for v in args[1:3])
+                and 0.05 <= args[3] <= 16):
             return [{"ev": ev,
-                     "bmpScale": {"id": ints[0], "x": ints[1], "y": ints[2],
-                                  "scale": ints[3]},
+                     "bmpScale": {"id": args[0], "x": args[1], "y": args[2],
+                                  "scale": args[3]},
                      "conf": "high"}]
         return []
     return []

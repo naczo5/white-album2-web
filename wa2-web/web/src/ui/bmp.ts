@@ -26,6 +26,8 @@ export interface BmpLayer {
   w?: number;
   h?: number;
   scale?: number;
+  pivotX?: number;
+  pivotY?: number;
 }
 
 export type BmpRec = BnrRec;
@@ -121,8 +123,8 @@ export function applyBmpRecord(
   if (r.bmpScale) {
     const layer = state.get(r.bmpScale.id);
     if (layer) {
-      layer.x = r.bmpScale.x;
-      layer.y = r.bmpScale.y;
+      layer.pivotX = r.bmpScale.x;
+      layer.pivotY = r.bmpScale.y;
       layer.scale = r.bmpScale.scale;
     }
   }
@@ -188,6 +190,19 @@ export interface BmpStylePlan {
   transition?: string;
 }
 
+/** Image coordinates are top-left based; CSS needs a pivot relative to it. */
+export function bmpGeometry(layer: BmpLayer) {
+  const x = layer.x ?? 0;
+  const y = layer.y ?? 0;
+  return {
+    left: `${x}px`, top: `${y}px`,
+    width: layer.w === undefined ? "auto" : `${layer.w}px`,
+    height: layer.h === undefined ? "auto" : `${layer.h}px`,
+    transformOrigin: `${(layer.pivotX ?? 0) - x}px ${(layer.pivotY ?? 0) - y}px`,
+    transform: `scale(${layer.scale ?? 1})`,
+  };
+}
+
 /** Pure style plan for one BMP layer. `updateAlpha:false` is what prevents
  * a following Wait/Move from resetting an in-flight CSS fade. */
 export function bmpStylePlan(
@@ -226,30 +241,7 @@ function styleLayer(
     if (fadeMs > 0) void img.offsetWidth;
     img.style.opacity = plan.opacity;
   }
-  if (layer.w !== undefined && layer.h !== undefined) {
-    img.style.left = `${layer.x ?? 0}px`;
-    img.style.top = `${layer.y ?? 0}px`;
-    img.style.width = `${layer.w}px`;
-    img.style.height = `${layer.h}px`;
-    img.style.objectFit = "fill";
-    img.style.transform = "none";
-  } else if (layer.scale !== undefined || layer.x !== undefined) {
-    img.style.left = `${layer.x ?? 0}px`;
-    img.style.top = `${layer.y ?? 0}px`;
-    img.style.width = "auto";
-    img.style.height = "auto";
-    img.style.objectFit = "contain";
-    img.style.transform =
-      `translate(-50%, -50%) scale(${layer.scale ?? 1})`;
-  } else {
-    // Full-frame layers live in the 1280x720 wrapper coordinate space.
-    img.style.left = "0";
-    img.style.top = "0";
-    img.style.width = "1280px";
-    img.style.height = "720px";
-    img.style.objectFit = "contain";
-    img.style.transform = "none";
-  }
+  Object.assign(img.style, bmpGeometry(layer));
 }
 
 function syncStage(

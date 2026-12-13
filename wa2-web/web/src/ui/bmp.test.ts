@@ -4,6 +4,7 @@ import {
   bmpActionDelayMs,
   bmpActionsAt,
   bmpFadeMs,
+  bmpGeometry,
   bmpStylePlan,
   resolveBmpBase,
   SCRIPT_FRAME_MS,
@@ -51,8 +52,23 @@ describe("BMP overlay timeline", () => {
     expect(state.has(0)).toBe(false);
     const one = state.get(1)!;
     expect(one).toMatchObject({ x: 10, y: 20, w: 300, h: 200, z: 3 });
+    expect(one).toMatchObject({ pivotX: 640, pivotY: 360, scale: 2 });
     // id 2 only exists as a hypothesis row.
     expect(state.has(2)).toBe(false);
+  });
+
+  it("keeps bitmap position when zoom changes its pivot", () => {
+    const state = new Map<number, BmpLayer>();
+    applyBmpRecord(state, rec({ ev: 0, bmp: { id: 1, file: "a.tga", z: 0 } }));
+    applyBmpRecord(state, rec({ ev: 0, bmpMove: { id: 1, x: 20, y: 30 } }));
+    applyBmpRecord(state, rec({ ev: 0, bmpScale: { id: 1, x: 640, y: 360, scale: 2 } }));
+    expect(state.get(1)).toMatchObject({ x: 20, y: 30, pivotX: 640, pivotY: 360, scale: 2 });
+    expect(bmpGeometry(state.get(1)!)).toMatchObject({
+      left: "20px", top: "30px", transformOrigin: "620px 330px", transform: "scale(2)",
+    });
+    expect(bmpGeometry({ id: 2, file: "b", z: 0, alpha: 255 })).toMatchObject({
+      left: "0px", top: "0px", width: "auto", height: "auto", transformOrigin: "0px 0px",
+    });
   });
 
   it("ignores hypothesis records and non-BMP rows", () => {

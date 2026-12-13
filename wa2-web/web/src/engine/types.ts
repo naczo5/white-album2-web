@@ -217,11 +217,11 @@ export interface BnrRec {
   /** BMP opacity/fade (4,185) [id, mode, alpha 0-255, frames]. Mode 3/4 are
    * additive (screen blend); mode 6 is a mask the web layer approximates. */
   bmpAlpha?: { id: number; mode?: number; alpha: number; frames: number };
-  /** BMP position (4,188) [id, x, y] (centred). */
+  /** BMP position (4,188) [id, x, y]. */
   bmpMove?: { id: number; x: number; y: number };
   /** BMP rectangle (4,190) [id, x, y, w, h]. */
   bmpRect?: { id: number; x: number; y: number; w: number; h: number };
-  /** BMP centred zoom (4,191) [id, x, y, scale]. */
+  /** BMP zoom (4,191) [id, pivotX, pivotY, scale]. */
   bmpScale?: { id: number; x: number; y: number; scale: number };
   /** Engine wait (4,194) [frames,0,0] used to sequence BMP fades. */
   wait?: number;
