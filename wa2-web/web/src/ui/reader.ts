@@ -2811,55 +2811,57 @@ export type AmbChannelEvent =
   | { kind: "stop"; ch: number }
   | { kind: "volume"; ch: number; vol: number };
 
+type AmbientRecord = { ev: number; amb?: AmbCue; ambPrepare?: AmbCue;
+  ambStart?: { ch: number; vol: number; loop: boolean }; ambStop?: number;
+  ambVol?: { ch: number; vol: number }; conf: string };
+
 export function resolveAmbientEvents(
-  recs: { ev: number; amb?: AmbCue; ambStop?: number; ambVol?: { ch: number; vol: number }; conf: string }[],
-  from: number,
-  to: number,
+  recs: AmbientRecord[], from: number, to: number,
   executedRanges?: readonly [number, number][],
 ): AmbChannelEvent[] {
   const out: AmbChannelEvent[] = [];
-  const ordered = [...recs].sort((a, b) => a.ev - b.ev);
-  for (const r of ordered) {
-    if (r.conf !== "high") continue;
-    if (!cueInExecutedRanges(executedRanges, r.ev, to)) continue;
-    if (!(r.ev > from && r.ev <= to)) continue;
-    if (r.amb) out.push({ kind: "play", cue: r.amb });
-    else if (r.ambStop !== undefined) out.push({ kind: "stop", ch: r.ambStop });
-    else if (r.ambVol) out.push({ kind: "volume", ...r.ambVol });
+  const prepared = new Map<number, AmbCue>();
+  for (const r of [...recs].sort((a, b) => a.ev - b.ev)) {
+    if (r.ev > to) break;
+    if (r.conf !== "high" || !cueInExecutedRanges(executedRanges, r.ev, to)) continue;
+    let action: AmbChannelEvent | undefined;
+    if (r.ambPrepare) {
+      prepared.set(r.ambPrepare.ch, r.ambPrepare);
+      action = { kind: "stop", ch: r.ambPrepare.ch };
+    } else if (r.ambStart) {
+      const cue = prepared.get(r.ambStart.ch);
+      prepared.delete(r.ambStart.ch);
+      // A start has no sound of its own. Reject an absent handle or loop
+      // mismatch instead of playing an unrelated sound.
+      if (cue && cue.loop === r.ambStart.loop)
+        action = { kind: "play", cue: { ...cue, vol: r.ambStart.vol } };
+    } else if (r.amb) {
+      prepared.delete(r.amb.ch);
+      action = { kind: "play", cue: r.amb };
+    } else if (r.ambStop !== undefined) {
+      prepared.delete(r.ambStop);
+      action = { kind: "stop", ch: r.ambStop };
+    } else if (r.ambVol) action = { kind: "volume", ...r.ambVol };
+    if (action && r.ev > from) out.push(action);
   }
   return out;
 }
 
-/** Last persistent (looping) state per ambient channel at/before an event.
- *
- * Only loop=1 cues persist: one-shots are fired by resolveAmbientEvents.
- * A one-shot still claims the engine channel and ends up free, so it clears
- * a previously looping cue on the same channel instead of leaving it alive.
- * A per-event lookup (the old resolveAmbCue/resolveAmbStop pair) loses cues
- * whenever the reader steps over directive events (skipLatches) and starts
- * silent after loading a save mid-scene. The engine keeps channel state, so
- * the player resolves the same lifetime: replay every cue up to the event
- * in statement order, last write per channel wins. */
+/** Resolve persistent loops, including prepared channels started later. */
 export type AmbTimelineEntry = { kind: "play"; cue: AmbCue };
-
 export function resolveAmbientTimeline(
-  recs: { ev: number; amb?: AmbCue; ambStop?: number; ambVol?: { ch: number; vol: number }; conf: string }[],
-  event: number,
+  recs: AmbientRecord[], event: number,
   executedRanges?: readonly [number, number][],
 ): Map<number, AmbTimelineEntry> {
   const out = new Map<number, AmbTimelineEntry>();
-  const ordered = [...recs].sort((a, b) => a.ev - b.ev);
-  for (const r of ordered) {
-    if (r.conf !== "high" || r.ev > event) continue;
-    if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.amb) {
-      if (r.amb.loop) out.set(r.amb.ch, { kind: "play", cue: r.amb });
-      else out.delete(r.amb.ch);
-    } else if (r.ambStop !== undefined) {
-      out.delete(r.ambStop);
-    } else if (r.ambVol) {
-      const cur = out.get(r.ambVol.ch);
-      if (cur) out.set(r.ambVol.ch, { kind: "play", cue: { ...cur.cue, vol: r.ambVol.vol } });
+  for (const action of resolveAmbientEvents(recs, -1, event, executedRanges)) {
+    if (action.kind === "play") {
+      if (action.cue.loop) out.set(action.cue.ch, { kind: "play", cue: action.cue });
+      else out.delete(action.cue.ch);
+    } else if (action.kind === "stop") out.delete(action.ch);
+    else {
+      const cur = out.get(action.ch);
+      if (cur) out.set(action.ch, { kind: "play", cue: { ...cur.cue, vol: action.vol } });
     }
   }
   return out;
@@ -2871,12 +2873,14 @@ export function resolveAmbientTimeline(
 // channel was playing and a finished one-shot frees it. A script switch cuts
 // every channel (engine channel state does not carry across scripts).
 const ambEls = new Map<number, HTMLAudioElement>();
+const ambSeq = new Map<number, number>();
 const oneShotEls = new Map<number, HTMLAudioElement>();
 const oneShotSeq = new Map<number, number>();
 const oneShotVolumes = new Map<number, number>();
 let ambScript: string | null = null;
 
 function stopAmbChannel(ch: number): void {
+  ambSeq.set(ch, (ambSeq.get(ch) ?? 0) + 1);
   const a = ambEls.get(ch);
   if (a) {
     clearCaptionForAudio(a);
@@ -3054,6 +3058,8 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
     // The engine closes whatever the channel was playing before a new
     // play (0x40f400), including a one-shot that may still be resolving.
     stopOneShotChannel(chan);
+    const seq = (ambSeq.get(chan) ?? 0) + 1;
+    ambSeq.set(chan, seq);
     a.dataset.cur = url;
     a.loop = true;
     a.dataset.vol = String(cue.vol / 255);
@@ -3066,9 +3072,10 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
       a.removeAttribute("src");
       const elAudio = a;
       void resolveAudioUrl(url).then((resolved) => {
-        if (!resolved || elAudio.dataset.cur !== url) return;
+        if (!resolved || elAudio.dataset.cur !== url || ambSeq.get(chan) !== seq) return;
         elAudio.src = resolved;
-        elAudio.play().catch(() => undefined);
+        if (audioSuspended || moviePlaying()) elAudio.dataset.wasPlaying = "1";
+        else elAudio.play().catch(() => undefined);
       });
     }
   }

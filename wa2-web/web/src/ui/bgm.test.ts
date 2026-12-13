@@ -218,6 +218,34 @@ describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
     expect(resolveAmbientTimeline(recs, 100).size).toBe(1);
   });
 
+  it("prepares silently and starts the prepared sound, including after a seek", () => {
+    const recs = [
+      { ev: 1, amb: { ch: 2, se: 1, vol: 255, loop: true }, conf: "high" },
+      { ev: 2, ambPrepare: { ch: 2, se: 17, vol: 12, loop: true }, conf: "high" },
+      { ev: 4, ambStart: { ch: 2, vol: 150, loop: true }, conf: "high" },
+    ];
+    expect(resolveAmbientTimeline(recs, 2).has(2)).toBe(false);
+    expect(resolveAmbientEvents(recs, 1, 2)).toEqual([{ kind: "stop", ch: 2 }]);
+    expect(resolveAmbientEvents(recs, 3, 4)).toEqual([
+      { kind: "play", cue: { ch: 2, se: 17, vol: 150, loop: true } },
+    ]);
+    expect(resolveAmbientTimeline(recs, 5).get(2)?.cue.se).toBe(17);
+    expect(resolveAmbientEvents(recs, 3, 4, [[3, 4]])).toEqual([]);
+    expect(resolveAmbientEvents([{ ...recs[2], ambStart: { ch: 2, vol: 1, loop: false } }], 3, 4)).toEqual([]);
+  });
+
+  it("starts prepared one-shots once and cancels replaced preparations", () => {
+    const prep = { ev: 1, ambPrepare: { ch: 1, se: 42, vol: 9, loop: false }, conf: "high" };
+    const start = { ev: 3, ambStart: { ch: 1, vol: 80, loop: false }, conf: "high" };
+    expect(resolveAmbientEvents([prep, start], 2, 3)).toEqual([
+      { kind: "play", cue: { ch: 1, se: 42, vol: 80, loop: false } },
+    ]);
+    expect(resolveAmbientEvents([prep, start], 3, 4)).toEqual([]);
+    expect(resolveAmbientTimeline([prep, start], 3).has(1)).toBe(false);
+    expect(resolveAmbientEvents([prep, { ev: 2, ambStop: 1, conf: "high" }, start], 2, 3)).toEqual([]);
+    expect(resolveAmbientEvents([prep, { ev: 2, amb: { ch: 1, se: 3, vol: 5, loop: false }, conf: "high" }, start], 2, 3)).toEqual([]);
+  });
+
   it("emits volume changes in channel order for active one-shots", () => {
     const recs = [
       { ev: 1, amb: { ch: 2, se: 17, vol: 255, loop: false }, conf: "high" },

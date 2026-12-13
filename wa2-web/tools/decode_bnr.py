@@ -839,8 +839,6 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         has166 = any(o == 4 and a == 166 for o, a in ops)
         has167 = any(o == 4 and a == 167 for o, a in ops)
         # Mode 1 prepares silently; mode 2 starts the prepared handle.
-        # Until prepared transport is implemented, mode 1 only clears the
-        # replaced channel and mode 2 is omitted to avoid a wrong sound.
         # Out-of-range channels are rejected.
         #
         # (4,167) [ch, vol, fade] is SEV (SetSEVolume): handler 0x455790 ->
@@ -855,9 +853,12 @@ def decode_script(data: bytes, script: str) -> list[dict]:
                          "conf": "high"})
         elif (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
               and s[5] == 1 and 0 <= s[0] <= 15):
-            # Preparation replaces the old channel, but is silent. Starting
-            # the prepared handle (mode 2) is not implemented yet.
-            recs.append({"ev": ev, "ambStop": s[0], "conf": "high"})
+            recs.append({"ev": ev, "ambPrepare": {"se": s[1], "ch": s[0],
+                         "vol": s[4], "loop": bool(s[3])}, "conf": "high"})
+        elif (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
+              and s[5] == 2 and 0 <= s[0] <= 15):
+            recs.append({"ev": ev, "ambStart": {"ch": s[0], "vol": s[4],
+                         "loop": bool(s[3])}, "conf": "high"})
         elif (has166 and ops and ops[0] == (4, 166) and len(s) >= 2
               and 0 <= s[0] <= 15):
             recs.append({"ev": ev, "ambStop": s[0], "conf": "high"})

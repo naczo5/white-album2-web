@@ -164,6 +164,9 @@ export interface BnrRec {
   /** Ambient channel cue (4,165): SE id, channel 0-15 (valid 6-push
    * shapes use 0-6), volume 0-255, loop flag. */
   amb?: { se: number; ch: number; vol: number; loop: boolean };
+  /** Silent channel preparation and subsequent start (4,165 modes 1 and 2). */
+  ambPrepare?: { se: number; ch: number; vol: number; loop: boolean };
+  ambStart?: { ch: number; vol: number; loop: boolean };
   /** Ambient channel end (4,166) [ch, V]: V>0 fades to silence over V ms,
    * V<=0 stops immediately. The player stops the channel for both. */
   ambStop?: number;

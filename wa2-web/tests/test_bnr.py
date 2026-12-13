@@ -371,13 +371,16 @@ def test_decode_rejects_multi_op_165_with_short_pushes():
 def test_decode_165_prepare_replaces_channel_without_audible_play():
     recs = _decode_syn(pushes(2, 2210, 0, 0, 255, 1) + [4, 165])
     assert not [r for r in recs if "amb" in r]
-    assert [r["ambStop"] for r in recs if "ambStop" in r] == [2]
+    assert [r["ambPrepare"] for r in recs if "ambPrepare" in r] == [
+        {"ch": 2, "se": 2210, "vol": 255, "loop": False}]
 
 
 def test_decode_165_mode2_is_not_a_play():
     # Mode 2 starts a prepared handle; it cannot safely be emitted alone.
     recs = _decode_syn(pushes(0, 2210, 0, 0, 255, 2) + [4, 165])
     assert not [r for r in recs if "amb" in r]
+    assert [r["ambStart"] for r in recs if "ambStart" in r] == [
+        {"ch": 0, "vol": 255, "loop": False}]
 
 
 def test_decode_rejects_out_of_range_channels():
