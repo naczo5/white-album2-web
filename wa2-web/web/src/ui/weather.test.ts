@@ -142,6 +142,15 @@ describe("calendar stamp", () => {
     expect(resolveCalendar(recs, 9)?.year).toBe(2013);
   });
 
+  it("retains a cancellation as the latest record, including at the same event", () => {
+    const rows: CalendarRec[] = [
+      { ev: 3, cal: { year: 2012, month: 11, day: 14, dow: 3, display: true }, conf: "high" },
+      { ev: 3, cal: { year: 2012, month: 11, day: 14, dow: 3, display: false }, conf: "high" },
+    ];
+    expect(resolveCalendar(rows, 3)?.display).toBe(false);
+    expect(resolveCalendar(rows, 3)?.seq).toBe(1);
+  });
+
   it("formats year/month/day + weekday (0 = Sunday)", () => {
     expect(formatCalendar({ year: 2012, month: 11, day: 14, dow: 3 }))
       .toBe("2012.11.14 · Wednesday");

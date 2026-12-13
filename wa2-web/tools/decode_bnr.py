@@ -34,7 +34,7 @@ Apache-2.0; see docs/PARSING.md):
   partial `weather` rec (fields omitted when unchanged; renderer merges)
 - (4,175) ResetWeather (no pushes) -> weatherStop
 - (4,150) SetShake [type,strength,frames,...], emitted for proven types 1/9
-- (4,203) Calender [year,month,day,dow,(unproven 5th)], dow -1 computed -> cal
+- (4,203) Calender [year,month,day,dow,display], dow -1 computed -> cal
 - (4,176/180/185/188/190/191) BMP load/release/alpha/move/rect/zoom; the
   image path is the first `(3,X)` string token -> bmp/bmpRelease/bmpAlpha/
   bmpMove/bmpRect/bmpScale
@@ -558,20 +558,21 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
                             "conf": "high"})
 
     if any(o == 4 and a == 203 for o, a in ops):
-        # Calender [year, month, day, dow, (unproven 5th word)]. Every
-        # corpus statement has five pushes after the OP0 header is consumed;
-        # the peer handler reads only args[0..3], so the fifth word is not
-        # emitted. `dow == -1` means compute.
+        # Calender [year, month, day, dow, display]. A false display cancels
+        # the current stamp; -1 weekday means compute.
         if len(vals) >= 5:
-            year, month, day, dow, _unproven = vals[:5]
-            if (1980 <= year <= 2100 and 1 <= month <= 12
-                    and 1 <= day <= 31):
+            year, month, day, dow, display = vals[:5]
+            if (1 <= year <= 9999 and 1 <= month <= 12
+                    and 1 <= day <= 31 and -1 <= dow <= 7):
                 if dow == -1:
                     dow = _weekday(year, month, day)
-                out.append({"ev": ev,
-                            "cal": {"year": year, "month": month,
-                                    "day": day, "dow": dow},
-                            "conf": "high"})
+                # Unsupported display dates remain gated; cancellations do
+                # not require a renderable date or weekday.
+                if not display or (year in (201, 2010, 2011, 2012, 2013) and dow <= 6):
+                    out.append({"ev": ev,
+                                "cal": {"year": year, "month": month,
+                                        "day": day, "dow": dow, "display": bool(display)},
+                                "conf": "high"})
 
     return out
 

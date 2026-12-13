@@ -486,16 +486,18 @@ def test_decode_calendar_203_computes_dow_and_handles_variants():
     cal = [r for r in recs if "cal" in r]
     assert len(cal) == 1
     assert cal[0]["cal"] == {"year": 2010, "month": 11, "day": 24,
-                             "dow": 3}
+                             "dow": 3, "display": True}
 
-    # Explicit dow is preserved.
+    # Explicit dow 7 is accepted only for non-displaying commands.
     recs = _decode_syn(pushes(2010, 11, 24, 7, 0) + [4, 203])
-    assert [r for r in recs if "cal" in r][0]["cal"]["dow"] == 7
+    assert [r for r in recs if "cal" in r][0]["cal"] == {"year": 2010, "month": 11, "day": 24, "dow": 7, "display": False}
+    assert not [r for r in _decode_syn(pushes(2010, 11, 24, 7, 1) + [4, 203]) if "cal" in r]
+    assert [r for r in _decode_syn(pushes(201, 1, 29, -1, 1) + [4, 203]) if "cal" in r]
 
     # 6-push variant: one trailing unproven word is ignored, not emitted.
-    recs = _decode_syn(pushes(2015, 12, 25, -1, 1, 0) + [4, 203])
+    recs = _decode_syn(pushes(2013, 12, 25, -1, 1, 0) + [4, 203])
     assert [r for r in recs if "cal" in r][0]["cal"] == {
-        "year": 2015, "month": 12, "day": 25, "dow": 5,
+        "year": 2013, "month": 12, "day": 25, "dow": 3, "display": True,
     }
 
 
@@ -508,7 +510,7 @@ def test_decode_calendar_op0_else_header():
         [0, 4] + pushes(2013, 1, 28, -1, 1) + [4, 203],
     )
     assert [r for r in recs if "cal" in r][0]["cal"] == {
-        "year": 2013, "month": 1, "day": 28, "dow": 1,
+        "year": 2013, "month": 1, "day": 28, "dow": 1, "display": True,
     }
 
     # 2014.bnr @55748 has the same shape with 2010-12-18.
@@ -516,7 +518,7 @@ def test_decode_calendar_op0_else_header():
         [0, 4] + pushes(2010, 12, 18, -1, 0) + [4, 203],
     )
     assert [r for r in recs if "cal" in r][0]["cal"] == {
-        "year": 2010, "month": 12, "day": 18, "dow": 6,
+        "year": 2010, "month": 12, "day": 18, "dow": 6, "display": False,
     }
 
 
@@ -539,12 +541,12 @@ def test_corpus_calendar_op0_else_years_2014_3016():
     cals_2014 = [r["cal"] for r in decode_bnr.decode_script(data, "2014")
                  if "cal" in r]
     assert {"year": 2010, "month": 12, "day": 18,
-            "dow": 6} in cals_2014
+            "dow": 6, "display": False} in cals_2014
 
     cals_3016 = [r["cal"] for r in decode_bnr.decode_script(data, "3016")
                  if "cal" in r]
     assert {"year": 2013, "month": 1, "day": 28,
-            "dow": 1} in cals_3016
+            "dow": 1, "display": True} in cals_3016
 
 
 def test_dedupe_preserves_presentation_only_records():

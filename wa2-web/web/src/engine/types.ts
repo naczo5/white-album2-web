@@ -209,7 +209,7 @@ export interface BnrRec {
   /** Screen shake (4,150) [type, strength, frames]; types 1/9 are valid. */
   shake?: { type: number; strength: number; frames: number };
   /** Calendar stamp (4,203) [year, month, day, weekday]. */
-  cal?: { year: number; month: number; day: number; dow: number; mode?: number };
+  cal?: { year: number; month: number; day: number; dow: number; mode?: number; display?: boolean };
   /** BMP overlay layer (4,176): id, filename, z-order and source folder. */
   bmp?: { id: number; file: string; folder?: string; z: number };
   /** BMP release (4,180) [id]. */

@@ -9,7 +9,7 @@
 
 const F16_A = /<(?:F16)\s*([\s\S]*?)>/gi;
 const F16_B = /\[(?:F16)([\s\S]*?)\]/gi;
-const RUBY = /\[R([^\]|^]+)(?:\^|\|)([^\]]*)\]/g;
+const RUBY = /\[R([^\]|^]+)(?:\^|\|)([^\]]*)\]|<R([^>|^]+)(?:\^|\|)([^>]*)>/g;
 // Whole-token engine style form: <F14"content"> / [S...] (tag and content
 // combined, no separate closing tag). Inner content starts with a quote.
 const STYLE_WHOLE = /^(?:<|\[)([FfSs])(\d*)\s*([\s\S]*)(?:>|\])$/i;
@@ -39,8 +39,8 @@ export interface TextSpan {
  */
 export function spanize(raw: string): TextSpan[] {
   // Insert sentinels: \u0003..\u0004 = whisper, \u0001base\u0002reading\u0005 = ruby.
-  let s = raw.replace(RUBY, (_m, base: string, reading: string) =>
-    `\u0001${base}\u0002${reading}\u0005`);
+  let s = raw.replace(RUBY, (_m, base: string, reading: string, angleBase: string, angleReading: string) =>
+    `\u0001${base ?? angleBase}\u0002${reading ?? angleReading}\u0005`);
   s = s.replace(F16_A, (_m, inner: string) => `\u0003${inner}\u0004`);
   s = s.replace(F16_B, (_m, inner: string) => `\u0003${inner}\u0004`);
   s = s.replace(TIMING_STRIP, "");
@@ -142,7 +142,7 @@ export function displayDate(date: string | null | undefined, dev: boolean): stri
 /** Plain-text projection (backlog/search/exports): strip markup. */
 export function plainText(raw: string): string {
   let s = raw
-    .replace(RUBY, (_m, base: string) => base)
+    .replace(RUBY, (_m, base: string, _reading: string, angleBase: string) => base ?? angleBase)
     .replace(F16_A, (_m, inner: string) => inner)
     .replace(F16_B, (_m, inner: string) => inner);
   s = s.replace(TIMING_STRIP, "");

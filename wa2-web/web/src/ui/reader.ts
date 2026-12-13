@@ -2051,7 +2051,8 @@ function paintPresentation(
     // a transient popup, not persistent state. A film owns the frame, so its
     // anchor is recorded without painting over the film.
     if (newRecord && forward && ev?.t !== "movie") {
-      showCalendar(reader, stamp);
+      if (stamp.display === false) hideCalendar(reader);
+      else showCalendar(reader, stamp);
     }
     calendarCursor = { script, ev: stamp.ev, seq: stamp.seq };
   } else {

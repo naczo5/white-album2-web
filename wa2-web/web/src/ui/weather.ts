@@ -48,7 +48,7 @@ export interface WeatherRec {
 
 export interface CalendarRec {
   ev: number;
-  cal?: { year: number; month: number; day: number; dow: number; mode?: number };
+  cal?: { year: number; month: number; day: number; dow: number; mode?: number; display?: boolean };
   conf: string;
 }
 
@@ -71,6 +71,7 @@ export interface CalendarStamp {
   day: number;
   dow: number;
   mode?: number;
+  display?: boolean;
   /** Statement anchor (for the "is this a new record?" cursor). */
   ev: number;
   /** Stable source index, so two records at one event can still be told apart. */

@@ -42,6 +42,8 @@ describe("text projection", () => {
   it("renders both ruby forms", () => {
     expect(renderText("[R空港^ここ]")).toContain("<ruby>空港<rt>ここ</rt></ruby>");
     expect(renderText("[R年下の男|おまえ]")).toContain("<ruby>年下の男<rt>おまえ</rt></ruby>");
+    expect(renderText("<R漢字|かんじ>")).toContain("<ruby>漢字<rt>かんじ</rt></ruby>");
+    expect(plainText("<F16<R漢字|かんじ>>")).toBe("漢字");
   });
 
   it("escapes HTML in dialogue", () => {

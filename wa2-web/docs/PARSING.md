@@ -341,7 +341,7 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | track `0` | pause → normalized to stop | medium (exe `BGM-PAUSE`) |
 | `(5,3,mode),(5,3,1000),(6,16)` | backdrop fade, 1000 ms | high (shape; player applies, capped) |
 | `(6,27)…(5,4,float)…(6,18)` | camera/zoom | medium (reference only) |
-| `(5,3,1),(4,132)` etc. | dialogue-line marker | high (445×/2001) |
+| `(4,132)` + `[ignored]` | EndMessage; waits for an active shake to finish in the native implementation | high (Android `scene_dialogue.cpp` / shake binding; 445×/2001) |
 | `(5,3,0),(5,3,SCRIPT),(4,137)` | script load/jump | high |
 | `(5,3,SE),(5,3,255),(4,164)` | sound effect `SE_%04d` (2 pushes only; vol hardcoded 255) | high (thunk→allocator chain + 12/12 census) |
 | `(4,165)` + `[ch, se, fade_ms, loop, vol, mode]` | channel SE play: ch 0-15 (16 records at `0x5e7360`, stride `0x34`; valid 6-push shapes use 0-6), fade in 60 Hz frames (0/30/60/120 common), **loop flag** (raw main corpus 1: 955×, 0: 3528×), volume 0-255 (255/128/80/180/60 seen), mode 0/1/2. **Mode 0 plays; mode 1 prepares silently and replaces the previous channel; mode 2 starts a prepared handle.** The player clears the old channel on mode 1 but does not yet start mode 2. **Valid shape is op-first with six pushes**; intro statements like `(4,5),(3,1),(4,165)` carry only five and are not this handler. Thunk 0x40f400 closes the old handle on a new play. **loop=0 is a one-shot**: the 16-channel updater (0x40f8f0 → 0x40fa54) frees the record when the non-looping handle ends, so it must never persist as channel state; loop=1 keeps playing until replaced or `(4,166)`. 645/646 distinct ids are `SE_%04d` in SE.PAK (99%; only id 180 absent, sfx max 9801) | high (dispatch entry 37 → 0x40f400 + channel updater 0x40f8f0 + shape census) |
@@ -352,13 +352,13 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | `(4,173)` / `(4,229)` + `[mode,sx,sy,count,flag2,index(,turb)]` | weather start (`0xad` SetWeather → `0x455860` / `0xe5` SetWeather2 → `0x4564b0`, both calling `0x40fe50(mode,sx,sy,turb,count,flag2,index)`; the 173 wrapper supplies turbulence 0). `(6,22)` bitwise-OR / `(6,23)` negate words are folded back into the argument stack. Emitted as `weather`. On ordinary non-CG background completion (`ds:0x521748 == 0`), `WA2.exe 0x40b8fe`–`0x40b914` stops weather immediately via `0x406db0(1)` whenever `scope` (`index`, `ds:0x5267ec`) is `0`; `scope == 1` survives until a `(4,174)` sets `index=0` before the next `bak` transition (0/31 main weather scripts stop solely via `(4,175)`) | high (exe `0x455860`/`0x4564b0`/`0x40b8fe` + peer + corpus) |
 | `(4,174)` / `(4,230)` + `[sx,sy,count,ignored,index(,turb)]` | weather change (`0xae` ChangeWeather / `0xe6` ChangeWeather2 → `0x4564e0`): `-1000` (`0xFFFFFC18`) means **unchanged**, and the fourth argument is ignored. Emit a **partial** `weather` record with only changed fields (the renderer merges); all-`-1000` is a no-op | high (exe `0x455890`/`0x4564e0` + peer + corpus) |
 | `(4,175)` (no pushes) | weather stop (peer `0xaf` ResetWeather); emitted as `weatherStop: true` | high (peer + zero-push corpus shape) |
-| `(4,203)` + `[year,month,day,dow,(unproven 5th)]` | calendar stamp (peer `0xcb` Calender; the handler reads only args[0..3]). `dow == -1` means compute; the decoder applies the same Sunday-0 reduction as the engine and emits the resolved weekday. Corpus statements are five pushes after an `OP0 ELSE` header (naive iterators misread the `0,4` as a `(4,5)` call and lost the year; `_eval_stmt_body` consumes the header width); a sixth trailing word is ignored | high (peer + 232 main statement shapes; 5th word unproven and not emitted) |
+| `(4,203)` + `[year,month,day,dow,display]` | Calendar date; `dow == -1` computes Sunday-zero weekday. `display=0` cancels a visible stamp; nonzero displays it. The renderer gates display to recovered years 201, 2010–2013 and weekdays 0–6; weekday 7 is accepted only for non-displaying calls. `OP0 ELSE` headers are consumed before the five pushes. | high (Android `scene_calendar.cpp`; 232 main statement shapes) |
 | `(4,176)` + `[id,file,z,type,"",alpha,folder,flag]` | BMP overlay load (peer `0xb0` LoadBmp): `id` is the slot (0-10 used), `file` is the first `(3,X)` string token, `z` is the third argument (`SetBmpParam`/`ReleaseBmp` use the same id). Emitted as `bmp:{id,file,z,folder}`; `.ani`/AVI loaders are not rendered | high (peer handler + 22 corpus loads: 1002, 1006, 1007, 1008_030, 1010_030, 1013, 2001) |
 | `(4,185)` + `[id,mode,alpha,frames]` | BMP opacity/fade start: `mode` 1/3/4/6 (3 additive, 4 screen, 6 multiply), `alpha` 0-255, `frames` at the 60 Hz engine clock; emitted as `bmpAlpha` and sequenced with `(4,194)` waits | high (peer `scene_bitmaps.cpp` blend mapping + corpus shapes) |
 | `(4,192)` + `[id,x,y,angle]` | SetBmpRoll sets pivot and angle; peer converts the signed 32-bit product `angle * 360` divided by 4096 to degrees. No corpus uses; not emitted or rendered. | high (peer `scene_bitmaps.cpp` case 192) |
 | `(4,180)` / `(4,188)` / `(4,190)` / `(4,191)` | BMP release `[id]`, move `[id,x,y]`, rect `[id,x,y,w,h]`, centred zoom `[id,x,y,scale]`; emitted as `bmpRelease`/`bmpMove`/`bmpRect`/`bmpScale` (sane-value gates) | high (peer handlers + 1002/1003/1007 shapes) |
 | `(4,194)` + `[frames,0,0]` | engine Wait in 60 Hz frames. Emitted as `wait` for the BMP sequencer only; the text reader never pauses on every wait | high (peer `0xc2` Wait → WaitTimer; corpus shape) |
-| `(4,220)` / `(4,221)` + `[flag]` | NovelMode / EroMode state toggles (peer `0xdc`/`0xdd`). Emitted as `novel`/`ero`; NovelMode restyles the text plate. EroMode drives the original `ero_voice` filter: when **Female voices only** is checked, the protagonist (speaker 0 from `(4,138)` arg0) is muted; other speakers remain audible; default unchecked = 通常再生 (`ero_voice=0`). The data is `voicemap.chars` | high (peer handlers + 30/50 calls; voice filter peer `Wa2SoundMgr.PlayVoice`) |
+| `(4,220)` + `[flag]` / `(4,221)` + `[flag,ignored]` | NovelMode / EroMode state toggles (peer `0xdc`/`0xdd`). Emitted as `novel`/`ero`; NovelMode restyles the text plate. EroMode drives the original `ero_voice` filter: when **Female voices only** is checked, the protagonist (speaker 0 from `(4,138)` arg0) is muted; other speakers remain audible; default unchecked = 通常再生 (`ero_voice=0`). The data is `voicemap.chars` | high (Android `scene_controls.cpp` and `scene_voices.cpp`; peer handlers) |
 | `(4,168)` + `[ch, 0]` | wait for the channel to finish, subject to skip-state behavior; not yet emitted | high (peer `SceneEffects::dispatch`, opcode SEW) |
 | `(4,146)` / `(4,225)` + `[…,X,Y,F,…]` | backdrop show (bak): handlers **0x454f30** (`146`) / **0x456130** (`225`, extended zoom/angle/wait) → image primitive **0x4167e0** with **arg2=0** (wipe sprites via 0x402680), **arg3=0** → `B%04d%1d%1d.tga` (.rdata 0x4a2a00; third digit = time-of-day from ds:0x5218ac, see `(4,170)`). **`X=0, Y=0`** loads `B00000{tod}.tga` (1280×720 solid black in `bak.pak` → emitted as `layer:"bak", clear:true, fadeMs, sprClear:true`). **`X=-2, Y=0`** (`param0=-20=0xffffffec`) hits `0x4168f1` → `0x4495a0` (`0x440010`) which **copies the previous BG texture slot** (reuses current backdrop, NEVER clears to black → emitted as `bgReuse:true, sprClear:true`). `X>0` emits stem `f"{X:04d}{Y}{tod}"`. Missing b* leaves prior backdrop (no b→v fall-through). 442/442 main `(4,225)` stems hit `bak.pak` | high (0x454f30/0x456130 + 0x4167e0/0x4168f1 + corpus) |
 | `(4,147)` / `(4,226)` + `[…,X,Y,F,…]` | backdrop show **keeping sprites**: handlers **0x454fc0** (`147`) / **0x4561c0** (`226`) — same as 146/225 except **arg2=1** (`sprClear:false`, including `X=0` black and `X=-2` reuse); still **arg3=0** → `B%04d%1d%1d.tga` bak stems. Used with `(4,155)` + `X=-2` (`347×` main, `69×` special) to crossfade staged sprite moves over the same backdrop | high (0x454fc0/0x4561c0 + 0x4168f1 + corpus) |
@@ -707,7 +707,23 @@ First three decoded by hand from the handler prologue (each starts
 - `(4,171)` → `0x455820`: ctx `+0x2c`, `+0x18` → `FUN_00401880`,
   the int variant writing `DAT_00521910`/`DAT_00521914`.
 
-Remaining 49 handlers still need per-handler reading before any
-implementation; this table is the addressing groundwork only.
-
 Backdrop transition durations in decoded image records are milliseconds, converted from native 60 Hz frame counts. Effect `-1` is an instant cut when the effect argument can be identified unambiguously. Masked and zoom transitions remain approximated by a dissolve. Five-table AMP palettes compose channel tables 1–3 through master table 0, matching the native image-colour loop; palette selection and layer scope remain approximations.
+
+Additional static corroboration from the Android port (documentation only;
+no new player behavior):
+
+- `(4,193)` SetMovie `[stem, progressFlag]`: appends a quality suffix;
+  tracked flags >= 200 are recorded at completion and only previously seen
+  tracked clips may be skipped (`scene_movie.cpp`, citing native
+  `0x433838..0x433855`). `mvNN` alone does not establish that flag.
+- `(4,135)` K waits for input/automatic advance; `(4,136)` SetDemoMode
+  takes `[mode,ticks]`; `(4,233)/(4,234)` hide/show novel text with
+  `[ticks,wait]`; `(4,236)` Wait2 takes four arguments. See Android
+  `scene_controls.cpp` and `scene_novel.cpp`; timing remains unimplemented.
+- `(4,195)` StartTimer resets a clock origin; `(4,204)` GetTimer returns
+  elapsed ticks; `(4,207)` runEX requests a redraw and yields a frame
+  (Android `scene_controls.cpp`, citing native `0x455db0`). The current VM
+  does not implement these timer/redraw semantics.
+
+These are high-confidence descriptions of the cited implementations, not
+newly emitted playback decodes. Other table entries need per-handler reading.
