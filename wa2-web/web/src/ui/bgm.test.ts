@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
-import { resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, spriteLeftPct } from "./reader";
+import { bgmTrackVolume, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, spriteLeftPct } from "./reader";
 import { loadManifest } from "../engine/assets";
 import type { BnrRec } from "../engine/types";
 
@@ -146,6 +146,15 @@ describe("BGM timeline (bnr (4,158) cues)", () => {
     expect(resolveBgmCue(cues, 3, () => null)).toEqual({ kind: "sustain" });
   });
 
+  it("inherits saved ducking across scripts and distinguishes an explicit reset", () => {
+    const saved = { track: 3, vol: 40 };
+    expect(bgmTrackVolume(resolveBgmTimeline([], 0, RESOLVE), saved)).toBe(40);
+    expect(bgmTrackVolume(resolveBgmTimeline([{ ev: 0, vol: 255 }], 0, RESOLVE), saved)).toBe(255);
+    expect(bgmTrackVolume(resolveBgmTimeline([{ ev: 0, track: 3 }], 0, RESOLVE), saved)).toBe(255);
+    expect(bgmTrackVolume({ kind: "sustain" }, { track: 3 })).toBe(255);
+    expect(bgmTrackVolume({ kind: "stop" }, saved)).toBe(255);
+  });
+
   it("applies (4,161) BGM volume ducking and resets on a new play or stop", () => {
     const cues = [
       { ev: 0, track: 3 },
@@ -164,6 +173,8 @@ describe("BGM timeline (bnr (4,158) cues)", () => {
     expect(resolveBgmTimeline(cues, 168, RESOLVE)).toEqual({ kind: "play", url: "bgm/BGM_009_B.OGG", vol: 128 });
     // volume-only cue on inherited BGM (before any play in the script)
     expect(resolveBgmTimeline([{ ev: 5, vol: 40 }], 5, RESOLVE)).toEqual({ kind: "sustain", vol: 40 });
+    expect(resolveBgmTimeline([], 5, RESOLVE)).toEqual({ kind: "sustain" });
+    expect(resolveBgmTimeline([{ ev: 5, vol: 255 }], 5, RESOLVE)).toEqual({ kind: "sustain", vol: 255 });
     // volume-only cue after an explicit stop stays stopped
     expect(resolveBgmTimeline([{ ev: 1, track: 3 }, { ev: 5, stop: true }, { ev: 6, vol: 40 }], 6, RESOLVE)).toEqual({
       kind: "stop",

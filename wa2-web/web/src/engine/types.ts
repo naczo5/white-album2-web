@@ -468,7 +468,7 @@ export interface SaveData {
   lastLogged?: string; // position key of the last logged line
   /** Last BGM cue state for mid-scene restore: engine track number, or
    * null after an explicit stop. Absent in legacy saves. */
-  bgm?: { track: number } | null;
+  bgm?: { track: number; vol?: number } | null;
   /** Present on saves imported from the PC build. */
   native?: NativeSaveMeta;
   /** Alternative translation this run was started with (pack id). Display

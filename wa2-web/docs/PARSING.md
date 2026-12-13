@@ -732,3 +732,5 @@ with `high` confidence; tainted and ambiguous forms are omitted. The web
 reader does not yet consume these records. Rendering, transient sequencing,
 layer scope, and cross-script state remain open; the records alone do not
 resolve VFX-1 or BG-6.
+
+Split-script EroMode statements after the final line label are reference-only (`hypothesis`): the generic tail clamp cannot establish a playback boundary. In `2504_2`, the last label is stmt 716 at `0x7a98` (token 1050), while the exit is stmt 721 at `0x7b68`; applying it at the clamped label would end the filter early.

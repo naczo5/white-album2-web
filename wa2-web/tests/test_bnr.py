@@ -410,6 +410,42 @@ def test_split_image_records_anchor_to_base_token():
     assert "204900" in grp[0]["stems"]
 
 
+def test_split_trailing_ero_exit_is_not_playback_evidence():
+    from decode_bnr import split_image_records
+    payload = lscr_payload(
+        stmt(pushes(1) + [4, 221])
+        + stmt([3, 10, 4, 131])
+        + stmt(pushes(0, 0) + [4, 221]),
+    )
+    rows = split_image_records(payload, [{"tok": 10}])
+    assert {"ev": 0, "ero": True, "conf": "high"} in rows
+    assert {"ev": 0, "ero": False, "conf": "hypothesis"} in rows
+
+
+@pytest.mark.skipif(not os.environ.get("WA2_EN_PAK"), reason="BYOA EN pak not provided")
+def test_2504_split_trailing_ero_exit_corpus():
+    from decode_bnr import load_bnr, split_image_records
+    payload, _ = load_bnr(open(os.environ["WA2_EN_PAK"], "rb").read(), "2504_2")
+    stmts = list(iter_statements(payload))
+    assert stmts[716][1] == 0x7a98 and (3, 1050) in stmts[716][3]
+    assert stmts[721][1] == 0x7b68 and (4, 221) in stmts[721][3]
+    if not os.path.exists(SCRIPT_PAK):
+        pytest.skip("BYOA JP script.pak not present")
+    import bnr_anchor
+    import kcap
+    import lzss
+    with open(SCRIPT_PAK, "rb") as f:
+        pak = f.read()
+    entry = next(e for e in kcap.read_index(pak) if e.name == "2504.txt")
+    txt = pak[entry.offset:entry.offset + entry.length]
+    if entry.is_compressed:
+        size, compressed = lzss.split_datahdr(txt)
+        txt = lzss.decompress(compressed, size)
+    rows = split_image_records(payload, bnr_anchor.jp_spine_events(txt))
+    assert {"ev": 730, "ero": True, "conf": "high"} in rows
+    assert {"ev": 1047, "ero": False, "conf": "hypothesis"} in rows
+
+
 # ------------------------------------- weather / shake / calendar ops ---
 
 

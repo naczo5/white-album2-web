@@ -734,7 +734,15 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
     out: list[dict] = []
     tod = 0
     last_ev = 0
-    for idx, _off, pushes, ops, _raw, _fl in iter_statements(payload):
+    statements = list(iter_statements(payload))
+    # A trailing statement executes after the final line label. The anchor
+    # helper clamps it to that line, which is not a proven point at which to
+    # change voice filtering; retain it as reference data only.
+    labels = [idx for idx, _off, _pushes, ops, _raw, _fl in statements
+              if any(o == 3 for o, _ in ops)
+              and any(o == 4 and a in (131, 144) for o, a in ops)]
+    last_label = labels[-1] if labels else -1
+    for idx, _off, pushes, ops, _raw, _fl in statements:
         ev = anchors[idx]
         if ev < last_ev:
             ev = last_ev
@@ -743,7 +751,11 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
         tod = _update_tod(s, ops, tod)
         body = bodies[idx] if idx < len(bodies) else None
         out.extend(image_records(s, ops, ev, tod, body))
-        out.extend(r for r in mode_records(body, ev, False) if "ero" in r)
+        for r in mode_records(body, ev, False):
+            if "ero" in r:
+                if idx > last_label:
+                    r["conf"] = "hypothesis"
+                out.append(r)
     return out
 
 

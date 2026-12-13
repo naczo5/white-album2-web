@@ -1443,11 +1443,13 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     // A re-render from the backlog/settings/chart, or an Auto toggle, must
     // not re-type a line that was already fully shown.
     const alreadyDone = sameLine && lastPainted!.done;
+    const wasRead = sameLine ? currentWasRead : isRead(save);
+    const skippingLine = h.skip.active && !skipBlocked(true, h.settings.skipRead, wasRead);
     if (!alreadyDone) {
       const voice = voiceUrlFor(pos.script, pos.event, ev);
       // A muted player must not be held on the loading plate for audio they
       // cannot hear; the text is the whole line then.
-      if (h.settings.voiceVol > 0 && !h.skip.active &&
+      if (h.settings.voiceVol > 0 && !skippingLine &&
         !eroSuppressed(pos.script, pos.event) &&
         gateVoice(h, save, voice) === "wait") {
         // Keep the stage and chrome, but do not show text whose voice has
@@ -1464,11 +1466,12 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       }
     }
     plate.removeAttribute("aria-busy");
-    if (!alreadyDone) playVoice(save, ev, h.settings.voiceVol);
+    if (skippingLine) cutVoice();
+    else if (!alreadyDone) playVoice(save, ev, h.settings.voiceVol);
     // Capture whether this line was read BEFORE this display: markRead()
     // runs now, so checking isRead() later in scheduleAuto() always said
     // "read" and Ctrl-skip ignored the read-only setting entirely.
-    currentWasRead = sameLine ? currentWasRead : isRead(save);
+    currentWasRead = wasRead;
     markRead(save);
     const cls = ev.t === "say" ? "say" : "narrate";
     const who = ev.t === "say" && displaySpeaker(save, ev)
@@ -1806,6 +1809,7 @@ export function setSkipping(active: boolean): void {
     ? null
     : document.querySelector('.reader [data-act="skip"]'), active);
   if (active) {
+    if (!skipBlocked(true, curHooks.settings.skipRead, currentWasRead)) cutVoice();
     // Ctrl pressed while a voiced line is still on the loading plate:
     // repaint immediately with the gate bypassed, then let skip run.
     if (voiceGate) {
@@ -1834,6 +1838,7 @@ export function stepForward(h: ReaderHooks): void {
   // Nor may auto outrun a voice clip that is still loading; Ctrl-skip opts
   // out of the gate (see voiceGateBlocking).
   if (voiceGateBlocking(h)) return;
+  if (h.skip.active) cutVoice();
   lastPainted = null;
   const recordEnding = (id: string, verb = "Ending recorded") => {
     if (!id || save.endings.includes(id)) return;
@@ -2534,7 +2539,7 @@ export function resolveBgmCue(
       }
     }
   }
-  const volProp = vol !== undefined && vol !== 255 ? { vol } : {};
+  const volProp = vol !== undefined && (vol !== 255 || !pending) ? { vol } : {};
   if (!pending) return { kind: "sustain", ...volProp };
   if (pending.kind === "stop") return pending;
   return { ...pending, ...volProp };
@@ -2564,6 +2569,15 @@ type BgmLookup = (script: string) => BgmData["cues"][string] | undefined;
 let bgmLookup: BgmLookup | null = null;
 export function setBgmLookup(fn: BgmLookup | null): void {
   bgmLookup = fn;
+}
+
+/** Resolve a cue's effective volume, preserving the saved gain on sustain. */
+export function bgmTrackVolume(
+  cue: { kind: "play" | "stop" | "sustain"; vol?: number },
+  bgm: SaveData["bgm"],
+): number {
+  return cue.kind === "stop" ? 255 :
+    cue.kind === "play" ? (cue.vol ?? 255) : (cue.vol ?? bgm?.vol ?? 255);
 }
 
 function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
@@ -2620,7 +2634,7 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
   };
   const cue0 = bgmCueAt(save);
   let cue = cue0;
-  const trackVol = cue.kind === "stop" ? 255 : (cue.vol ?? 255);
+  const trackVol = bgmTrackVolume(cue, save.bgm);
   const trackScale = Math.max(0, Math.min(255, trackVol)) / 255;
   audio.dataset.vol = String(trackScale);
   audio.volume = Math.max(0, Math.min(1, bgmVol * trackScale));
@@ -2640,10 +2654,13 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
   }
   if (cue.kind === "play") {
     if (audio.dataset.cue !== cue.url) start(cue.url, cue.loopUrl);
-    if (cue.track !== undefined && save.bgm?.track !== cue.track) {
-      save.bgm = { track: cue.track };
+    if (cue.track !== undefined && (save.bgm?.track !== cue.track || (save.bgm?.vol ?? 255) !== trackVol)) {
+      save.bgm = { track: cue.track, ...(trackVol !== 255 ? { vol: trackVol } : {}) };
       writeAutosave(getBrowserStorage(), save);
     }
+  } else if (cue.kind === "sustain" && save.bgm && cue.vol !== undefined && (save.bgm.vol ?? 255) !== trackVol) {
+    save.bgm = { track: save.bgm.track, ...(trackVol !== 255 ? { vol: trackVol } : {}) };
+    writeAutosave(getBrowserStorage(), save);
   } else if (cue.kind === "stop") {
     stop();
     if (save.bgm !== null) {

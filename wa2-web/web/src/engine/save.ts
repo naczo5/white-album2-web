@@ -291,7 +291,11 @@ export function validateSave(raw: unknown): SaveData {
     if (!isPlainObject(data.bgm) || !Number.isInteger((data.bgm as { track?: unknown }).track)) {
       throw new Error("bad bgm state");
     }
-    data.bgm = { track: (data.bgm as { track: number }).track };
+    const bgm = data.bgm as { track: number; vol?: unknown };
+    if (bgm.vol !== undefined && (typeof bgm.vol !== "number" || !Number.isFinite(bgm.vol) || bgm.vol < 0 || bgm.vol > 255)) {
+      throw new Error("bad bgm volume");
+    }
+    data.bgm = { track: bgm.track, ...(bgm.vol !== undefined ? { vol: bgm.vol as number } : {}) };
   }
   if (data.translation !== undefined && typeof data.translation !== "string") {
     delete data.translation;

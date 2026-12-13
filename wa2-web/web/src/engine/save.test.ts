@@ -62,6 +62,20 @@ describe("saves", () => {
     expect(() => deserialize(JSON.stringify({ ...s, bgm: { track: "x" } }))).toThrow();
   });
 
+  it("preserves ducked BGM in saves and handles legacy and invalid volumes", () => {
+    const s = newSave("x", { script: "2019", event: 1 });
+    s.bgm = { track: 41, vol: 40 };
+    expect(deserialize(serialize(s)).bgm).toEqual({ track: 41, vol: 40 });
+    expect(deserialize(JSON.stringify({ ...s, bgm: { track: 41 } })).bgm).toEqual({ track: 41 });
+    expect(deserialize(JSON.stringify({ ...s, bgm: { track: 41, vol: 255 } })).bgm).toEqual({ track: 41, vol: 255 });
+    for (const vol of [-1, 256, "40", null]) {
+      expect(() => deserialize(JSON.stringify({ ...s, bgm: { track: 41, vol } }))).toThrow();
+    }
+    const quota = { setItem: () => { throw new Error("QuotaExceededError"); } } as unknown as Storage;
+    expect(writeAutosave(quota, s)).toBe(false);
+    expect(s.bgm).toEqual({ track: 41, vol: 40 });
+  });
+
   it("repairs a missing updatedAt from an imported file", () => {
     const s = newSave("x", { script: "2019", event: 1 });
     const raw = JSON.stringify({ ...s, updatedAt: undefined });
