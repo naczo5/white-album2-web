@@ -245,7 +245,7 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # every other engine call may return a value (GetTimer,
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
-                if arg not in (5, 131, 144, 150, 154, 155, 167, 173, 174, 175, 203,
+                if arg not in (5, 131, 144, 150, 152, 153, 154, 155, 167, 171, 173, 174, 175, 203,
                                225, 226, 227, 229, 230):
                     tainted = True
         else:
@@ -485,6 +485,28 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
         return []
     vals = [int(v) for v in stack]
     out: list[dict] = []
+
+    # Only standalone, fully evaluated calls are safe: other calls can
+    # consume stack values and cannot be associated with these arguments.
+    calls = [a for o, a in ops if o == 4 and a != 5]
+    if len(calls) == 1 and calls[0] in (152, 153):
+        op = calls[0]
+        if len(vals) == (5 if op == 152 else 4):
+            duration = vals[0]
+            returning = op == 152
+            rgb = vals[2:] if returning else vals[1:]
+            out.append({"ev": ev, "colour": {
+                "frames": duration,
+                "returnFrames": vals[1] if returning else None,
+                "rgb": [max(0, min(255, v)) for v in rgb],
+            }, "conf": "high"})
+
+    if calls == [171] and len(vals) == 2:
+        value, selector = vals
+        if 0 <= value <= 256 and selector in (0, 1, 2):
+            out.append({"ev": ev, "chroma": {"value": value,
+                                                "selector": selector},
+                        "conf": "high"})
 
     if any(o == 4 and a == 173 for o, a in ops):
         # SetWeather [mode, speedX, speedY, count, flag2, index]; the engine

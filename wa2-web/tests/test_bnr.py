@@ -717,3 +717,22 @@ def test_amp_composes_master_after_channel_tables():
     assert lut["r"][10] == 244
     assert lut["g"][10] == 245
     assert decode_lut(identity)["b"][10] == 10
+
+
+def test_colour_and_chroma_records_require_unambiguous_arguments():
+    from decode_bnr import presentation_records
+
+    assert presentation_records(pushes(3, 40, 300, -5, 64) + [4, 152], 7) == [
+        {"ev": 7, "colour": {"frames": 3, "returnFrames": 40,
+                              "rgb": [255, 0, 64]}, "conf": "high"}]
+    assert presentation_records(pushes(60, 128, 128, 128) + [4, 153], 8) == [
+        {"ev": 8, "colour": {"frames": 60, "returnFrames": None,
+                              "rgb": [128, 128, 128]}, "conf": "high"}]
+    assert presentation_records(pushes(0, 2) + [4, 171], 9) == [
+        {"ev": 9, "chroma": {"value": 0, "selector": 2}, "conf": "high"}]
+    assert presentation_records(pushes(0, 3) + [4, 171], 9) == []
+    assert presentation_records(pushes(257, 0) + [4, 171], 9) == []
+    assert presentation_records(pushes(60, 0, 0) + [4, 153], 9) == []
+    assert presentation_records([2, 1] + pushes(0, 0) + [4, 171], 9) == []
+    assert presentation_records([1, 1] + pushes(0, 0) + [4, 171], 9) == []
+    assert presentation_records(pushes(0, 0) + [4, 171, 4, 173], 9) == []

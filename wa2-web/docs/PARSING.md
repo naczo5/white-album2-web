@@ -710,3 +710,25 @@ no new player behavior):
 
 These are high-confidence descriptions of the cited implementations, not
 newly emitted playback decodes. Other table entries need per-handler reading.
+
+### Scene colour and chroma: decoded reference records (not yet rendered)
+
+`(4,152)` takes `[outFrames, returnFrames, r, g, b]`; `(4,153)` takes
+`[frames, r, g, b]` and holds the target. RGB channels clamp to 0..255;
+128 is neutral. The executable handlers at `0x455350` and `0x4553a0`
+read five and four argument slots respectively and call `0x401de0`;
+`scene_colour.cpp` describes the two-stage interpolation. The English main
+corpus has 175 and 346 statements respectively, with one 153 statement
+not having four literal pushes.
+
+`(4,171)` takes `[value, selector]`; `0x455820` calls `0x401880`, which
+writes both modes for selector 0, background for 1, character for 2. Image
+styles accept chroma 0..256; the main corpus has 199 `[0,0]` and 203
+`[255,0]` statements. Chroma affects image loading and character style
+invalidation, not the dialogue UI.
+
+These proven standalone literal forms emit `colour` and `chroma` records
+with `high` confidence; tainted and ambiguous forms are omitted. The web
+reader does not yet consume these records. Rendering, transient sequencing,
+layer scope, and cross-script state remain open; the records alone do not
+resolve VFX-1 or BG-6.
