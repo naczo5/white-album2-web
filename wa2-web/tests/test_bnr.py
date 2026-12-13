@@ -202,7 +202,7 @@ def test_decode_img_op147_neg2_reuses_backdrop_never_clears():
     assert len(reuse) == 1
     assert reuse[0]["layer"] == "bak"
     assert reuse[0]["sprClear"] is False
-    assert reuse[0]["fadeMs"] == 30
+    assert reuse[0]["fadeMs"] == 500
     assert not reuse[0].get("clear")
 
 
@@ -219,13 +219,13 @@ def test_decode_img_ext_ops_225_226_227():
     # Extended bak/grp ops (WA2.exe 0x456130/0x4561c0/0x456250) carry float
     # zoom/angle + trailing wait arg after [effect, X, Y, fade, mode, px, py].
     recs = _decode_syn(pushes(1, 2006, 0, 120, 0, 0, 50, 0, 0) + [4, 225])
-    _img_row(recs, layer="bak", sprClear=True, stems=["200600"], fade=120)
+    _img_row(recs, layer="bak", sprClear=True, stems=["200600"], fade=2000)
 
     recs = _decode_syn(pushes(1, 2006, 0, 60, 0, 0, 0, 0, 0) + [4, 226])
-    _img_row(recs, layer="bak", sprClear=False, stems=["200600"], fade=60)
+    _img_row(recs, layer="bak", sprClear=False, stems=["200600"], fade=1000)
 
     recs = _decode_syn(pushes(1, 20020, 0, 120, 0, 0, 0, 0, 0) + [4, 227])
-    row = _img_row(recs, layer="grp", sprClear=True, fade=120)
+    row = _img_row(recs, layer="grp", sprClear=True, fade=2000)
     assert "200200" in row["stems"]
 
     recs = _decode_syn(pushes(1, 0, 0, 90, 0, 0, 0, 0, 0) + [4, 225])
@@ -281,7 +281,7 @@ def test_decode_img_multiop_trailing_6_slice():
         + [6, 18, 6, 19, 4, 196, 4, 148, 6, 21],
     )
     row = _img_row(recs, layer="grp")
-    assert row["fade"] == 45
+    assert row["fade"] == 750
     assert "200101" in row["stems"]
 
 
@@ -299,7 +299,7 @@ def test_decode_img_6_27_variant_slice():
         + [4, 148],
     )
     row = _img_row(recs, layer="grp")
-    assert row["fade"] == 7
+    assert row["fade"] == 117
     assert "908" in row["stems"]
 
 
@@ -311,7 +311,7 @@ def test_decode_img_3907_resolution_pushes():
         + pushes(1280, 720)
         + [4, 146],
     )
-    _img_row(recs, layer="bak", stems=["501020"], fade=90)
+    _img_row(recs, layer="bak", stems=["501020"], fade=1500)
 
 
 def test_decode_amb_channel_is_not_clamped_to_three():
@@ -391,7 +391,7 @@ def test_decode_weather_set_173():
     assert len(weather) == 1
     assert weather[0]["weather"] == {
         "mode": 3, "sx": 10, "sy": 10, "count": 128,
-        "flag2": 2, "index": 0,
+        "flag2": 2, "index": 0, "turb": 0,
     }
     assert weather[0]["conf"] == "high"
 
@@ -402,7 +402,7 @@ def test_decode_weather_set_173_has_no_seven_arg_turbulence_path():
     # old invented `turb = vals[6]` shape cannot reappear.
     recs = _decode_syn(pushes(99, 6, 10, 20, 30, 2, 0) + [4, 173])
     w = [r for r in recs if "weather" in r][0]["weather"]
-    assert "turb" not in w
+    assert w["turb"] == 0
     assert (w["mode"], w["sx"], w["sy"], w["count"]) == (6, 10, 20, 30)
 
 
@@ -463,7 +463,7 @@ def test_decode_shake_150_types_1_and_9_only():
     recs = _decode_syn(pushes(9, 32, 30, 2, 32) + [4, 150])
     shake = [r for r in recs if "shake" in r]
     assert len(shake) == 1
-    assert shake[0]["shake"] == {"type": 9, "strength": 32, "frames": 30}
+    assert shake[0]["shake"] == {"type": 9, "strength": 32, "frames": 30, "direction": 2}
 
     recs = _decode_syn(pushes(1, 16, 20, 2, 32) + [4, 150])
     assert [r for r in recs if "shake" in r][0]["shake"]["type"] == 1
@@ -542,7 +542,7 @@ def test_corpus_calendar_op0_else_years_2014_3016():
 
 def test_dedupe_preserves_presentation_only_records():
     from decode_bnr import dedupe_recs
-    shake = {"type": 9, "strength": 32, "frames": 30}
+    shake = {"type": 9, "strength": 32, "frames": 30, "direction": 2}
     cal = {"year": 2010, "month": 11, "day": 24, "dow": 3}
     rows = [
         {"ev": 1, "weather": {"sx": 30}, "conf": "high"},
@@ -669,3 +669,21 @@ def test_decode_img_ext_225_bails_on_tainted_body():
         [2, 0] + pushes(1, 2006, 0, 120, 0, 0, 0, 0, 0) + [4, 225],
     )
     assert not [r for r in recs if r.get("layer") == "bak"]
+
+
+def test_image_transition_ticks_and_instant_effect():
+    row = _img_row(_decode_syn(pushes(1, 1001, 0, 120, 0, 0, 0) + [4, 146]))
+    assert row["fade"] == 2000
+    row = _img_row(_decode_syn(pushes(-1, 1001, 0, 120, 0, 0, 0) + [4, 146]))
+    assert row["fade"] == 0
+
+
+def test_amp_composes_master_after_channel_tables():
+    from build_luts import decode_lut
+    master = bytes(reversed(range(256)))
+    red = bytes((x + 1) % 256 for x in range(256))
+    identity = bytes(range(256))
+    lut = decode_lut(master + red + identity + identity + identity)
+    assert lut["r"][10] == 244
+    assert lut["g"][10] == 245
+    assert decode_lut(identity)["b"][10] == 10

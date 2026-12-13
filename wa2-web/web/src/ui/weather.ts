@@ -56,6 +56,7 @@ export interface ShakeCue {
   type: number;
   strength: number;
   frames: number;
+  direction?: number;
 }
 
 export interface ShakeRec {
@@ -133,7 +134,7 @@ function mergeWeather(
     sy: mergedNumber(w.sy, prev ? prev.sy : 12),
     count: mergedNumber(w.count, prev ? prev.count : 120),
   };
-  const turb = mergedOptional(w.turb, prev?.turb);
+  const turb = mergedOptional(w.turb, mode === null ? prev?.turb : prev?.turb === undefined ? undefined : 0);
   if (turb !== undefined) next.turb = turb;
   const index = mergedOptional(w.index, prev?.index);
   if (index !== undefined) next.index = index;
@@ -648,6 +649,13 @@ export function hideCalendar(reader?: HTMLElement | null): void {
 let shakeCleanup: (() => void) | null = null;
 let shakeTimer: number | null = null;
 
+/** Native compass vectors; older decoded records default to horizontal. */
+export function shakeDirection(direction?: number): [number, number] {
+  const vectors: [number, number][] = [[0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1], [1, 0], [1, 1]];
+  return direction !== undefined && Number.isInteger(direction) && direction >= 0 && direction < 8
+    ? vectors[direction] : [1, 0];
+}
+
 /** Apply a type 1 (horizontal) / 9 (2D) shake to the stage. The animation
  * drives the CSS `translate` property, never `transform`, so a camera/zoom
  * transform on the same element still composes. Duration is
@@ -662,6 +670,9 @@ export function applyShake(reader: HTMLElement, cue: ShakeCue): void {
   if (ms <= 0) return;
   shakeCleanup?.();
   const amplitude = Math.max(1, Math.min(48, Math.abs(Math.round(cue.strength)) || 1));
+  const [dx, dy] = shakeDirection(cue.direction);
+  stage.style.setProperty("--shake-x", `${amplitude * dx}px`);
+  stage.style.setProperty("--shake-y", `${amplitude * dy}px`);
   const cls = cue.type === 1 ? "stage-shake-x" : "stage-shake-2d";
   stage.style.setProperty("--shake-amp", `${amplitude}px`);
   stage.style.setProperty("--shake-ms", `${ms}ms`);
@@ -677,6 +688,8 @@ export function applyShake(reader: HTMLElement, cue: ShakeCue): void {
     done = true;
     stage.classList.remove("stage-shake-x", "stage-shake-2d");
     stage.style.removeProperty("--shake-amp");
+    stage.style.removeProperty("--shake-x");
+    stage.style.removeProperty("--shake-y");
     stage.style.removeProperty("--shake-ms");
     stage.removeEventListener("animationend", onEnd);
     if (shakeTimer !== null) {

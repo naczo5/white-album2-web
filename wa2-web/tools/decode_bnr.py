@@ -491,7 +491,7 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
             out.append({"ev": ev,
                         "weather": {"mode": mode, "sx": sx, "sy": sy,
                                     "count": count, "flag2": flag2,
-                                    "index": index},
+                                    "index": index, "turb": 0},
                         "conf": "high"})
 
     if any(o == 4 and a == 174 for o, a in ops):
@@ -553,7 +553,8 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
             if typ in SHAKE_TYPES:
                 out.append({"ev": ev,
                             "shake": {"type": typ, "strength": strength,
-                                      "frames": frames},
+                                      "frames": frames,
+                                      **({"direction": vals[3]} if len(vals) >= 4 and 0 <= vals[3] <= 7 else {})},
                             "conf": "high"})
 
     if any(o == 4 and a == 203 for o, a in ops):
@@ -632,6 +633,16 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
                   else _extract_img_args(s, ops))
     if x is None:
         return out
+    # The script uses 60 Hz ticks; generated timing fields are milliseconds.
+    # Only use the effect where the argument position is unambiguous.
+    effect = None
+    if is_ext and body is not None:
+        stack, _ops, tainted = _eval_stmt_body(body)
+        if not tainted and stack and isinstance(stack[0], int):
+            effect = stack[0]
+    elif len(ops) == 1 and len(s) in (7, 9, 11):
+        effect = s[0]
+    fade = 0 if effect == -1 else round(max(0, fade or 0) * 1000 / 60)
     is_grp = has148 or has227
     layer = "grp" if is_grp else "bak"
     spr_clear = has146 or has148 or has225 or has227

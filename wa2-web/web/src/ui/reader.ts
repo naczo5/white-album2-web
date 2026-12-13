@@ -2659,16 +2659,16 @@ export function resolveFade(
   event: number,
   executedRanges?: readonly [number, number][],
 ): number | null {
-  const cap = (v: number) => Math.max(0, Math.min(2000, v));
+  const cap = (v: number) => Math.max(0, Math.min(60_000, v));
   let pending: number | null = null;
   for (const r of recs) {
     if (r.ev > event || r.conf !== "high") continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.fadeMs) {
+    if (r.fadeMs !== undefined) {
       pending = cap(r.fadeMs);
     } else if (r.stems?.length || r.clear) {
-      // An image change carries its own transition (or the default when 0).
-      pending = r.fade ? cap(r.fade) : null;
+      // An image change carries its own transition, including instant cuts.
+      pending = r.fade != null ? cap(r.fade) : null;
     }
     // se/cam-only recs are not visual timing: ignored, never reset.
   }

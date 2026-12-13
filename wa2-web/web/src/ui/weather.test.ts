@@ -7,6 +7,7 @@ import {
   resolveShakeCue,
   resolveWeather,
   shakeDurationMs,
+  shakeDirection,
   type CalendarRec,
   type ShakeRec,
   type WeatherRec,
@@ -194,4 +195,20 @@ describe("screen shake", () => {
     // current event is live even outside the ranges
     expect(resolveShakeCue(recs, 6, 7, [])?.ev).toBe(7);
   });
+});
+
+
+it("maps native compass directions and supports older records", () => {
+  expect(shakeDirection(0)).toEqual([0, 1]);
+  expect(shakeDirection(1)).toEqual([-1, 1]);
+  expect(shakeDirection(6)).toEqual([1, 0]);
+  expect(shakeDirection()).toEqual([1, 0]);
+});
+
+
+it("a new weather system resets prior turbulence, including older records", () => {
+  expect(resolveWeather([
+    { ev: 1, conf: "high", weather: { mode: 3, turb: 5 } },
+    { ev: 2, conf: "high", weather: { mode: 3 } },
+  ], 2)?.turb).toBe(0);
 });

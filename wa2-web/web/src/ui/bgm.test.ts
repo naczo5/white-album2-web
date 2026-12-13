@@ -494,7 +494,7 @@ describe("fade resolver (bnr fadeMs)", () => {
     ];
     expect(resolveFade(recs, 1)).toBeNull();
     expect(resolveFade(recs, 2)).toBe(1000);
-    expect(resolveFade(recs, 6)).toBe(2000);
+    expect(resolveFade(recs, 6)).toBe(60000);
     // image change without fade value: default timing
     expect(resolveFade(recs, 10)).toBeNull();
   });
@@ -587,3 +587,9 @@ describe("CFG executedRanges branch filtering", () => {
   });
 });
 
+
+
+it("preserves an instant backdrop transition", () => {
+  expect(resolveFade([{ ev: 1, stems: ["100100"], fade: 0, conf: "high" }], 1)).toBe(0);
+  expect(resolveFade([{ ev: 1, clear: true, fadeMs: 0, conf: "high" }], 1)).toBe(0);
+});
