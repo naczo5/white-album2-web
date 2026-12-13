@@ -229,7 +229,7 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                     stack.append(pop() + 1)
                 elif arg == 26:
                     stack.append(pop() - 1)
-                elif arg in (0, 28, 29):
+                elif arg in (0, 28, 29, 30):
                     pass
                 else:
                     tainted = True
@@ -241,7 +241,7 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # every other engine call may return a value (GetTimer,
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
-                if arg not in (5, 131, 144, 150, 167, 173, 174, 175, 203,
+                if arg not in (5, 131, 144, 150, 154, 155, 167, 173, 174, 175, 203,
                                225, 226, 227, 229, 230):
                     tainted = True
         else:
@@ -846,14 +846,18 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         # malformed.
         has154 = any(o == 4 and a == 154 for o, a in ops)
         has155 = any(o == 4 and a == 155 for o, a in ops)
-        if (has154 or has155) and len(s) >= 3:
-            pid, face, base = s[0], s[1], s[2]
+        sprite_args, _, sprite_tainted = _eval_stmt_body(body)
+        if ((has154 or has155) and not sprite_tainted and len(sprite_args) >= 3
+                and all(isinstance(v, int) for v in sprite_args[:3])):
+            pid, face, base = sprite_args[:3]
             prefix = SPRITE_PREFIXES.get(pid)
             if prefix:
                 if face == 4000:
                     recs.append({"ev": ev, "sprHide": pid, "conf": "high"})
                 elif base >= 100:
-                    pos = s[3] if len(s) >= 4 and 0 <= s[3] <= 10 else None
+                    pos = (sprite_args[3] if len(sprite_args) >= 4
+                           and isinstance(sprite_args[3], int)
+                           and 0 <= sprite_args[3] <= 10 else None)
                     recs.append({"ev": ev,
                                  "spr": {"id": pid,
                                          "stem": "%s%06d" % (prefix,

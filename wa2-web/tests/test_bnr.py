@@ -36,6 +36,19 @@ def pushes(*vals: int) -> list[int]:
     return out
 
 
+def test_sprite_show_folds_expression_and_rejects_unknown_values(monkeypatch):
+    import decode_bnr
+    body = pushes(2, 115, 1000, 100000) + [6, 16] + pushes(1) + [4, 154]
+    monkeypatch.setattr(decode_bnr, "load_bnr",
+                        lambda *_: (lscr_payload(stmt(body)), None))
+    monkeypatch.setattr(decode_bnr.kcap, "read_index", lambda *_: [])
+    rows = decode_bnr.decode_script(b"", "test")
+    assert any(r.get("spr") == {"id": 2, "stem": "set101115", "pos": 1}
+               for r in rows)
+    body[:0] = [2, 1]
+    assert not any("spr" in r for r in decode_bnr.decode_script(b"", "test"))
+
+
 def test_decode_lac_name_accepts_bgm_se_voice():
     assert decode_lac_name(xor_name("BGM_001_A.OGG")) == "BGM_001_A.OGG"
     assert decode_lac_name(xor_name("BGM_074.OGG")) == "BGM_074.OGG"

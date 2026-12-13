@@ -19,7 +19,7 @@ export interface BmpLayer {
   folder?: string;
   z: number;
   alpha: number; // 0..255
-  /** SetBmpParam blend mode: 3/4 additive, 6 mask (approximated). */
+  /** SetBmpParam blend mode. */
   mode?: number;
   x?: number;
   y?: number;
@@ -197,11 +197,9 @@ export function bmpStylePlan(
 ): BmpStylePlan {
   const plan: BmpStylePlan = {
     zIndex: String(60 + Math.max(0, Math.min(20, layer.z || 0))),
-    // Additive blend modes 3/4 (`bmp_add`/`add` shaders); `plus-lighter` is
-    // the CSS additive blend. Mode 6 (mask) has no exact CSS equivalent.
-    mixBlendMode: layer.mode === 3 || layer.mode === 4
-      ? "plus-lighter"
-      : "normal",
+    mixBlendMode: layer.mode === 3 ? "plus-lighter"
+      : layer.mode === 4 ? "screen"
+      : layer.mode === 6 ? "multiply" : "normal",
     objectFit: layer.w !== undefined && layer.h !== undefined ? "fill" : "contain",
   };
   if (updateAlpha) {
@@ -367,6 +365,7 @@ export function clearBmp(stage?: HTMLElement | null): void {
   cursor = null;
   ro?.disconnect();
   ro = null;
+  stage ??= roStage;
   roStage = null;
   stage?.querySelectorAll(":scope > .stage-bmp-space").forEach((el) => el.remove());
   stage?.querySelectorAll(":scope > img.stage-bmp").forEach((el) => el.remove());

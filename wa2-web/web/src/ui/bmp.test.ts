@@ -76,6 +76,8 @@ describe("BMP overlay timeline", () => {
     expect(hold.transition).toBeUndefined();
     expect(hold.opacity).toBeUndefined();
     expect(hold.mixBlendMode).toBe("plus-lighter");
+    expect(bmpStylePlan({ ...layer, mode: 4 }).mixBlendMode).toBe("screen");
+    expect(bmpStylePlan({ ...layer, mode: 6 }).mixBlendMode).toBe("multiply");
     // A rect layer fills its box; the default is contain.
     expect(bmpStylePlan({ ...layer, w: 10, h: 20 }).objectFit).toBe("fill");
     expect(bmpStylePlan(layer).objectFit).toBe("contain");
