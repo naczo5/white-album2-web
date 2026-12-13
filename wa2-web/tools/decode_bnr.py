@@ -241,7 +241,7 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # every other engine call may return a value (GetTimer,
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
-                if arg not in (5, 131, 144, 150, 173, 174, 175, 203,
+                if arg not in (5, 131, 144, 150, 167, 173, 174, 175, 203,
                                225, 226, 227, 229, 230):
                     tainted = True
         else:
@@ -798,12 +798,18 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         # The player treats both as a stop (fade is presentation-only).
         has165 = any(o == 4 and a == 165 for o, a in ops)
         has166 = any(o == 4 and a == 166 for o, a in ops)
+        has167 = any(o == 4 and a == 167 for o, a in ops)
         # Mode 2 adjusts an already-active channel (0x40f400's param_6==2
         # branch only touches the existing handle); it is not a new play and
         # has no handle to start. Modes >=3 make 0x4065d0 fail. Only 0/1
         # are plays. Out-of-range channels are not the 16-record array: the
         # 4 corpus cases like (4,166)[120,0] carry a duration in s[0] and
         # are rejected instead of clamped into a fake channel 15.
+        #
+        # (4,167) [ch, vol, fade] is SEV (SetSEVolume): handler 0x455790 ->
+        # ramps channel ch volume to clamp(vol, 0, 255) over fade frames
+        # (162 uses across 50 scripts; e.g. 1002 ev 181 fades in Kazusa's
+        # piano on ch 2 from vol 0 to 150).
         if (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
                 and s[5] in (0, 1) and 0 <= s[0] <= 15):
             recs.append({"ev": ev,
@@ -813,6 +819,14 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         elif (has166 and ops and ops[0] == (4, 166) and len(s) >= 2
               and 0 <= s[0] <= 15):
             recs.append({"ev": ev, "ambStop": s[0], "conf": "high"})
+        elif has167 and ops and ops[-1] == (4, 167):
+            args, _fops, tainted = _eval_stmt_body(body)
+            if (not tainted and len(args) >= 3
+                    and isinstance(args[0], int) and isinstance(args[1], int)
+                    and 0 <= args[0] <= 15 and 0 <= args[1] <= 255):
+                recs.append({"ev": ev,
+                             "ambVol": {"ch": args[0], "vol": args[1]},
+                             "conf": "high"})
         # Standing sprites (4,154)/(4,155): [pid, face, base, pos, ...].
         # WA2.exe: handlers 0x4553f0/0x455590 -> 0x4160e0 -> filename
         # sprintf("%s%06d.tga", table[prefix_id], file) under char\ ;
