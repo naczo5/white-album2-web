@@ -112,6 +112,19 @@ describe("CFG VM primitives", () => {
   });
 });
 
+describe("deep CFG seeking", () => {
+  it("reaches the target after more than 4,000 instructions", () => {
+    const cfg: CfgData = { version: 1, vars: [], scripts: { "2001": { "0": [
+      ...Array.from({ length: 5000 }, () => ({ t: "setL" as const, idx: 0, op: "+=" as const, val: 1 })),
+      { t: "play" as const, from: 50, to: 52 },
+    ] } } };
+    const flags: Flags = { aff: {}, set: {} };
+    expect(seekCfg(cfg, { script: "2001", event: 50 }, flags)).toEqual({ script: "2001", event: 50 });
+    expect(flags.cfg?.l[0]).toBe(5000);
+    expect(stepCfg(cfg, { script: "2001", event: 50 }, flags).pos.event).toBe(51);
+  });
+});
+
 describe("CFG VM execution, choices, SCall/ret and Router integration", () => {
   const cfg: CfgData = {
     version: 1,

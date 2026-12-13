@@ -154,8 +154,8 @@ OPEN_ITEMS = [
     "bitmasks share base 900 named in GFLAG.dat record 61. Read "
     "the 23x4 band from choiceTable first, then treat any remaining "
     "900..991 bits as unclassified.",
-    "Movie and music band ids overlap in the low 200s (movie sentinel 80, "
-    "music 100 + trackId); treat 201..224 as movies and 101..199 as music.",
+    "Movie flags occupy 200..224; slot 80 is the prologue scene flag. "
+    "Music flags occupy 101..199.",
     "Slot 99 is system-reserved and force-zeroed: the guarded flag setter at "
     "0x405320 compares the index with 99, substitutes 0 and reports the "
     "rejection; SetSelectMess compares GetGameFlag(99) (always 0) against "

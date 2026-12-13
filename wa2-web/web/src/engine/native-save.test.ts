@@ -67,6 +67,8 @@ function nativeBuffer(opts: {
   // Exact VM signature: PC save v2 / VM 1.00 / single-script layout 4.
   writeAscii(buf, 0x134d4, opts.vmVersion ?? "1.00");
   writeU32(buf, 0x134d8, opts.layout ?? 4);
+  writeU32(buf, 0x134dc, 12 + 5 * 53648);
+  writeU32(buf, 0x1c014, 1);
   writeU32(buf, 0x1c01c, opts.parseMode ?? 131);
   writeU32(buf, 0x1c18c, opts.scriptPos ?? 0x37ac0);
   writeU32(buf, 0x203d4, opts.jumpCount ?? 0);
@@ -128,11 +130,20 @@ describe("native save parser", () => {
     expect(save.argCount).toBe(0);
   });
 
+  it("accepts known suspended commands and ignores stale command IDs without a pending call", () => {
+    for (const parseMode of [130, 131, 133, 194, 207, 209, 236]) {
+      expect(parseNativeSave(nativeBuffer({ parseMode }))).not.toBeNull();
+    }
+    const b = nativeBuffer({ parseMode: 999 });
+    writeU32(new Uint8Array(b), 0x1c014, 0);
+    expect(parseNativeSave(b)).not.toBeNull();
+  });
+
   it("summarizes jump-stack records instead of dropping them", () => {
     const ab = nativeBuffer({ jumpCount: 2 });
     const dv = new DataView(ab);
     dv.setUint32(0x1e4a8, 3, true);
-    dv.setUint32(0x1e4a8 + 4, 7, true);
+    dv.setUint32(0x1e4a8 + 8, 7, true);
     dv.setUint32(0x1e4a8 + 12, 0x1234, true);
     dv.setUint32(0x1e4a8 + 528, 1, true);
     const save = parseNativeSave(ab)!;
@@ -147,9 +158,10 @@ describe("native save parser", () => {
       ["version 1", (() => { const b = nativeBuffer(); new Uint8Array(b)[0] = 1; return b; })()],
       ["vm version", nativeBuffer({ vmVersion: "1.01" })],
       ["layout", nativeBuffer({ layout: 5 })],
-      ["parse mode", nativeBuffer({ parseMode: 130 })],
+      ["unsupported pending command", nativeBuffer({ parseMode: 999 })],
+      ["VM record length", (() => { const b = nativeBuffer(); writeU32(new Uint8Array(b), 0x134dc, 0); return b; })()],
       ["jump count", nativeBuffer({ jumpCount: 16 })],
-      ["arg count", nativeBuffer({ argCount: 257 })],
+      ["arg count", nativeBuffer({ argCount: 256 })],
       ["option count", (() => { const b = nativeBuffer(); writeU32(new Uint8Array(b), 0x11710, 4); return b; })()],
       ["nested script slot", (() => {
         const b = nativeBuffer();

@@ -396,9 +396,11 @@ function recordGameFlag(id: number, val: number): void {
   if (id >= 101 && id <= 199) {
     const track = id - 100;
     if (!p.music.includes(track)) p.music.push(track);
-  } else if (id >= 201 && id <= 224) {
+  } else if (id >= 200 && id <= 224) {
     const movie = id - 200;
     if (!p.movies.includes(movie)) p.movies.push(movie);
+  } else if (id === 80) {
+    if (!p.ero.includes(80)) p.ero.push(80);
   } else if (id >= 300 && id <= 322) {
     const ero = id - 300;
     if (!p.ero.includes(ero)) p.ero.push(ero);

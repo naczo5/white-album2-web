@@ -3,7 +3,7 @@
 // Format evidence (samples from WA2.exe; byte-for-byte cross-checked with the
 // Apache-2.0 galhack/WhiteAlbum2_iOS `convert_pc_saves.py` VM layout):
 //   0x00000  u32 version (2)
-//   0x00004  u32 playtime/serial
+//   0x00004  u32 story classification (legacy playtime field name retained)
 //   0x00008  SYSTEMTIME (8 x u16)
 //   0x00018  CP932 current-line preview (64-byte buffer)
 //   0x112c2  CP932 full current line
@@ -13,13 +13,13 @@
 //   0x11914  choice option 3
 //   0x134d4  VM version signature, ASCII "1.00"
 //   0x134d8  u32 script-storage layout (4 = single script, no nested stack)
-//   0x1c01c  u32 parse mode / pending PC function (131 = stable dialogue,
-//            209 = route-choice snapshot)
+//   0x1c014  u32 pending-command flag
+//   0x1c01c  u32 pending PC function (if the flag is set)
 //   0x1c18c  u32 ScriptPos: byte offset in the script's `.bnr` (the pointer
 //            sits after the last executed statement; the engine runs ahead
 //            through no-wait ops — observed 7 events on the JP sample set)
 //   0x1c190  operand stack, 256 x 20-byte VM arguments
-//   0x1d590  u32 operand stack count (<= 256)
+//   0x1d590  u32 operand stack count (<= 255)
 //   0x1d594  local ints, 26 variables x 16 call frames (frame 0 = +0,
 //            stride 64 bytes; only frame 0 is imported)
 //   0x1dc14  local floats, same 26 x 16 layout
@@ -70,7 +70,7 @@ const OFF_VM_STACK = 0x134e0;
 const VM_SLOT_SIZE = 53648;
 const OFF_PARSE_MODE = 0x1c01c;
 const OFF_SCRIPT_POS = 0x1c18c;
-const MAX_ARGS = 256;
+const MAX_ARGS = 255;
 const OFF_ARGS_COUNT = 0x1d590;
 const OFF_LOCALS_INT = 0x1d594;
 const OFF_LOCALS_FLOAT = 0x1dc14;
@@ -114,7 +114,7 @@ export interface NativeSave {
   vmVersion: string;
   /** Script-storage layout at 0x134d8 (4). */
   layout: number;
-  /** Pending PC function / parse mode at 0x1c01c (131 or 209). */
+  /** Pending PC function / parse mode at 0x1c01c; may be stale if not pending. */
   parseMode: number;
   /** Byte offset in the script's `.bnr` (0x1c18c). */
   scriptPos: number;
@@ -298,9 +298,11 @@ export function parseNativeSave(buffer: ArrayBuffer): NativeSave | null {
   if (b.length < OFF_SCRIPT + 8) return null;
   const vmVersion = String.fromCharCode(...b.subarray(OFF_VM_VERSION, OFF_VM_VERSION + 4));
   if (vmVersion !== "1.00") return null;
-  if (u32(b, OFF_LAYOUT) !== 4) return null;
+  if (u32(b, OFF_LAYOUT) !== 4 || u32(b, 0x134dc) !== 12 + 5 * VM_SLOT_SIZE) return null;
   const parseMode = u32(b, OFF_PARSE_MODE);
-  if (parseMode !== 131 && parseMode !== 209) return null;
+  const pending = u32(b, 0x1c014) !== 0;
+  // Only accept suspended commands whose scene position can be mapped.
+  if (pending && ![130, 131, 133, 194, 207, 209, 236].includes(parseMode)) return null;
   const jumpCount = u32(b, JUMP_COUNT);
   if (jumpCount > MAX_JUMPS) return null;
   const argCount = u32(b, OFF_ARGS_COUNT);
@@ -335,7 +337,7 @@ export function parseNativeSave(buffer: ArrayBuffer): NativeSave | null {
     const at = OFF_JUMPS + i * JUMP_SIZE;
     jumpStack.push({
       type: u32(b, at),
-      count: u32(b, at + 4),
+      count: u32(b, at + 8),
       end: u32(b, at + 12),
       condition: u32(b, at + 528),
     });
@@ -612,7 +614,8 @@ export function nativeToSave(
     speaker: native.speaker || undefined,
     options: native.options.length ? native.options : undefined,
     timestamp: native.timestamp || undefined,
-    playtime: native.playtime || undefined,
+    // Offset 0x04 is a story code, not elapsed play time. Existing saved
+    // metadata remains readable, but new imports must not invent playtime.
     version: native.version || undefined,
     ambiguous: position.ambiguous || undefined,
     confidence: position.confidence,

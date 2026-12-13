@@ -2474,7 +2474,7 @@
   "Region A slot 0 is untrustworthy: the script->slot resolver at 0x40ea10 falls back to index 0 for ids absent from the 0x4be530 table and accumulates them there. The sample save shows a 52-bit gap (63->115) and a tail out to bit 1760 while 1001 itself has 85 message lines. Excluded from import; keep as reference only.",
   "GFLAG.dat record 0 holds slot 0 (ic-end clear flag written by 1013); record 61 holds slot 900 (choiceBandBase reservation in Region C).",
   "Region C band 900+ is shared: 900 + 4*choiceIdx + nodeIdx choice bitmasks share base 900 named in GFLAG.dat record 61. Read the 23x4 band from choiceTable first, then treat any remaining 900..991 bits as unclassified.",
-  "Movie and music band ids overlap in the low 200s (movie sentinel 80, music 100 + trackId); treat 201..224 as movies and 101..199 as music.",
+  "Movie flags occupy 200..224; slot 80 is the prologue scene flag. Music flags occupy 101..199.",
   "Slot 99 is system-reserved and force-zeroed: the guarded flag setter at 0x405320 compares the index with 99, substitutes 0 and reports the rejection; SetSelectMess compares GetGameFlag(99) (always 0) against choice gate conditions. Not an ending slot."
  ]
 }

@@ -635,7 +635,8 @@ export function seekCfg(
   const simGflags = { ...(flags.gflags ?? {}) };
   const targetEvent = targetPos.event;
 
-  for (let steps = 0; steps < 4000; steps++) {
+  // Seek walks a finite structured tree; transfers do not recurse here.
+  while (true) {
     while (state.pcStack.length > 0) {
       const top = state.pcStack[state.pcStack.length - 1]!;
       const ops = resolveOps(cfg, state.script, state.entry, top.path);
@@ -750,7 +751,6 @@ export function seekCfg(
     }
   }
 
-  return { script: targetPos.script, event: targetEvent };
 }
 
 export function choiceOptionsAt(

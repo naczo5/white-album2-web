@@ -341,8 +341,8 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | track `0` | pause → normalized to stop | medium (exe `BGM-PAUSE`) |
 | `(5,3,mode),(5,3,1000),(6,16)` | backdrop fade, 1000 ms | high (shape; player applies, capped) |
 | `(6,27)…(5,4,float)…(6,18)` | camera/zoom | medium (reference only) |
-| `(4,132)` + `[ignored]` | EndMessage; waits for an active shake to finish in the native implementation | high (Android `scene_dialogue.cpp` / shake binding; 445×/2001) |
-| `(5,3,0),(5,3,SCRIPT),(4,137)` | script load/jump | high |
+| `(4,132)` + `[ignored]` | EndMessage; cancels an active finite-duration shake and returns immediately | high (Android `scene_dialogue.cpp` / `scene_shake.hpp`; 445×/2001) |
+| `(5,3,0),(5,3,SCRIPT),(4,137)` | VI voice-chapter selector (two arguments) | high |
 | `(5,3,SE),(5,3,255),(4,164)` | sound effect `SE_%04d` (2 pushes only; vol hardcoded 255) | high (thunk→allocator chain + 12/12 census) |
 | `(4,165)` + `[ch, se, fade_ms, loop, vol, mode]` | channel SE play: ch 0-15 (16 records at `0x5e7360`, stride `0x34`; valid 6-push shapes use 0-6), fade in 60 Hz frames (0/30/60/120 common), **loop flag** (raw main corpus 1: 955×, 0: 3528×), volume 0-255 (255/128/80/180/60 seen), mode 0/1/2. **Mode 0 plays; mode 1 prepares silently and replaces the previous channel; mode 2 starts a prepared handle.** The player clears the old channel on mode 1 but does not yet start mode 2. **Valid shape is op-first with six pushes**; intro statements like `(4,5),(3,1),(4,165)` carry only five and are not this handler. Thunk 0x40f400 closes the old handle on a new play. **loop=0 is a one-shot**: the 16-channel updater (0x40f8f0 → 0x40fa54) frees the record when the non-looping handle ends, so it must never persist as channel state; loop=1 keeps playing until replaced or `(4,166)`. 645/646 distinct ids are `SE_%04d` in SE.PAK (99%; only id 180 absent, sfx max 9801) | high (dispatch entry 37 → 0x40f400 + channel updater 0x40f8f0 + shape census) |
 | `(4,166)` + `[ch, V]` | channel **end**, not a volume set: `0x40f590` → `0x4067a0(ch, target_volume=0, duration=V)`. V>0 fades the channel to silence over V frames (10-480 common; 300/360/420/480 seen), V≤0 stops immediately. Emitted as `ambStop`; the player stops the channel for both (the fade is approximated as a hard cut) | high (0x40f590 → 0x4067a0 + 2-push census) |
@@ -366,7 +366,7 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | `(4,170)` + push / `[(4,5),(3,val),…]` | sets global **tod** at **ds:0x5218ac** (handler **0x455800** → 0x401870; default 0). Last int push when non-empty; else val after `(4,5),(3,val)` in ops. Drives the third digit in `B%04d%1d%1d.tga` (0..3) | high (0x41680c load + 0x41696c..97 format) |
 | `(4,208)` + `[99,0,0]`/`[99,3,1]`/`[1,1,1]` | choice-present marker (exactly on choice toks; `[99,3,1]` = goto-carrying option) | high (32/32 gate) |
 | `(4,209)` + `[0,0,1]` + `(2,0),(6,27),(4,209),(6,16),(6,0)` | choice-commit (1 per choice; payload identical across options — deltas are engine-side) | high |
-| `(4,137)` head `[0,SCRIPT]` vs `[N,SCRIPT]` | script load; head N (145-845) = variant entry/replay key (bases open `[0]`; keyless heads = mid-file splice-ins). Mid-file `[N,-1]` = intra-file label jump (N = label id, −1 = current script). | medium |
+| `(4,137)` | VI voice-chapter selector, two arguments; head values correlate with variants but do not establish control flow. | high |
 | `(4,196)` + single ms value | timing/staging cue (0, 1000, …, 112770 — not audio) | medium |
 
 Opcode census and peer cross-validation: `tools/opcode_census.py PAK …`
@@ -513,7 +513,7 @@ The samples used for this map were user-supplied and are not committed.
 - `save_%02d.sav` and `save_Q.sav`: **0x54fd0 bytes** (348,112) each.
   Header fields confirmed across 11 independent saves:
   - `0x00` u32 version (2)
-  - `0x04` u32 playtime/serial
+  - `0x04` u32 story classification
   - `0x08` `SYSTEMTIME` (8 × u16: year, month, weekday, day, hour,
     minute, second, milliseconds)
   - `0x18` CP932 current-line preview, 64-byte buffer
@@ -583,11 +583,11 @@ The samples used for this map were user-supplied and are not committed.
 
   | slots | meaning |
   | --- | --- |
-  | `0,1,2,3,4,5,10..15,20..25,30..33,80` | chapter/route clear + ending flags |
+  | `0,1,2,3,4,5,10..15,20..25,30..33` | chapter/route clear + ending flags |
   | `99` | choice-system placeholder (`SetSelectMess` compares `GetGameFlag(99)` == 0; setter rejects 99) |
   | `100 + trackId` | music unlocks (~`101..174` in the sample) |
-  | `200 + movieId` | movie unlocks (`201..213`, `220..224`), plus `80` |
-  | `300..322` | ero-scene unlocks |
+  | `200 + movieId` | movie unlocks (`200..224`) |
+  | `80`, `300..322` | ero-scene unlocks |
   | `900 + 4*choiceIdx + nodeIdx` | choice bitmasks (see below) |
 
   - **Choice bitmasks** start at `900 + 4 * scriptIdx + nodeIdx`, where
@@ -630,7 +630,7 @@ The samples used for this map were user-supplied and are not committed.
   variables `build_flags.py` reads from `script.pak`, so a save carries its
   own live flag copy (affection, route-kill, per-choice pick flags).
 - Save thumbnails: `save.tga` is a separate screenshot file; the slot
-  files also contain a 64×96 RGBA preview near `0x58`. Neither is used by
+  files also contain a 128×128 BGRA preview near `0x58`. Neither is used by
   the importer.
 
 ## Display granularity assumption (needs play-test)

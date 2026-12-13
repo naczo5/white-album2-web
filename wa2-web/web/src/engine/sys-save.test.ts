@@ -183,11 +183,30 @@ describe("buildSysProfile", () => {
     expect(profile.seenPicks).toEqual({ "1002-1": [1, 2] });
   });
 
+  it("does not infer movie zero from the prologue scene flag", () => {
+    const t = table();
+    const buf = blankSys();
+    setFlag(buf, 80, 1);
+    const profile = buildSysProfile(parseSysSave(ab(buf), t)!, t, router(), FLOW).profile;
+    expect(profile.movies).toEqual([]);
+    expect(profile.ero).toContain(80);
+  });
+
+  it("derives the Coda Setsuna gate only from a high-confidence ending slot", () => {
+    const t = table();
+    t.endingSlots["33"] = "coda-setsuna-true";
+    t.endingSlotsConfidence["33"] = "high";
+    const buf = blankSys();
+    setFlag(buf, 33, 1);
+    expect(buildSysProfile(parseSysSave(ab(buf), t)!, t, router(), FLOW).profile.gates.codaSetsunaTrue).toBe(1);
+  });
+
   it("reads the music, movie, ero and gate bands", () => {
     const buf = blankSys();
     setFlag(buf, 101, 1); // music track 1
     setFlag(buf, 199, 1); // music track 99
-    setFlag(buf, 80, 1); // all-movies sentinel
+    setFlag(buf, 80, 1); // prologue scene
+    setFlag(buf, 200, 1); // movie 0
     setFlag(buf, 201, 1); // movie 1
     setFlag(buf, 224, 1); // movie 24
     setFlag(buf, 300, 1); // ero 0
@@ -198,7 +217,7 @@ describe("buildSysProfile", () => {
     const { profile } = buildSysProfile(sys, table(), router(), FLOW);
     expect(profile.music).toEqual([1, 99]);
     expect(profile.movies).toEqual([0, 1, 24]);
-    expect(profile.ero).toEqual([0, 22]);
+    expect(profile.ero).toEqual([80, 0, 22]);
     expect(profile.gates).toEqual({ replay: 1, chiakiNormal: 0, codaEntered: 1, setsunaCc: 0 });
   });
 
