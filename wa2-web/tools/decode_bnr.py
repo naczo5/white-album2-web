@@ -855,26 +855,25 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         # ('a'/uninit) and never occur in the corpus. Bases < 100 only
         # occur in the LF3 digital novel (3 statements) and are ignored as
         # malformed.
-        has154 = any(o == 4 and a == 154 for o, a in ops)
-        has155 = any(o == 4 and a == 155 for o, a in ops)
-        sprite_args, _, sprite_tainted = _eval_stmt_body(body)
-        if ((has154 or has155) and not sprite_tainted and len(sprite_args) >= 3
-                and all(isinstance(v, int) for v in sprite_args[:3])):
-            pid, face, base = sprite_args[:3]
-            prefix = SPRITE_PREFIXES.get(pid)
-            if prefix:
-                if face == 4000:
-                    recs.append({"ev": ev, "sprHide": pid, "conf": "high"})
-                elif base >= 100:
-                    pos = (sprite_args[3] if len(sprite_args) >= 4
-                           and isinstance(sprite_args[3], int)
-                           and 0 <= sprite_args[3] <= 10 else None)
-                    recs.append({"ev": ev,
-                                 "spr": {"id": pid,
-                                         "stem": "%s%06d" % (prefix,
-                                                             base + face),
-                                         "pos": pos},
-                                 "conf": "high"})
+        if (4, 154) in op_set or (4, 155) in op_set:
+            sprite_args, _, sprite_tainted = _eval_stmt_body(body)
+            if (not sprite_tainted and len(sprite_args) >= 3
+                    and all(isinstance(v, int) for v in sprite_args[:3])):
+                pid, face, base = sprite_args[:3]
+                prefix = SPRITE_PREFIXES.get(pid)
+                if prefix:
+                    if face == 4000:
+                        recs.append({"ev": ev, "sprHide": pid, "conf": "high"})
+                    elif base >= 100:
+                        pos = (sprite_args[3] if len(sprite_args) >= 4
+                               and isinstance(sprite_args[3], int)
+                               and 0 <= sprite_args[3] <= 10 else None)
+                        recs.append({"ev": ev,
+                                     "spr": {"id": pid,
+                                             "stem": "%s%06d" % (prefix,
+                                                                 base + face),
+                                             "pos": pos},
+                                     "conf": "high"})
         # Sprite hides: (4,156) [pid, mode, param] and (4,157) [pid] both
         # call the shared sprite-clear routine 0x402610(pid, mode, param)
         # (handlers 0x4555e0/0x455640; 0x402220 finds the char's slot,
