@@ -101,6 +101,7 @@ const BASE_NEUTRAL_CC: Record<string, number> = {
 describe.runIf(DATA)("real-data playthrough (shipped CFG Router)", () => {
   it("returns from each verified Extras replay without completing a story ending", () => {
     const { scenarios, flow, links, terminals, cfg, sysSlots } = load();
+    expect(sysSlots.sceneSlots).toHaveLength(24);
     const history = Object.fromEntries(flow.nodes.map(node => [
       node.id, node.options.map(option => option.n),
     ]));
