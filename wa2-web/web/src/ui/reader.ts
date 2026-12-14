@@ -1444,7 +1444,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     // not re-type a line that was already fully shown.
     const alreadyDone = sameLine && lastPainted!.done;
     const wasRead = sameLine ? currentWasRead : isRead(save);
-    const skippingLine = h.skip.active && !skipBlocked(true, h.settings.skipRead, wasRead);
+    const skippingLine = skipSuppressesVoice(h.skip.active, h.settings.skipRead, wasRead);
     if (!alreadyDone) {
       const voice = voiceUrlFor(pos.script, pos.event, ev);
       // A muted player must not be held on the loading plate for audio they
@@ -1760,6 +1760,12 @@ function completeTypewriter(box: HTMLElement, full: string): boolean {
  * that had not been displayed before this render. */
 export function skipBlocked(active: boolean, skipRead: boolean, wasRead: boolean): boolean {
   return active && skipRead && !wasRead;
+}
+
+/** Ordinary voiced lines play when skip is idle or read-only skip is stopped
+ * on unread text. Fast-forward suppresses voice only while it can advance. */
+export function skipSuppressesVoice(active: boolean, skipRead: boolean, wasRead: boolean): boolean {
+  return active && !skipBlocked(true, skipRead, wasRead);
 }
 
 /** Auto-advance scheduling (auto mode + Ctrl-held skip mode).

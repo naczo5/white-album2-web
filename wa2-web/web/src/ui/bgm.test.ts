@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
-import { bgmTrackVolume, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, spriteLeftPct } from "./reader";
+import { bgmTrackVolume, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
 import { loadManifest } from "../engine/assets";
 import type { BnrRec } from "../engine/types";
 
@@ -373,6 +373,10 @@ describe("read-only skip gate", () => {
     expect(skipBlocked(true, true, true)).toBe(false);
     expect(skipBlocked(false, true, false)).toBe(false); // not skipping
     expect(skipBlocked(true, false, false)).toBe(false); // skip-all setting
+    expect(skipSuppressesVoice(false, false, false)).toBe(false); // ordinary playback
+    expect(skipSuppressesVoice(true, true, false)).toBe(false); // unread line halts read-skip
+    expect(skipSuppressesVoice(true, true, true)).toBe(true); // advancing read line
+    expect(skipSuppressesVoice(true, false, false)).toBe(true); // skip all
   });
 });
 
