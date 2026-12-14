@@ -102,6 +102,13 @@ def s32(u: int) -> int:
     return u - 0x100000000 if u >= 0x80000000 else u
 
 
+def frames_to_ms(frames: int) -> int | None:
+    """Convert a proven positive 60 Hz duration; leave sentinels unresolved."""
+    if frames <= 0:
+        return None
+    return round(frames * 1000 / 60)
+
+
 def find_bgm(payload: bytes):
     """Return (plays, stops, n_stmts). plays: dicts with stmt/offset/track/fade/vol.
 

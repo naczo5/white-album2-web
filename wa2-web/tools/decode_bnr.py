@@ -67,6 +67,7 @@ import bnr_anchor  # noqa: E402
 from proto_bgm import (  # noqa: E402
     code_off,
     find_se,
+    frames_to_ms,
     iter_statements,
     load_bnr,
     s32,
@@ -901,28 +902,40 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         # piano on ch 2 from vol 0 to 150).
         if (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
                 and s[5] == 0 and 0 <= s[0] <= 15):
-            recs.append({"ev": ev,
-                         "amb": {"se": s[1], "ch": s[0],
-                                 "vol": s[4], "loop": bool(s[3])},
-                         "conf": "high"})
+            cue = {"se": s[1], "ch": s[0], "vol": s[4],
+                   "loop": bool(s[3])}
+            fade_ms = frames_to_ms(s[2])
+            if fade_ms is not None:
+                cue["fadeMs"] = fade_ms
+            recs.append({"ev": ev, "amb": cue, "conf": "high"})
         elif (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
               and s[5] == 1 and 0 <= s[0] <= 15):
             recs.append({"ev": ev, "ambPrepare": {"se": s[1], "ch": s[0],
                          "vol": s[4], "loop": bool(s[3])}, "conf": "high"})
         elif (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
               and s[5] == 2 and 0 <= s[0] <= 15):
-            recs.append({"ev": ev, "ambStart": {"ch": s[0], "vol": s[4],
-                         "loop": bool(s[3])}, "conf": "high"})
+            start = {"ch": s[0], "vol": s[4], "loop": bool(s[3])}
+            fade_ms = frames_to_ms(s[2])
+            if fade_ms is not None:
+                start["fadeMs"] = fade_ms
+            recs.append({"ev": ev, "ambStart": start, "conf": "high"})
         elif (has166 and ops and ops[0] == (4, 166) and len(s) >= 2
               and 0 <= s[0] <= 15):
-            recs.append({"ev": ev, "ambStop": s[0], "conf": "high"})
+            row = {"ev": ev, "ambStop": s[0], "conf": "high"}
+            fade_ms = frames_to_ms(s[1])
+            if fade_ms is not None:
+                row["ambStopFadeMs"] = fade_ms
+            recs.append(row)
         elif has167 and ops and ops[-1] == (4, 167):
             args, _fops, tainted = _eval_stmt_body(body)
             if (not tainted and len(args) >= 3
                     and isinstance(args[0], int) and isinstance(args[1], int)
                     and 0 <= args[0] <= 15 and 0 <= args[1] <= 255):
                 recs.append({"ev": ev,
-                             "ambVol": {"ch": args[0], "vol": args[1]},
+                             "ambVol": {"ch": args[0], "vol": args[1],
+                                        **({"fadeMs": fade_ms}
+                                           if (fade_ms := frames_to_ms(args[2])) is not None
+                                           else {})},
                              "conf": "high"})
         # Standing sprites (4,154)/(4,155): [pid, number, pos, ...].
         # WA2.exe: handlers 0x4553f0/0x455590 -> 0x4160e0 -> filename

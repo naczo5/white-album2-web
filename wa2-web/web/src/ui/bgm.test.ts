@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
-import { bgmTrackVolume, effectsAfterMovie, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageImageTransformCss, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSpriteFrame, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
+import { AudioGainRamp, audioCueCrossed, audioSequenceIsCurrent, bgmTrackVolume, effectsAfterMovie, logicFramesToAudioMs, nextAudioSequence, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageImageTransformCss, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSpriteFrame, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
 import { loadManifest } from "../engine/assets";
 import type { BnrRec } from "../engine/types";
 
@@ -212,6 +212,64 @@ describe("BGM timeline (bnr (4,158) cues)", () => {
       kind: "stop",
     });
   });
+
+  it("projects positive native fade frames and leaves sentinels unresolved", () => {
+    expect(logicFramesToAudioMs(60)).toBe(1000);
+    expect(logicFramesToAudioMs(120)).toBe(2000);
+    expect(logicFramesToAudioMs(0)).toBeUndefined();
+    expect(logicFramesToAudioMs(-2)).toBeUndefined();
+    const resolve = (track: number) => ({ url: `bgm/${track}.ogg` });
+    expect(resolveBgmCue([
+      { ev: 2, track: 7, fade: 120 },
+      { ev: 3, vol: 40, fade: 60 },
+    ], 2, resolve)).toMatchObject({ kind: "play", cueEv: 2, fadeMs: 2000 });
+    expect(resolveBgmCue([
+      { ev: 2, track: 7, fade: 120 },
+      { ev: 3, vol: 40, fade: 60 },
+    ], 3, resolve)).toMatchObject({ kind: "play", cueEv: 3, fadeMs: 1000, vol: 40 });
+    expect(resolveBgmCue([{ ev: 4, stop: true, fade: 180 }], 4, resolve))
+      .toMatchObject({ kind: "stop", cueEv: 4, fadeMs: 3000 });
+    expect(resolveBgmCue([{ ev: 5, stop: true, fade: -2 }], 5, resolve))
+      .toEqual({ kind: "stop" });
+  });
+
+  it("cancels stale ramps on replacement or seek", () => {
+    const ramp = new AudioGainRamp();
+    const first = ramp.start(0, 1, 1000, 0);
+    expect(ramp.sample(500, first)).toEqual({ gain: 0.5, done: false });
+    const replacement = ramp.start(0.5, 0.2, 600, 500);
+    expect(ramp.sample(750, first)).toBeNull();
+    expect(ramp.sample(800, replacement)).toEqual({ gain: 0.35, done: false });
+    ramp.cancel(0.35); // seeking reconstructs settled audio state
+    expect(ramp.sample(1100, replacement)).toBeNull();
+    const afterSeek = ramp.start(0.35, 0, 1000, 1100);
+    expect(ramp.sample(1600, afterSeek)).toEqual({ gain: 0.175, done: false });
+  });
+
+  it("only starts a BGM transition when playback crosses its cue, not on seek/load", () => {
+    expect(audioCueCrossed(null, { script: "1002", ev: 5 }, 5)).toBe(false);
+    expect(audioCueCrossed({ script: "1002", ev: 4 }, { script: "1002", ev: 5 }, 5)).toBe(true);
+    expect(audioCueCrossed({ script: "1002", ev: 8 }, { script: "1002", ev: 5 }, 5)).toBe(false);
+    expect(audioCueCrossed({ script: "1002", ev: 8 }, { script: "2001", ev: 0 }, 0)).toBe(true);
+  });
+
+  it("ignores an async audio result after channel replacement or stop", async () => {
+    const sequences = new Map<number, number>();
+    let resolveOld!: (value: string) => void;
+    const pending = new Promise<string>((resolve) => { resolveOld = resolve; });
+    let started: string | null = null;
+    const oldSeq = nextAudioSequence(sequences, 2);
+    const oldStart = pending.then((url) => {
+      if (audioSequenceIsCurrent(sequences, 2, oldSeq)) started = url;
+    });
+    const replacementSeq = nextAudioSequence(sequences, 2);
+    expect(audioSequenceIsCurrent(sequences, 2, oldSeq)).toBe(false);
+    expect(audioSequenceIsCurrent(sequences, 2, replacementSeq)).toBe(true);
+    nextAudioSequence(sequences, 2); // stop invalidates the replacement too
+    resolveOld("stale.ogg");
+    await oldStart;
+    expect(started).toBeNull();
+  });
 });
 
 describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
@@ -265,12 +323,12 @@ describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
     const recs = [
       { ev: 1, amb: { ch: 2, se: 1, vol: 255, loop: true }, conf: "high" },
       { ev: 2, ambPrepare: { ch: 2, se: 17, vol: 12, loop: true }, conf: "high" },
-      { ev: 4, ambStart: { ch: 2, vol: 150, loop: true }, conf: "high" },
+      { ev: 4, ambStart: { ch: 2, vol: 150, loop: true, fadeMs: 1000 }, conf: "high" },
     ];
     expect(resolveAmbientTimeline(recs, 2).has(2)).toBe(false);
     expect(resolveAmbientEvents(recs, 1, 2)).toEqual([{ kind: "stop", ch: 2 }]);
     expect(resolveAmbientEvents(recs, 3, 4)).toEqual([
-      { kind: "play", cue: { ch: 2, se: 17, vol: 150, loop: true } },
+      { kind: "play", cue: { ch: 2, se: 17, vol: 150, loop: true, fadeMs: 1000 } },
     ]);
     expect(resolveAmbientTimeline(recs, 5).get(2)?.cue.se).toBe(17);
     expect(resolveAmbientEvents(recs, 3, 4, [[3, 4]])).toEqual([]);
@@ -318,6 +376,23 @@ describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
     });
     expect(at181.has(5)).toBe(false);
     expect(resolveAmbientTimeline(recs, 182).has(2)).toBe(false);
+  });
+
+  it("keeps positive channel stop/volume durations and settles reconstructed timelines", () => {
+    const recs = [
+      { ev: 1, amb: { se: 3, ch: 2, vol: 255, loop: true, fadeMs: 500 }, conf: "high" },
+      { ev: 2, ambVol: { ch: 2, vol: 150, fadeMs: 1000 }, conf: "high" },
+      { ev: 3, ambStop: 2, ambStopFadeMs: 2000, conf: "high" },
+    ];
+    expect(resolveAmbientEvents(recs, 1, 2)).toEqual([
+      { kind: "volume", ch: 2, vol: 150, fadeMs: 1000 },
+    ]);
+    expect(resolveAmbientTimeline(recs, 2).get(2)).toEqual({
+      kind: "play", cue: { se: 3, ch: 2, vol: 150, loop: true },
+    });
+    expect(resolveAmbientEvents(recs, 2, 3)).toEqual([
+      { kind: "stop", ch: 2, fadeMs: 2000 },
+    ]);
   });
 
   it("fires only the one-shots crossed by a step, in order, high confidence only", () => {

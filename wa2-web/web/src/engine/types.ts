@@ -125,6 +125,8 @@ export interface BgmCue {
   track?: number;
   stop?: boolean;
   fade?: number | null;
+  /** Optional v2 projection of a positive native 60 Hz fade duration. */
+  fadeMs?: number;
   vol?: number;
   missing?: boolean;
 }
@@ -163,16 +165,16 @@ export interface BnrRec {
   se?: number[];
   /** Ambient channel cue (4,165): SE id, channel 0-15 (valid 6-push
    * shapes use 0-6), volume 0-255, loop flag. */
-  amb?: { se: number; ch: number; vol: number; loop: boolean };
+  amb?: { se: number; ch: number; vol: number; loop: boolean; fadeMs?: number };
   /** Silent channel preparation and subsequent start (4,165 modes 1 and 2). */
   ambPrepare?: { se: number; ch: number; vol: number; loop: boolean };
-  ambStart?: { ch: number; vol: number; loop: boolean };
-  /** Ambient channel end (4,166) [ch, V]: V>0 fades to silence over V ms,
-   * V<=0 stops immediately. The player stops the channel for both. */
+  ambStart?: { ch: number; vol: number; loop: boolean; fadeMs?: number };
+  /** Ambient channel end (4,166) [ch, V]: positive V fades to silence. */
   ambStop?: number;
-  /** Ambient channel volume change (4,167) [ch, vol, fade]: scales an active
-   * looping channel's volume (0-255) without restarting playback. */
-  ambVol?: { ch: number; vol: number };
+  /** Optional duration paired with the legacy numeric ambStop channel field. */
+  ambStopFadeMs?: number;
+  /** Ambient channel volume change (4,167) [ch, vol, fadeFrames]. */
+  ambVol?: { ch: number; vol: number; fadeMs?: number };
   /** Native scene colour transition in 60 Hz logic frames; null return means hold. */
   colour?: { frames: number; returnFrames: number | null; rgb: number[] };
   /** Image chroma setting (0..256): selector 0 = both, 1 = background, 2 = character. */

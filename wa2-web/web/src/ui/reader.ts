@@ -2770,7 +2770,144 @@ function paintOverlay(
  * Latest cue at/before the event wins; files with no cue inherit prior BGM
  * (sustain); `missing` tracks (no file in BGM.PAKs) also sustain — the
  * player never inserts silence except on explicit stops. */
-export function bgmCueAt(save: SaveData): { kind: "play"; url: string; loopUrl?: string; track?: number; vol?: number } | { kind: "stop" } | { kind: "sustain"; vol?: number } {
+type ResolvedBgmCue =
+  | { kind: "play"; url: string; loopUrl?: string; track?: number; vol?: number; cueEv?: number; fadeMs?: number }
+  | { kind: "stop"; cueEv?: number; fadeMs?: number }
+  | { kind: "sustain"; vol?: number; cueEv?: number; fadeMs?: number };
+
+/** Convert only positive, proven 60 Hz frame durations. Negative sentinels
+ * remain data-only until their opcode-specific behavior is established. */
+export function logicFramesToAudioMs(frames: number | null | undefined): number | undefined {
+  return typeof frames === "number" && Number.isFinite(frames) && frames > 0
+    ? Math.round(frames * 1000 / 60)
+    : undefined;
+}
+
+export function audioCueCrossed(
+  previous: { script: string; ev: number } | null,
+  current: { script: string; ev: number },
+  cueEv: number | undefined,
+): boolean {
+  if (!previous || cueEv === undefined) return false;
+  return previous.script === current.script
+    ? cueEv > previous.ev && cueEv <= current.ev
+    : true;
+}
+
+type AudioRampValue = { gain: number; done: boolean };
+type AudioRampState = { from: number; to: number; start: number; duration: number };
+
+/** Small clock model used by the DOM scheduler and pinned independently so
+ * replacement/seek cancellations cannot let a stale RAF callback win. */
+export class AudioGainRamp {
+  private sequence = 0;
+  private state: AudioRampState | null = null;
+  private value = 0;
+
+  start(from: number, to: number, durationMs: number, nowMs: number): number {
+    const seq = ++this.sequence;
+    this.value = clamp01(from);
+    const duration = Math.max(0, durationMs);
+    if (duration === 0) {
+      this.value = clamp01(to);
+      this.state = null;
+    } else {
+      this.state = { from: this.value, to: clamp01(to), start: nowMs, duration };
+    }
+    return seq;
+  }
+
+  sample(nowMs: number, seq: number): AudioRampValue | null {
+    if (seq !== this.sequence) return null;
+    const state = this.state;
+    if (!state) return { gain: this.value, done: true };
+    const progress = Math.max(0, Math.min(1, (nowMs - state.start) / state.duration));
+    this.value = state.from + (state.to - state.from) * progress;
+    if (progress === 1) this.state = null;
+    return { gain: this.value, done: progress === 1 };
+  }
+
+  cancel(value = this.value): void {
+    this.sequence++;
+    this.state = null;
+    this.value = clamp01(value);
+  }
+
+  targets(value: number): boolean {
+    return !!this.state && Math.abs(this.state.to - clamp01(value)) < 0.000001;
+  }
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+}
+
+const audioRamps = new WeakMap<HTMLAudioElement, AudioGainRamp>();
+const audioRampFor = (audio: HTMLAudioElement): AudioGainRamp => {
+  let ramp = audioRamps.get(audio);
+  if (!ramp) {
+    ramp = new AudioGainRamp();
+    audioRamps.set(audio, ramp);
+  }
+  return ramp;
+};
+
+const audioClockNow = (): number => typeof performance !== "undefined" ? performance.now() : Date.now();
+
+function setAudioGain(audio: HTMLAudioElement, gain: number, mix: () => number): void {
+  const ramp = audioRampFor(audio);
+  const target = clamp01(gain);
+  ramp.cancel(target);
+  delete audio.dataset.fadeTarget;
+  audio.dataset.vol = String(target);
+  audio.volume = clamp01(target * mix());
+}
+
+function fadeAudioGain(
+  audio: HTMLAudioElement,
+  targetGain: number,
+  durationMs: number,
+  mix: () => number,
+  done?: () => void,
+): void {
+  const ramp = audioRampFor(audio);
+  const target = clamp01(targetGain);
+  const current = clamp01(Number(audio.dataset.vol ?? audio.volume));
+  const start = audioClockNow();
+  const seq = ramp.start(current, target, durationMs, start);
+  if (durationMs <= 0) {
+    setAudioGain(audio, target, mix);
+    done?.();
+    return;
+  }
+  audio.dataset.fadeTarget = String(target);
+  const tick = (now: number) => {
+    const sample = ramp.sample(now, seq);
+    if (!sample) return;
+    audio.dataset.vol = String(sample.gain);
+    audio.volume = clamp01(sample.gain * mix());
+    if (sample.done) {
+      delete audio.dataset.fadeTarget;
+      done?.();
+    } else {
+      requestAnimationFrame(tick);
+    }
+  };
+  requestAnimationFrame(tick);
+}
+
+function audioRampTargets(audio: HTMLAudioElement, gain: number): boolean {
+  return audioRampFor(audio).targets(gain);
+}
+
+function audioFadeForCue(cue: { fade?: number | null; fadeMs?: number }): number | undefined {
+  if (typeof cue.fadeMs === "number") {
+    return Number.isFinite(cue.fadeMs) && cue.fadeMs > 0 ? cue.fadeMs : undefined;
+  }
+  return logicFramesToAudioMs(cue.fade);
+}
+
+export function bgmCueAt(save: SaveData): ResolvedBgmCue {
   const cues = bgmLookup?.(save.position.script);
   if (!cues || cues.length === 0) return { kind: "sustain" };
   const ch = chapterOfScript(save.position.script);
@@ -2801,47 +2938,54 @@ export function bgmCueAt(save: SaveData): { kind: "play"; url: string; loopUrl?:
  * without `track`/`stop`) update the effective track volume (`0..255`); a
  * subsequent play cue resets volume to its own `vol ?? 255`. */
 export function resolveBgmCue(
-  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean }[],
+  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean; fade?: number | null; fadeMs?: number }[],
   event: number,
   resolve: (track: number) => { url: string; loopUrl?: string } | null,
   executedRanges?: readonly [number, number][],
-): { kind: "play"; url: string; loopUrl?: string; vol?: number } | { kind: "stop" } | { kind: "sustain"; vol?: number } {
+): ResolvedBgmCue {
   let pending: { kind: "play"; url: string; loopUrl?: string } | { kind: "stop" } | null = null;
+  let transition: { cueEv: number; fadeMs: number } | {} = {};
   let vol: number | undefined;
   for (const c of cues) {
     if (c.ev > event) break;
     if (!cueInExecutedRanges(executedRanges, c.ev, event)) continue;
     if (c.stop) {
       pending = { kind: "stop" };
+      const fadeMs = audioFadeForCue(c);
+      transition = fadeMs !== undefined ? { cueEv: c.ev, fadeMs } : {};
       vol = undefined;
     } else if (c.track !== undefined && !c.missing) {
       const r = resolve(c.track);
       if (r) {
         pending = { kind: "play", ...r };
+        const fadeMs = audioFadeForCue(c);
+        transition = fadeMs !== undefined ? { cueEv: c.ev, fadeMs } : {};
         vol = c.vol !== undefined ? Math.max(0, Math.min(255, c.vol)) : 255;
       }
     } else if (c.track === undefined && c.vol !== undefined) {
       if (pending?.kind !== "stop") {
         vol = Math.max(0, Math.min(255, c.vol));
+        const fadeMs = audioFadeForCue(c);
+        transition = fadeMs !== undefined ? { cueEv: c.ev, fadeMs } : {};
       }
     }
   }
   const volProp = vol !== undefined && (vol !== 255 || !pending) ? { vol } : {};
-  if (!pending) return { kind: "sustain", ...volProp };
-  if (pending.kind === "stop") return pending;
-  return { ...pending, ...volProp };
+  if (!pending) return { kind: "sustain", ...volProp, ...transition };
+  if (pending.kind === "stop") return { kind: "stop", ...transition };
+  return { ...pending, ...volProp, ...transition };
 }
 
 /** Pure BGM timeline resolver (DOM-free; test-pinned).
  * Latest cue at/before `event` wins; stops silence; missing tracks and
  * unresolvable files sustain previous BGM (never silence for a play cue). */
 export function resolveBgmTimeline(
-  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean }[],
+  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean; fade?: number | null; fadeMs?: number }[],
   event: number,
   resolve: (track: number) => string | null,
   executedRanges?: readonly [number, number][],
 ): { kind: "play"; url: string; vol?: number } | { kind: "stop" } | { kind: "sustain"; vol?: number } {
-  return resolveBgmCue(
+  const cue = resolveBgmCue(
     cues,
     event,
     (t) => {
@@ -2850,6 +2994,9 @@ export function resolveBgmTimeline(
     },
     executedRanges,
   );
+  if (cue.kind === "stop") return { kind: "stop" };
+  if (cue.kind === "sustain") return { kind: "sustain", ...(cue.vol !== undefined ? { vol: cue.vol } : {}) };
+  return { kind: "play", url: cue.url, ...(cue.vol !== undefined ? { vol: cue.vol } : {}) };
 }
 
 type BgmLookup = (script: string) => BgmData["cues"][string] | undefined;
@@ -2867,18 +3014,10 @@ export function bgmTrackVolume(
     cue.kind === "play" ? (cue.vol ?? 255) : (cue.vol ?? bgm?.vol ?? 255);
 }
 
-function paintBgm(save: SaveData, bgmVol: number): void {
-  const audio = document.getElementById("bgm") as HTMLAudioElement | null;
-  if (!audio) return;
-  applyBgmVolume(bgmVol);
-  // Menus suspend BGM; movies leave it playing.
-  if (audioSuspended) {
-    audio.pause();
-    return;
-  }
-  // Loop pairs (engine strings _a/_b): play the intro once, then loop the
-  // body. `data-cue` is the cue identity (so an already-advanced A->B pair
-  // is not restarted); `data-cur` is the file actually loaded.
+let bgmMixLevel = 1;
+let bgmOutgoing: HTMLAudioElement | null = null;
+
+function installBgmEnded(audio: HTMLAudioElement): void {
   audio.onended = () => {
     const loop = audio.dataset.loopUrl;
     if (loop && audio.dataset.cur !== loop) {
@@ -2888,24 +3027,100 @@ function paintBgm(save: SaveData, bgmVol: number): void {
       audio.play().catch(() => undefined);
     }
   };
-  const start = (url: string, loopUrl?: string) => {
-    audio.dataset.cue = url;
-    audio.dataset.cur = url;
-    audio.dataset.loopUrl = loopUrl ?? "";
-    audio.loop = !loopUrl || loopUrl === url;
-    audio.src = url;
-    audio.play().catch(() => undefined);
+}
+
+function releaseBgmAudio(audio: HTMLAudioElement): void {
+  setAudioGain(audio, 0, () => bgmMixLevel);
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.loop = false;
+  audio.onended = null;
+  delete audio.dataset.cue;
+  delete audio.dataset.cur;
+  delete audio.dataset.loopUrl;
+  delete audio.dataset.lastBgmTransition;
+  delete audio.dataset.fadeId;
+  delete audio.dataset.stopCue;
+}
+
+function releaseBgmOutgoing(): void {
+  const outgoing = bgmOutgoing;
+  bgmOutgoing = null;
+  if (outgoing) releaseBgmAudio(outgoing);
+}
+
+function fadeBgmAudio(
+  audio: HTMLAudioElement,
+  target: number,
+  durationMs: number,
+  identity: string,
+  done?: () => void,
+): void {
+  audio.dataset.lastBgmTransition = identity;
+  audio.dataset.fadeId = identity;
+  fadeAudioGain(audio, target, durationMs, () => bgmMixLevel, () => {
+    if (audio.dataset.fadeId === identity) delete audio.dataset.fadeId;
+    done?.();
+  });
+}
+
+function startBgmOutgoing(audio: HTMLAudioElement, durationMs: number): void {
+  releaseBgmOutgoing();
+  const source = audio.currentSrc || audio.getAttribute("src");
+  if (!source || audio.paused || Number(audio.dataset.vol ?? 0) <= 0) return;
+  const outgoing = document.createElement("audio");
+  outgoing.preload = "auto";
+  outgoing.src = source;
+  outgoing.loop = audio.loop;
+  outgoing.dataset.cue = audio.dataset.cue ?? source;
+  outgoing.dataset.cur = audio.dataset.cur ?? source;
+  outgoing.dataset.loopUrl = audio.dataset.loopUrl ?? "";
+  outgoing.dataset.vol = audio.dataset.vol ?? "1";
+  installBgmEnded(outgoing);
+  const position = audio.currentTime;
+  const seekClone = () => {
+    try { outgoing.currentTime = position; } catch { /* metadata may not be ready */ }
   };
-  const stop = () => {
-    delete audio.dataset.vol;
-    if (!audio.dataset.cue) return;
-    delete audio.dataset.cue;
-    delete audio.dataset.cur;
-    delete audio.dataset.loopUrl;
-    audio.loop = false;
+  outgoing.addEventListener("loadedmetadata", seekClone, { once: true });
+  seekClone();
+  outgoing.volume = clamp01(Number(outgoing.dataset.vol) * bgmMixLevel);
+  bgmOutgoing = outgoing;
+  outgoing.play().catch(() => undefined);
+  fadeBgmAudio(outgoing, 0, durationMs, `out:${audio.dataset.lastBgmTransition ?? source}`, () => {
+    if (bgmOutgoing === outgoing) releaseBgmOutgoing();
+  });
+}
+
+function setBgmGainForCue(
+  audio: HTMLAudioElement,
+  target: number,
+  fadeMs: number | undefined,
+  identity: string | undefined,
+  allowTransition: boolean,
+): void {
+  const normalized = clamp01(target);
+  const eligible = allowTransition && identity !== undefined && fadeMs !== undefined;
+  if (eligible && audio.dataset.lastBgmTransition !== identity) {
+    fadeBgmAudio(audio, normalized, fadeMs, identity);
+    return;
+  }
+  if (audioRampTargets(audio, normalized) &&
+      (identity === undefined || audio.dataset.lastBgmTransition === identity)) return;
+  if (eligible && identity) audio.dataset.lastBgmTransition = identity;
+  setAudioGain(audio, normalized, () => bgmMixLevel);
+}
+
+function paintBgm(save: SaveData, bgmVol: number): void {
+  const audio = document.getElementById("bgm") as HTMLAudioElement | null;
+  if (!audio) return;
+  applyBgmVolume(bgmVol);
+  // Menus suspend BGM; movies leave it playing.
+  if (audioSuspended) {
     audio.pause();
-    audio.removeAttribute("src");
-  };
+    bgmOutgoing?.pause();
+    return;
+  }
+  installBgmEnded(audio);
   const trackParts = (track: number) => {
     const ch = chapterOfScript(save.position.script);
     const intro = bgmIntroUrl(track, ch);
@@ -2918,35 +3133,96 @@ function paintBgm(save: SaveData, bgmVol: number): void {
   };
   const cue0 = bgmCueAt(save);
   let cue = cue0;
+  const previous = bgmCursor;
+  const rewound = previous?.script === save.position.script && previous.ev > save.position.event;
+  if (rewound) {
+    releaseBgmOutgoing();
+    setAudioGain(audio, Number(audio.dataset.vol ?? 1), () => bgmMixLevel);
+    delete audio.dataset.lastBgmTransition;
+    delete audio.dataset.fadeId;
+    delete audio.dataset.stopCue;
+  }
   const trackVol = bgmTrackVolume(cue, save.bgm);
   const trackScale = Math.max(0, Math.min(255, trackVol)) / 255;
-  audio.dataset.vol = String(trackScale);
-  audio.volume = Math.max(0, Math.min(1, bgmVol * trackScale));
+  const cueCrossed = audioCueCrossed(previous,
+    { script: save.position.script, ev: save.position.event }, cue.cueEv);
+  const transitionId = cue.cueEv === undefined ? undefined :
+    `${save.position.script}:${cue.cueEv}:${cue.kind}:${cue.kind === "play" ? cue.track ?? "" : ""}:${cue.kind === "stop" ? "" : cue.vol ?? ""}`;
   if (cue.kind === "sustain") {
     // The engine inherits BGM across files. On a fresh page / save load the
     // audio element has no state, and after jumping to another script it may
     // still hold an unrelated track; reconcile it with the save's last track
     // (undefined = legacy save, null = explicit stop).
-    if (save.bgm === null) {
-      stop();
+    if (save.bgm === null && !(audio.dataset.stopCue && audioRampTargets(audio, 0))) {
+      releaseBgmOutgoing();
+      releaseBgmAudio(audio);
     } else if (save.bgm && typeof save.bgm.track === "number") {
       const target = trackParts(save.bgm.track);
-      if (target && audio.dataset.cue !== target.url) {
-        cue = { kind: "play", track: save.bgm.track, ...target, ...(cue.vol !== undefined ? { vol: cue.vol } : {}) };
+      if (target && (audio.dataset.cue !== target.url || audio.dataset.stopCue)) {
+        releaseBgmOutgoing();
+        setAudioGain(audio, (save.bgm.vol ?? 255) / 255, () => bgmMixLevel);
+        audio.dataset.cue = target.url;
+        audio.dataset.cur = target.url;
+        audio.dataset.loopUrl = target.loopUrl ?? "";
+        delete audio.dataset.stopCue;
+        audio.loop = !target.loopUrl || target.loopUrl === target.url;
+        audio.src = target.url;
+        installBgmEnded(audio);
+        audio.play().catch(() => undefined);
+        cue = { ...cue, kind: "play", track: save.bgm.track, ...target };
       }
     }
   }
   if (cue.kind === "play") {
-    if (audio.dataset.cue !== cue.url) start(cue.url, cue.loopUrl);
+    const fadeMs = cueCrossed ? cue.fadeMs : undefined;
+    if (audio.dataset.cue !== cue.url || audio.dataset.stopCue) {
+      if (fadeMs !== undefined && !audio.dataset.stopCue) startBgmOutgoing(audio, fadeMs);
+      else releaseBgmOutgoing();
+      setAudioGain(audio, fadeMs !== undefined ? 0 : trackScale, () => bgmMixLevel);
+      audio.dataset.cue = cue.url;
+      audio.dataset.cur = cue.url;
+      audio.dataset.loopUrl = cue.loopUrl ?? "";
+      delete audio.dataset.stopCue;
+      audio.loop = !cue.loopUrl || cue.loopUrl === cue.url;
+      audio.src = cue.url;
+      installBgmEnded(audio);
+      audio.play().catch(() => undefined);
+      if (fadeMs !== undefined && transitionId) {
+        // The new track fades up while the outgoing slot fades down.
+        fadeBgmAudio(audio, trackScale, fadeMs, transitionId);
+      }
+    } else {
+      setBgmGainForCue(audio, trackScale, fadeMs, transitionId, cueCrossed);
+    }
     if (cue.track !== undefined && (save.bgm?.track !== cue.track || (save.bgm?.vol ?? 255) !== trackVol)) {
       save.bgm = { track: cue.track, ...(trackVol !== 255 ? { vol: trackVol } : {}) };
       persistAutosave(save);
     }
-  } else if (cue.kind === "sustain" && save.bgm && cue.vol !== undefined && (save.bgm.vol ?? 255) !== trackVol) {
-    save.bgm = { track: save.bgm.track, ...(trackVol !== 255 ? { vol: trackVol } : {}) };
-    persistAutosave(save);
+  } else if (cue.kind === "sustain" && save.bgm) {
+    if (cue.vol !== undefined && (save.bgm.vol ?? 255) !== trackVol) {
+      save.bgm = { track: save.bgm.track, ...(trackVol !== 255 ? { vol: trackVol } : {}) };
+      persistAutosave(save);
+    }
+    const target = trackParts(save.bgm.track);
+    if (target && audio.dataset.cue === target.url) {
+      setBgmGainForCue(audio, trackScale,
+        cue.vol !== undefined ? cue.fadeMs : undefined,
+        transitionId, cueCrossed);
+    }
   } else if (cue.kind === "stop") {
-    stop();
+    const identity = transitionId ?? `${save.position.script}:${save.position.event}:stop`;
+    if (audio.dataset.stopCue === identity && audioRampTargets(audio, 0)) {
+      // Continue the stop after the reader advances beyond its cue event.
+    } else if (cueCrossed && cue.fadeMs !== undefined && audio.dataset.cue &&
+               audio.dataset.lastBgmTransition !== identity) {
+      audio.dataset.stopCue = identity;
+      fadeBgmAudio(audio, 0, cue.fadeMs, identity, () => {
+        if (audio.dataset.stopCue === identity) releaseBgmAudio(audio);
+      });
+    } else {
+      releaseBgmOutgoing();
+      releaseBgmAudio(audio);
+    }
     if (save.bgm !== null) {
       save.bgm = null;
       persistAutosave(save);
@@ -2962,6 +3238,10 @@ function paintBgm(save: SaveData, bgmVol: number): void {
   if (audio.dataset.cur && audio.paused) {
     if (!audioSuspended) audio.play().catch(() => undefined);
   }
+  if (bgmOutgoing?.paused && !audioSuspended && bgmOutgoing.src) {
+    bgmOutgoing.play().catch(() => undefined);
+  }
+  bgmCursor = { script: save.position.script, ev: save.position.event };
 }
 
 /** Fire-and-forget high-confidence SE triggers (data/bnr.json).
@@ -3094,7 +3374,7 @@ function fireSe(save: SaveData, seVol = 0.765): void {
 
 /** Pure ambient-channel resolvers (DOM-free; test-pinned). Only
  * high-confidence records drive playback (docs/QA.md). */
-export interface AmbCue { se: number; ch: number; vol: number; loop: boolean }
+export interface AmbCue { se: number; ch: number; vol: number; loop: boolean; fadeMs?: number }
 export function resolveAmbCue(
   recs: { ev: number; amb?: AmbCue; ambStop?: number; conf: string }[],
   event: number,
@@ -3123,12 +3403,13 @@ export function resolveAmbStop(
  * those 114+ same-event cases. */
 export type AmbChannelEvent =
   | { kind: "play"; cue: AmbCue }
-  | { kind: "stop"; ch: number }
-  | { kind: "volume"; ch: number; vol: number };
+  | { kind: "stop"; ch: number; fadeMs?: number }
+  | { kind: "volume"; ch: number; vol: number; fadeMs?: number };
 
 type AmbientRecord = { ev: number; amb?: AmbCue; ambPrepare?: AmbCue;
-  ambStart?: { ch: number; vol: number; loop: boolean }; ambStop?: number;
-  ambVol?: { ch: number; vol: number }; conf: string };
+  ambStart?: { ch: number; vol: number; loop: boolean; fadeMs?: number };
+  ambStop?: number; ambStopFadeMs?: number;
+  ambVol?: { ch: number; vol: number; fadeMs?: number }; conf: string };
 
 export function resolveAmbientEvents(
   recs: AmbientRecord[], from: number, to: number,
@@ -3149,13 +3430,15 @@ export function resolveAmbientEvents(
       // A start has no sound of its own. Reject an absent handle or loop
       // mismatch instead of playing an unrelated sound.
       if (cue && cue.loop === r.ambStart.loop)
-        action = { kind: "play", cue: { ...cue, vol: r.ambStart.vol } };
+        action = { kind: "play", cue: { ...cue, vol: r.ambStart.vol,
+          ...(r.ambStart.fadeMs !== undefined ? { fadeMs: r.ambStart.fadeMs } : {}) } };
     } else if (r.amb) {
       prepared.delete(r.amb.ch);
       action = { kind: "play", cue: r.amb };
     } else if (r.ambStop !== undefined) {
       prepared.delete(r.ambStop);
-      action = { kind: "stop", ch: r.ambStop };
+      action = { kind: "stop", ch: r.ambStop,
+        ...(r.ambStopFadeMs !== undefined ? { fadeMs: r.ambStopFadeMs } : {}) };
     } else if (r.ambVol) action = { kind: "volume", ...r.ambVol };
     if (action && r.ev > from) out.push(action);
   }
@@ -3176,7 +3459,12 @@ export function resolveAmbientTimeline(
     } else if (action.kind === "stop") out.delete(action.ch);
     else {
       const cur = out.get(action.ch);
-      if (cur) out.set(action.ch, { kind: "play", cue: { ...cur.cue, vol: action.vol } });
+      if (cur) {
+        const cue = { ...cur.cue, vol: action.vol };
+        // Timeline reconstruction is settled state; do not replay a past ramp.
+        delete cue.fadeMs;
+        out.set(action.ch, { kind: "play", cue });
+      }
     }
   }
   return out;
@@ -3193,27 +3481,78 @@ const oneShotEls = new Map<number, HTMLAudioElement>();
 const oneShotSeq = new Map<number, number>();
 const oneShotVolumes = new Map<number, number>();
 let ambScript: string | null = null;
+let seMixLevel = 0.765;
+
+export function nextAudioSequence(sequences: Map<number, number>, channel: number): number {
+  const next = (sequences.get(channel) ?? 0) + 1;
+  sequences.set(channel, next);
+  return next;
+}
+
+export function audioSequenceIsCurrent(
+  sequences: Map<number, number>, channel: number, sequence: number,
+): boolean {
+  return (sequences.get(channel) ?? 0) === sequence;
+}
+
+function setAmbientGain(audio: HTMLAudioElement, gain: number, fadeMs?: number): void {
+  if (fadeMs !== undefined && fadeMs > 0) fadeAudioGain(audio, gain, fadeMs, () => seMixLevel);
+  else setAudioGain(audio, gain, () => seMixLevel);
+  delete audio.dataset.stopAfterFade;
+}
 
 function stopAmbChannel(ch: number): void {
-  ambSeq.set(ch, (ambSeq.get(ch) ?? 0) + 1);
+  nextAudioSequence(ambSeq, ch);
   const a = ambEls.get(ch);
   if (a) {
+    setAudioGain(a, 0, () => seMixLevel);
     clearCaptionForAudio(a);
     a.pause();
     a.removeAttribute("src");
     delete a.dataset.cur;
+    delete a.dataset.stopAfterFade;
+    delete a.dataset.pendingGain;
+    delete a.dataset.pendingFadeMs;
   }
 }
 
 function stopOneShotChannel(ch: number): void {
-  oneShotSeq.set(ch, (oneShotSeq.get(ch) ?? 0) + 1);
+  nextAudioSequence(oneShotSeq, ch);
   oneShotVolumes.delete(ch);
   const a = oneShotEls.get(ch);
   if (a) {
+    setAudioGain(a, 0, () => seMixLevel);
     clearCaptionForAudio(a);
     a.pause();
     a.removeAttribute("src");
+    delete a.dataset.cur;
+    delete a.dataset.stopAfterFade;
   }
+}
+
+function fadeStopAmbChannel(ch: number, fadeMs: number): void {
+  const looping = ambEls.get(ch);
+  if (looping?.dataset.cur) {
+    const seq = ambSeq.get(ch) ?? 0;
+    looping.dataset.stopAfterFade = "1";
+    fadeAudioGain(looping, 0, fadeMs, () => seMixLevel, () => {
+      if (audioSequenceIsCurrent(ambSeq, ch, seq) && ambEls.get(ch) === looping) stopAmbChannel(ch);
+    });
+    return;
+  }
+  const oneShot = oneShotEls.get(ch);
+  if (oneShot?.dataset.cur) {
+    const seq = oneShotSeq.get(ch) ?? 0;
+    oneShot.dataset.stopAfterFade = "1";
+    fadeAudioGain(oneShot, 0, fadeMs, () => seMixLevel, () => {
+      if (audioSequenceIsCurrent(oneShotSeq, ch, seq) && oneShotEls.get(ch) === oneShot) stopOneShotChannel(ch);
+    });
+    return;
+  }
+  // A not-yet-resolved asset has no audible channel to fade; invalidate its
+  // pending promise so it cannot start after this end command.
+  stopAmbChannel(ch);
+  stopOneShotChannel(ch);
 }
 
 function stopAllAmb(): void {
@@ -3232,13 +3571,13 @@ function stopAllOneShots(): void {
 /** Play a one-shot channel cue, replacing whatever the channel played.
  * The resolved blob may arrive after the story moved on; the per-channel
  * sequence makes that stale result a no-op. */
-function playChannelOneShot(cue: AmbCue, url: string, seVol = 0.765): void {
+function playChannelOneShot(cue: AmbCue, url: string): void {
   const ch = cue.ch;
   stopOneShotChannel(ch);
-  const seq = oneShotSeq.get(ch) ?? 0;
+  const seq = nextAudioSequence(oneShotSeq, ch);
   oneShotVolumes.set(ch, cue.vol);
   const start = (src: string) => {
-    if ((oneShotSeq.get(ch) ?? 0) !== seq) return;
+    if (!audioSequenceIsCurrent(oneShotSeq, ch, seq)) return;
     let a = oneShotEls.get(ch);
     if (!a) {
       a = document.createElement("audio");
@@ -3247,14 +3586,16 @@ function playChannelOneShot(cue: AmbCue, url: string, seVol = 0.765): void {
     }
     a.pause();
     a.loop = false;
-    const volume = (oneShotVolumes.get(ch) ?? cue.vol) / 255;
-    a.dataset.vol = String(volume);
-    a.volume = Math.max(0, Math.min(1, volume * seVol));
+    const target = clamp01((oneShotVolumes.get(ch) ?? cue.vol) / 255);
+    const fadeMs = cue.fadeMs !== undefined && cue.fadeMs > 0 ? cue.fadeMs : undefined;
+    setAudioGain(a, fadeMs !== undefined ? 0 : target, () => seMixLevel);
+    a.dataset.cur = url;
     a.src = src;
     const cues = seCaptionCues(currentCaptions, cue.se);
     if (cues) showCaption(a, cues);
     else clearCaptionForAudio(a);
     a.play().catch(() => undefined);
+    if (fadeMs !== undefined) fadeAudioGain(a, target, fadeMs, () => seMixLevel);
   };
   if (!url.includes("#")) {
     start(url);
@@ -3273,6 +3614,14 @@ let ambCursor: { script: string; ev: number } | null = null;
 export function resetAudioCursors(): void {
   seCursor = null;
   ambCursor = null;
+  bgmCursor = null;
+  releaseBgmOutgoing();
+  const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
+  if (bgm) {
+    setAudioGain(bgm, Number(bgm.dataset.vol ?? 1), () => bgmMixLevel);
+    delete bgm.dataset.lastBgmTransition;
+    delete bgm.dataset.stopCue;
+  }
   // A save load/new game starts a different channel scene: never leave the
   // previous scene's ambience or a one-shot ringing under it. updateAmbient
   // rebuilds the loops from the loaded position.
@@ -3297,6 +3646,7 @@ export function effectsAfterMovie<T extends { ev: number }>(
 }
 
 function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?: ScenarioEvent[]): void {
+  seMixLevel = Math.max(0, Math.min(1, seVol));
   if (audioSuspended || moviePlaying() || movieNext) {
     for (const a of ambElsPlaying()) if (!a.paused) a.pause();
     return;
@@ -3315,33 +3665,46 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?
   const effectRecs = effectsAfterMovie(recs, events, ev, ranges);
   const prev = ambCursor;
   const sameEvent = prev !== null && prev.script === script && prev.ev === ev;
+  const rewound = prev?.script === script && prev.ev > ev;
+  const startFadeByChannel = new Map<number, number | undefined>();
   if (!sameEvent) {
-    if (prev?.script === script && prev.ev > ev) stopAllOneShots();
+    if (rewound) stopAllOneShots();
     // Forward inside one script: fire the crossed range. First render /
     // save load / backward seek: fire only the current event.
     const from = prev && prev.script === script && ev > prev.ev ? prev.ev : ev - 1;
     for (const item of resolveAmbientEvents(effectRecs, from, ev, ranges)) {
       if (item.kind === "stop") {
-        stopAmbChannel(item.ch);
-        stopOneShotChannel(item.ch);
-        continue;
-      }
-      if (item.kind === "volume") {
-        if (oneShotVolumes.has(item.ch)) {
-          oneShotVolumes.set(item.ch, item.vol);
-          const a = oneShotEls.get(item.ch);
-          if (a) {
-            a.dataset.vol = String(item.vol / 255);
-            a.volume = Math.max(0, Math.min(1, item.vol / 255 * seVol));
-          }
+        if (!rewound && item.fadeMs !== undefined && item.fadeMs > 0) {
+          fadeStopAmbChannel(item.ch, item.fadeMs);
+        } else {
+          stopAmbChannel(item.ch);
+          stopOneShotChannel(item.ch);
         }
         continue;
       }
-      const cue = item.cue;
+      if (item.kind === "volume") {
+        const fadeMs = rewound ? undefined : item.fadeMs;
+        startFadeByChannel.set(item.ch, fadeMs);
+        if (oneShotVolumes.has(item.ch)) {
+          oneShotVolumes.set(item.ch, item.vol);
+          const a = oneShotEls.get(item.ch);
+          if (a) setAmbientGain(a, item.vol / 255, fadeMs);
+        } else {
+          const a = ambEls.get(item.ch);
+          if (a?.dataset.pendingGain !== undefined) {
+            a.dataset.pendingGain = String(item.vol / 255);
+            a.dataset.pendingFadeMs = String(fadeMs ?? 0);
+          } else if (a?.dataset.cur) setAmbientGain(a, item.vol / 255, fadeMs);
+        }
+        continue;
+      }
+      const cue = rewound ? { ...item.cue, fadeMs: undefined } : item.cue;
       // A loop is started by the persistent timeline below; it still claims
       // the channel now, so a one-shot that is resolving must be cancelled.
       if (cue.loop) {
         stopOneShotChannel(cue.ch);
+        stopAmbChannel(cue.ch);
+        startFadeByChannel.set(cue.ch, cue.fadeMs);
         continue;
       }
       const url = seUrl(cue.se, ch);
@@ -3353,7 +3716,7 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?
         stopOneShotChannel(cue.ch);
         continue;
       }
-      playChannelOneShot(cue, url, seVol);
+      playChannelOneShot(cue, url);
     }
     ambCursor = { script, ev };
   }
@@ -3363,7 +3726,11 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?
   // timeline does not keep alive must stop (engine channel state is
   // positional, not "whatever was playing last").
   for (const activeCh of [...ambEls.keys()]) {
-    if (!timeline.has(activeCh)) stopAmbChannel(activeCh);
+    if (!timeline.has(activeCh)) {
+      const audio = ambEls.get(activeCh);
+      if (!rewound && audio?.dataset.stopAfterFade === "1" && audioRampTargets(audio, 0)) continue;
+      stopAmbChannel(activeCh);
+    }
   }
   for (const [chan, state] of timeline) {
     const cue = state.cue;
@@ -3381,31 +3748,49 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?
       continue;
     }
     if (a.dataset.cur === url) {
-      // Same loop still active: never restart it on a re-render.
+      // Same loop still active: re-renders do not restart playback or an
+      // in-flight ramp. A new play event does replace it above.
       a.loop = true;
-      a.dataset.vol = String(cue.vol / 255);
-      a.volume = Math.max(0, Math.min(1, (cue.vol / 255) * seVol));
+      if (a.dataset.pendingGain !== undefined) continue;
+      const target = clamp01(cue.vol / 255);
+      const requestedFade = startFadeByChannel.get(chan);
+      if (requestedFade !== undefined && requestedFade > 0) setAmbientGain(a, target, requestedFade);
+      else if (!audioRampTargets(a, target)) setAmbientGain(a, target);
       if (a.paused && a.src) a.play().catch(() => undefined);
       continue;
     }
     // The engine closes whatever the channel was playing before a new
     // play (0x40f400), including a one-shot that may still be resolving.
     stopOneShotChannel(chan);
-    const seq = (ambSeq.get(chan) ?? 0) + 1;
-    ambSeq.set(chan, seq);
+    const seq = nextAudioSequence(ambSeq, chan);
     a.dataset.cur = url;
     a.loop = true;
-    a.dataset.vol = String(cue.vol / 255);
-    a.volume = Math.max(0, Math.min(1, (cue.vol / 255) * seVol));
+    const target = clamp01(cue.vol / 255);
+    const requestedFade = startFadeByChannel.get(chan);
+    const fadeMs = requestedFade !== undefined && requestedFade > 0 ? requestedFade : undefined;
+    setAmbientGain(a, fadeMs !== undefined ? 0 : target);
     if (!url.includes("#")) {
       a.src = url;
       a.play().catch(() => undefined);
+      if (fadeMs !== undefined) fadeAudioGain(a, target, fadeMs, () => seMixLevel);
     } else {
       a.pause();
       a.removeAttribute("src");
+      a.dataset.pendingGain = String(target);
+      a.dataset.pendingFadeMs = String(fadeMs ?? 0);
       const elAudio = a;
       void resolveAudioUrl(url).then((resolved) => {
-        if (!resolved || elAudio.dataset.cur !== url || ambSeq.get(chan) !== seq) return;
+        if (elAudio.dataset.cur !== url || !audioSequenceIsCurrent(ambSeq, chan, seq)) return;
+        if (!resolved) {
+          stopAmbChannel(chan);
+          return;
+        }
+        const gain = Number(elAudio.dataset.pendingGain ?? target);
+        const duration = Number(elAudio.dataset.pendingFadeMs ?? 0);
+        delete elAudio.dataset.pendingGain;
+        delete elAudio.dataset.pendingFadeMs;
+        if (duration > 0) fadeAudioGain(elAudio, gain, duration, () => seMixLevel);
+        else setAmbientGain(elAudio, gain);
         elAudio.src = resolved;
         if (audioSuspended || moviePlaying()) elAudio.dataset.wasPlaying = "1";
         else elAudio.play().catch(() => undefined);
@@ -3712,6 +4097,7 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
 }
 
 let voicePlaySeq = 0;
+let bgmCursor: { script: string; ev: number } | null = null;
 
 /** ---- Global audio coordination ---------------------------------------- */
 // Movies leave BGM running and stop the main voice and effect channels.
@@ -3729,10 +4115,13 @@ function ambElsPlaying(): HTMLAudioElement[] {
  * `(4,161)` volume ducking stored in `data-vol`. */
 export function applyBgmVolume(vol: number): void {
   const level = Math.max(0, Math.min(1, vol));
+  bgmMixLevel = level;
   const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
   if (!bgm) return;
-  const base = Number(bgm.dataset.vol ?? 1);
-  bgm.volume = Math.max(0, Math.min(1, (Number.isFinite(base) ? base : 1) * level));
+  for (const audio of bgmOutgoing ? [bgm, bgmOutgoing] : [bgm]) {
+    const base = Number(audio.dataset.vol ?? 1);
+    audio.volume = Math.max(0, Math.min(1, (Number.isFinite(base) ? base : 1) * level));
+  }
 }
 
 /** Apply a new sound-effect gain to everything already playing. Each
@@ -3740,6 +4129,7 @@ export function applyBgmVolume(vol: number): void {
  * scales the current mix without losing per-cue volume. */
 export function applySeVolume(vol: number): void {
   const level = Math.max(0, Math.min(1, vol));
+  seMixLevel = level;
   const se = document.getElementById("se") as HTMLAudioElement | null;
   if (se) se.volume = level;
   for (const a of [...ambEls.values(), ...oneShotEls.values()]) {
@@ -3754,6 +4144,8 @@ export function suspendAudio(): void {
   const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
   if (bgm && !bgm.paused) bgm.dataset.wasPlaying = "1";
   bgm?.pause();
+  if (bgmOutgoing && !bgmOutgoing.paused) bgmOutgoing.dataset.wasPlaying = "1";
+  bgmOutgoing?.pause();
   cutVoice();
   stopAllOneShots();
   stopOrdinarySe();
@@ -3770,6 +4162,10 @@ export function resumeAudio(): void {
   if (bgm?.dataset.wasPlaying) {
     delete bgm.dataset.wasPlaying;
     if (bgm.src) bgm.play().catch(() => undefined);
+  }
+  if (bgmOutgoing?.dataset.wasPlaying) {
+    delete bgmOutgoing.dataset.wasPlaying;
+    if (bgmOutgoing.src) bgmOutgoing.play().catch(() => undefined);
   }
   for (const a of ambElsPlaying()) {
     if (a.dataset.wasPlaying) {

@@ -13,7 +13,7 @@ SCRIPT_PAK = os.environ.get("WA2_SCRIPT_PAK") or os.path.join(
     HERE, "..", "..", ".cache", "game", "script.pak")
 
 from extract_assets import _pak_tag, decode_lac_name, voice_line_key  # noqa: E402
-from proto_bgm import find_bgm, find_bgm_vol, find_se, iter_statements  # noqa: E402
+from proto_bgm import frames_to_ms, find_bgm, find_bgm_vol, find_se, iter_statements  # noqa: E402
 
 
 def xor_name(s: str) -> bytes:
@@ -157,6 +157,14 @@ def test_find_bgm_op159_stop_and_op161_vol():
     assert len(vols) == 1 and vols[0] == {"stmt": 1, "off": vols[0]["off"], "vol": 40, "fade": 60}
 
 
+def test_audio_fade_frames_convert_only_positive_durations():
+    assert frames_to_ms(60) == 1000
+    assert frames_to_ms(120) == 2000
+    assert frames_to_ms(1) == 17
+    assert frames_to_ms(0) is None
+    assert frames_to_ms(-2) is None
+
+
 def test_decode_bnr_op167_amb_vol():
     recs = _decode_syn(
         [5, 3, 2, 5, 3, 9700, 5, 3, 0, 5, 3, 1, 5, 3, 0, 5, 3, 1, 4, 165],
@@ -166,7 +174,10 @@ def test_decode_bnr_op167_amb_vol():
          5, 3, 60, 5, 3, 4, 6, 18, 4, 167],
     )
     vols = [r["ambVol"] for r in recs if "ambVol" in r]
-    assert vols == [{"ch": 2, "vol": 150}, {"ch": 3, "vol": 76}]
+    assert vols == [
+        {"ch": 2, "vol": 150, "fadeMs": 1000},
+        {"ch": 3, "vol": 76, "fadeMs": 4000},
+    ]
 
 
 def test_find_se_shape():
@@ -501,7 +512,7 @@ def test_decode_amb_loop_volume_and_fade_args():
     # [ch, se, fade, loop, volume, mode]: loop=1 persists, volume is s[4].
     recs = _decode_syn(pushes(2, 3019, 30, 1, 80, 0) + [4, 165])
     amb = [r for r in recs if "amb" in r][0]["amb"]
-    assert amb == {"se": 3019, "ch": 2, "vol": 80, "loop": True}
+    assert amb == {"se": 3019, "ch": 2, "vol": 80, "loop": True, "fadeMs": 500}
 
 
 def test_decode_amb_166_fade_out_stops_channel():    # (4,166) [ch, V] ends the channel. V is a fade-out duration (V>0,
@@ -511,6 +522,7 @@ def test_decode_amb_166_fade_out_stops_channel():    # (4,166) [ch, V] ends the 
         recs = _decode_syn(pushes(5, v) + [4, 166])
         stops = [r for r in recs if "ambStop" in r]
         assert len(stops) == 1 and stops[0]["ambStop"] == 5, (v, recs)
+        assert stops[0].get("ambStopFadeMs") == frames_to_ms(v)
         assert not [r for r in recs if "ambVol" in r]
 
 
@@ -535,6 +547,20 @@ def test_decode_165_mode2_is_not_a_play():
     assert not [r for r in recs if "amb" in r]
     assert [r["ambStart"] for r in recs if "ambStart" in r] == [
         {"ch": 0, "vol": 255, "loop": False}]
+
+
+def test_decode_165_prepared_start_uses_start_fade_not_prepare_fade():
+    recs = _decode_syn(
+        pushes(2, 2210, 120, 1, 0, 1) + [4, 165],
+        pushes(2, 2210, 60, 1, 150, 2) + [4, 165],
+    )
+    assert recs[0]["ambPrepare"] == {
+        "ch": 2, "se": 2210, "vol": 0, "loop": True,
+    }
+    assert "fadeMs" not in recs[0]["ambPrepare"]
+    assert recs[1]["ambStart"] == {
+        "ch": 2, "vol": 150, "loop": True, "fadeMs": 1000,
+    }
 
 
 def test_decode_rejects_out_of_range_channels():

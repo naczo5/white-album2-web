@@ -38,7 +38,9 @@ import kcap  # noqa: E402
 import lzss  # noqa: E402
 import parse_txt  # noqa: E402
 import bnr_anchor  # noqa: E402
-from proto_bgm import code_off, find_bgm, find_bgm_vol, load_bnr  # noqa: E402
+from proto_bgm import (  # noqa: E402
+    code_off, find_bgm, find_bgm_vol, frames_to_ms, load_bnr,
+)
 
 
 def scene_events(txt_payload: bytes):
@@ -152,6 +154,9 @@ def build(paks: list[str], game_dir: str | None = None,
                 continue
             row: dict = {"ev": ev, "track": p["track"],
                          "fade": p["fade"], "_stmt": p["stmt"]}
+            fade_ms = frames_to_ms(p["fade"] if p["fade"] is not None else 0)
+            if fade_ms is not None:
+                row["fadeMs"] = fade_ms
             if p.get("vol", 255) != 255:
                 row["vol"] = p["vol"]
             if have and p["track"] not in have:
@@ -168,6 +173,9 @@ def build(paks: list[str], game_dir: str | None = None,
             srow: dict = {"ev": ev, "_stmt": s["stmt"], "stop": True}
             if s.get("fade") is not None:
                 srow["fade"] = s["fade"]
+                fade_ms = frames_to_ms(s["fade"])
+                if fade_ms is not None:
+                    srow["fadeMs"] = fade_ms
             rows.append(srow)
             n_stop += 1
         for v in vols:
@@ -176,8 +184,12 @@ def build(paks: list[str], game_dir: str | None = None,
             else:
                 frac = v["stmt"] / max(1, n)
                 ev = min(m - 1, int(frac * m)) if m else 0
-            rows.append({"ev": ev, "_stmt": v["stmt"],
-                         "vol": v["vol"], "fade": v["fade"]})
+            vrow = {"ev": ev, "_stmt": v["stmt"],
+                    "vol": v["vol"], "fade": v["fade"]}
+            fade_ms = frames_to_ms(v["fade"])
+            if fade_ms is not None:
+                vrow["fadeMs"] = fade_ms
+            rows.append(vrow)
             n_vol += 1
         # Statement order breaks ties at one event (plays were appended
         # before stops, so an event with both always stopped before).
