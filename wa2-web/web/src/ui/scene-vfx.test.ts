@@ -37,6 +37,15 @@ describe("native scene colour state", () => {
     expect(state.active).toBe(false);
   });
 
+  it("resolves native default durations in both flash phases", () => {
+    let state = beginSceneColour(neutralSceneColour(), {
+      frames: -1, returnFrames: -2, rgb: [0, 0, 0],
+    });
+    expect(state.frames).toBe(15);
+    for (let frame = 0; frame < 16; frame++) state = advanceSceneColour(state);
+    expect(state.frames).toBe(30);
+  });
+
   it("holds a (4,153) target until another command changes it", () => {
     let state = beginSceneColour(neutralSceneColour(), {
       frames: 1, returnFrames: null, rgb: [24, 80, 140],
@@ -136,12 +145,14 @@ describe("native scene colour state", () => {
   it("uses native RGB multiply and background additive tint matrices", () => {
     expect(sceneColourMatrix([64, 128, 255], true)).toEqual([
       128 / 255, 0, 0, 0, 0,
-      1, 0, 0, 0, 0,
-      1, 0, 0, 0, 254 / 255,
+      0, 1, 0, 0, 0,
+      0, 0, 1, 0, 254 / 255,
       0, 0, 0, 1, 0,
     ]);
-    expect(sceneColourMatrix([255, 255, 255], false)).toEqual([
-      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+    expect(sceneColourMatrix([128, 128, 128], false)).toEqual([
+      1, 0, 0, 0, 0,
+      0, 1, 0, 0, 0,
+      0, 0, 1, 0, 0,
       0, 0, 0, 1, 0,
     ]);
   });

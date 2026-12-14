@@ -100,7 +100,8 @@ describe("BMP overlay timeline", () => {
       id: 0, file: "a.tga", z: 14, alpha: 128, mode: 3,
     };
     const fade = bmpStylePlan(layer, 1000, true);
-    expect(fade.zIndex).toBe("74");
+    expect(Number(fade.zIndex)).toBeGreaterThan(Number(bmpStylePlan({ ...layer, independent: false }).zIndex));
+    expect(Number(bmpStylePlan({ ...layer, z: 0, independent: false }).zIndex)).toBeGreaterThan(2);
     expect(fade.mixBlendMode).toBe("plus-lighter");
     expect(fade.transition).toBe("opacity 1000ms linear");
     expect(Number(fade.opacity)).toBeCloseTo(128 / 255, 5);

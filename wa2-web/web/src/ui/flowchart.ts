@@ -66,6 +66,8 @@ export function sceneLabel(
 export function calSceneDate(
   bnr: BnrData["recs"][string] | null | undefined,
 ): string | null {
+  // Native Calendar sets the date used for scene metadata even when its
+  // display flag cancels a stamp (SceneCalendar::dispatch).
   let bestEv = Infinity;
   let best: { month: number; day: number } | null = null;
   for (const r of bnr ?? []) {

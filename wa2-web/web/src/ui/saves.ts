@@ -769,7 +769,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   );
 
   el.querySelector("[data-quick-save]")?.addEventListener("click", () => {
-    const ok = writeQuicksave(storage, h.save);
+    const ok = writeQuicksave(storage, h.save, { replay: h.router.replay });
     h.notify(ok ? "Quick saved." : "Browser storage is full or unavailable; quick save failed.");
     renderSaves(el, h);
   });

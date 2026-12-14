@@ -247,7 +247,7 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
                 if arg not in (5, 131, 144, 150, 152, 153, 154, 155, 156, 157,
-                               167, 171, 173, 174, 175, 203,
+                               165, 166, 167, 171, 173, 174, 175, 203,
                                225, 226, 227, 229, 230):
                     tainted = True
         else:
@@ -909,43 +909,35 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         # ramps channel ch volume to clamp(vol, 0, 255) over fade frames
         # (162 uses across 50 scripts; e.g. 1002 ev 181 fades in Kazusa's
         # piano on ch 2 from vol 0 to 150).
-        if (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
-                and s[5] == 0 and 0 <= s[0] <= 15):
-            cue = {"se": s[1], "ch": s[0], "vol": s[4],
-                   "loop": bool(s[3])}
-            fade_ms = frames_to_ms(s[2])
-            if fade_ms is not None:
-                cue["fadeMs"] = fade_ms
-            recs.append({"ev": ev, "amb": cue, "conf": "high"})
-        elif (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
-              and s[5] == 1 and 0 <= s[0] <= 15):
-            recs.append({"ev": ev, "ambPrepare": {"se": s[1], "ch": s[0],
-                         "vol": s[4], "loop": bool(s[3])}, "conf": "high"})
-        elif (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
-              and s[5] == 2 and 0 <= s[0] <= 15):
-            start = {"ch": s[0], "vol": s[4], "loop": bool(s[3])}
-            fade_ms = frames_to_ms(s[2])
-            if fade_ms is not None:
-                start["fadeMs"] = fade_ms
-            recs.append({"ev": ev, "ambStart": start, "conf": "high"})
-        elif (has166 and ops and ops[0] == (4, 166) and len(s) >= 2
-              and 0 <= s[0] <= 15):
-            row = {"ev": ev, "ambStop": s[0], "conf": "high"}
-            fade_ms = frames_to_ms(s[1])
-            if fade_ms is not None:
-                row["ambStopFadeMs"] = fade_ms
-            recs.append(row)
-        elif has167 and ops and ops[-1] == (4, 167):
-            args, _fops, tainted = _eval_stmt_body(body)
-            if (not tainted and len(args) >= 3
-                    and isinstance(args[0], int) and isinstance(args[1], int)
-                    and 0 <= args[0] <= 15 and 0 <= args[1] <= 255):
-                recs.append({"ev": ev,
-                             "ambVol": {"ch": args[0], "vol": args[1],
-                                        **({"fadeMs": fade_ms}
-                                           if (fade_ms := frames_to_ms(args[2])) is not None
-                                           else {})},
-                             "conf": "high"})
+        if has165 or has166 or has167:
+            args, fn_ops, tainted = _eval_stmt_body(body)
+            calls = [arg for op, arg in fn_ops if op == 4]
+            if not tainted and args and all(isinstance(arg, int) for arg in args) and 0 <= args[0] <= 15:
+                ch = args[0]
+                if calls == [165] and len(args) == 6:
+                    _, se, frames, loop, vol, mode = args
+                    fade_ms = frames_to_ms({-1: 15, -2: 30}.get(frames, frames))
+                    cue = {"ch": ch, "vol": max(0, min(255, vol)), "loop": bool(loop)}
+                    if mode == 1:
+                        recs.append({"ev": ev, "ambPrepare": {"se": se, **cue}, "conf": "high"})
+                    elif mode in (0, 2):
+                        if fade_ms is not None:
+                            cue["fadeMs"] = fade_ms
+                        key = "ambStart" if mode == 2 else "amb"
+                        if mode == 0:
+                            cue["se"] = se
+                        recs.append({"ev": ev, key: cue, "conf": "high"})
+                elif calls == [166] and len(args) == 2:
+                    row = {"ev": ev, "ambStop": ch, "conf": "high"}
+                    if (fade_ms := frames_to_ms(args[1])) is not None:
+                        row["ambStopFadeMs"] = fade_ms
+                    recs.append(row)
+                elif calls == [167] and len(args) == 3:
+                    vol, frames = args[1:]
+                    cue = {"ch": ch, "vol": max(0, min(255, vol))}
+                    if (fade_ms := frames_to_ms({-1: 15, -2: 30}.get(frames, frames))) is not None:
+                        cue["fadeMs"] = fade_ms
+                    recs.append({"ev": ev, "ambVol": cue, "conf": "high"})
         # Standing sprites (4,154)/(4,155): [pid, number, pos, ...].
         # WA2.exe: handlers 0x4553f0/0x455590 -> 0x4160e0 -> filename
         # sprintf("%s%06d.tga", table[prefix_id], file) under char\ ;

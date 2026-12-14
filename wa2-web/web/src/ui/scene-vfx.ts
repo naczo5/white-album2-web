@@ -46,6 +46,10 @@ function safeRgb(rgb: readonly number[]): Rgb {
   return [0, 1, 2].map((i) => Math.max(0, Math.min(255, Math.trunc(rgb[i] ?? 128)))) as Rgb;
 }
 
+function sceneColourFrames(frames: number): number {
+  return frames === -1 ? 15 : frames === -2 ? 30 : Math.max(0, Math.trunc(frames));
+}
+
 /** Begin a proven `(4,152)` flash or `(4,153)` hold from the current colour. */
 export function beginSceneColour(
   state: SceneColourState,
@@ -54,9 +58,9 @@ export function beginSceneColour(
   const rgb = safeRgb(record.rgb);
   return {
     current: [...state.current], from: [...state.current], target: rgb,
-    frames: Math.max(0, Math.trunc(record.frames)),
+    frames: sceneColourFrames(record.frames),
     returnFrames: record.returnFrames === null
-      ? 0 : Math.max(0, Math.trunc(record.returnFrames)),
+      ? 0 : sceneColourFrames(record.returnFrames),
     elapsed: 0, active: true, returning: record.returnFrames !== null,
     pending: [...state.pending],
   };
@@ -261,11 +265,13 @@ export function chromaMatrix(value: number): number[] {
  * 128. Environment sprites use the same multiply stage without specular. */
 export function sceneColourMatrix(rgb: readonly number[], background: boolean): number[] {
   const channels = safeRgb(rgb);
-  const rows = channels.map((channel) => {
+  const rows = channels.map((channel, index) => {
     const doubled = channel * 2;
     const multiplier = Math.min(doubled, 255) / 255;
     const additive = background && channel > 128 ? (doubled - 256) / 255 : 0;
-    return [multiplier, 0, 0, 0, additive];
+    const row = [0, 0, 0, 0, additive];
+    row[index] = multiplier;
+    return row;
   });
   return [...rows[0]!, ...rows[1]!, ...rows[2]!, 0, 0, 0, 1, 0];
 }

@@ -132,7 +132,7 @@ def test_find_bgm_stop_shape_is_ops_based():
         stmt([5, 3, 120, 5, 3, 1, 5, 3, 255, 4, 5, 3, 10, 4, 158]))
     plays, stops, _ = find_bgm(payload)
     assert plays == []
-    assert len(stops) == 1
+    assert len(stops) == 1 and stops[0]["fade"] == 120
 
 
 def test_find_bgm_channel_variant_is_play():
@@ -513,6 +513,20 @@ def test_decode_amb_loop_volume_and_fade_args():
     recs = _decode_syn(pushes(2, 3019, 30, 1, 80, 0) + [4, 165])
     amb = [r for r in recs if "amb" in r][0]["amb"]
     assert amb == {"se": 3019, "ch": 2, "vol": 80, "loop": True, "fadeMs": 500}
+
+
+def test_channel_se_evaluates_operands_and_uses_opcode_specific_fades():
+    recs = _decode_syn(
+        pushes(1, 1) + [6, 16] + pushes(3019, -1, 1, 300, 0) + [4, 165],
+        pushes(2, -10, -2) + [4, 167],
+        pushes(1, 1) + [6, 16] + pushes(-2) + [4, 166],
+    )
+    assert [r["amb"] for r in recs if "amb" in r] == [
+        {"ch": 2, "se": 3019, "vol": 255, "loop": True, "fadeMs": 250}]
+    assert [r["ambVol"] for r in recs if "ambVol" in r] == [
+        {"ch": 2, "vol": 0, "fadeMs": 500}]
+    stop = next(r for r in recs if "ambStop" in r)
+    assert stop["ambStop"] == 2 and "ambStopFadeMs" not in stop
 
 
 def test_decode_amb_166_fade_out_stops_channel():    # (4,166) [ch, V] ends the channel. V is a fade-out duration (V>0,

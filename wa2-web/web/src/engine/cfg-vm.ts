@@ -662,6 +662,7 @@ export function seekCfg(
   targetPos: Position,
   flags: Flags,
   opts: CfgExecOptions = {},
+  fireEntryFlagHooks = false,
 ): Position {
   const preserveVars = opts.preserveG ?? (Array.isArray(flags.g) && targetPos.event > 0);
   const g = initCfgFlags(cfg, flags);
@@ -683,7 +684,7 @@ export function seekCfg(
   flags.cfg = state;
 
   if (targetPos.event <= 0) {
-    const res = runUntilPause(cfg, state, flags, opts, false);
+    const res = runUntilPause(cfg, state, flags, opts, fireEntryFlagHooks);
     return res.pos;
   }
 

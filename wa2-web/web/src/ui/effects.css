@@ -46,6 +46,13 @@
 }
 
 /* ------------------------------------------------------------------ */
+/* Native SceneColour multiplies world sprites, including world BMPs and
+ * weather, while the foreground pass remains ungraded. */
+.reader > .weather-environment,
+.reader .stage-bmp-environment {
+  filter: var(--scene-environment-filter, none);
+}
+
 /* Novel mode (4,220)                                                  */
 /* ------------------------------------------------------------------ */
 

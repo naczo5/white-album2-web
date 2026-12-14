@@ -131,7 +131,7 @@ describe("native save parser", () => {
   });
 
   it("accepts known suspended commands and ignores stale command IDs without a pending call", () => {
-    for (const parseMode of [130, 131, 133, 194, 207, 209, 236]) {
+    for (const parseMode of [130, 131, 133, 134, 194, 207, 209, 236]) {
       expect(parseNativeSave(nativeBuffer({ parseMode }))).not.toBeNull();
     }
     const b = nativeBuffer({ parseMode: 999 });
@@ -145,10 +145,10 @@ describe("native save parser", () => {
     dv.setUint32(0x1e4a8, 3, true);
     dv.setUint32(0x1e4a8 + 8, 7, true);
     dv.setUint32(0x1e4a8 + 12, 0x1234, true);
-    dv.setUint32(0x1e4a8 + 528, 1, true);
+    dv.setInt32(0x1e4a8 + 528, -1, true);
     const save = parseNativeSave(ab)!;
     expect(save.jumpCount).toBe(2);
-    expect(save.jumpStack[0]).toEqual({ type: 3, count: 7, end: 0x1234, condition: 1 });
+    expect(save.jumpStack[0]).toEqual({ type: 3, count: 7, end: 0x1234, condition: -1 });
     expect(save.jumpStack[1]).toEqual({ type: 0, count: 0, end: 0, condition: 0 });
   });
 

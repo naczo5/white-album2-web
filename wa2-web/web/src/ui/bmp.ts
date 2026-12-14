@@ -212,6 +212,11 @@ export function bmpGeometry(layer: BmpLayer) {
   };
 }
 
+/** Stable native world layer order, with room for bitmap IDs and sprite ties. */
+export function stageWorldZ(layer: number, order: number): number {
+  return 3 + layer * 128 + order;
+}
+
 /** Pure style plan for one BMP layer. `updateAlpha:false` is what prevents
  * a following Wait/Move from resetting an in-flight CSS fade. */
 export function bmpStylePlan(
@@ -220,7 +225,9 @@ export function bmpStylePlan(
   updateAlpha = true,
 ): BmpStylePlan {
   const plan: BmpStylePlan = {
-    zIndex: String(60 + Math.max(0, Math.min(20, layer.z || 0))),
+    zIndex: String(layer.independent === false
+      ? stageWorldZ(layer.z, layer.id)
+      : 34000 + Math.max(0, Math.min(255, layer.z)) * 32 + layer.id),
     mixBlendMode: layer.mode === 3 ? "plus-lighter"
       : layer.mode === 4 ? "screen"
       : layer.mode === 6 ? "multiply" : "normal",
@@ -240,6 +247,7 @@ function styleLayer(
   updateAlpha = true,
 ): void {
   const plan = bmpStylePlan(layer, fadeMs, updateAlpha);
+  img.classList.toggle("stage-bmp-environment", layer.independent === false);
   img.style.zIndex = plan.zIndex;
   img.style.mixBlendMode = plan.mixBlendMode;
   img.style.objectFit = plan.objectFit;

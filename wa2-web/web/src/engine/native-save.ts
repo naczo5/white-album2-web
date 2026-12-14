@@ -302,7 +302,7 @@ export function parseNativeSave(buffer: ArrayBuffer): NativeSave | null {
   const parseMode = u32(b, OFF_PARSE_MODE);
   const pending = u32(b, 0x1c014) !== 0;
   // Only accept suspended commands whose scene position can be mapped.
-  if (pending && ![130, 131, 133, 194, 207, 209, 236].includes(parseMode)) return null;
+  if (pending && ![130, 131, 133, 134, 194, 207, 209, 236].includes(parseMode)) return null;
   const jumpCount = u32(b, JUMP_COUNT);
   if (jumpCount > MAX_JUMPS) return null;
   const argCount = u32(b, OFF_ARGS_COUNT);
@@ -339,7 +339,7 @@ export function parseNativeSave(buffer: ArrayBuffer): NativeSave | null {
       type: u32(b, at),
       count: u32(b, at + 8),
       end: u32(b, at + 12),
-      condition: u32(b, at + 528),
+      condition: dv.getInt32(at + 528, true),
     });
   }
   return {

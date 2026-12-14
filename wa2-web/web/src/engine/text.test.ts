@@ -18,7 +18,8 @@ describe("text projection", () => {
 
   it("strips non-F16 wrappers, keeps text", () => {
     const html = renderText('<F14"Then why">');
-    expect(html).toContain("Then why");
+    expect(html).toBe("<span>Then why</span>");
+    expect(plainText('<F14"Then why">')).toBe("Then why");
     expect(html).not.toContain("F14");
     expect(html).not.toContain("whisper");
   });
@@ -53,6 +54,13 @@ describe("text projection", () => {
     expect(plainText("<R<F16base>|reading>")).toBe("base");
     expect(renderText(String.raw`<R\<x\>&|r&>`)).toContain("&lt;x&gt;&amp;<rt>r&amp;</rt>");
     expect(plainText(String.raw`[Rfoo\|bar^reading]`)).toBe("foo|bar");
+  });
+
+  it("gives a mixed-style ruby base one reading and preserves lowercase tags", () => {
+    const raw = "<rA<F16B>C|read>";
+    expect(renderText(raw)).toBe('<span><ruby>A<span class="whisper">B</span>C<rt>read</rt></ruby></span>');
+    expect(plainText(raw)).toBe("ABC");
+    expect(renderText("<rbase|>")).toBe("<span>base</span>");
   });
 
   it("escapes HTML in dialogue", () => {

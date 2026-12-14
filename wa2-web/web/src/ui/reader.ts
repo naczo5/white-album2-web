@@ -4,7 +4,7 @@ import { audioPreloadStatus, bgmIntroUrl, bgmLoopUrl, bgmSoloUrl, imageUrl, movi
 import { clearCaptionForAudio, clearCaptions, seCaptionCues, setCaptionBar, showCaption, voiceCaptionCues } from "../engine/captions";
 import { isEventInExecutedRanges } from "../engine/cfg-vm";
 import { Router, chapterOfScript } from "../engine/router";
-import { displayDate, plainText, renderText, spanize } from "../engine/text";
+import { displayDate, plainText, renderText, spanize, type TextSpan } from "../engine/text";
 import type { BgmData, BnrData, BnrRec, CaptionData, Flags, Position, SaveData, ScenarioEvent } from "../engine/types";
 import { getBrowserStorage, storageKey, writeAutosave } from "../engine/save";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelState } from "../engine/wheel";
@@ -12,7 +12,7 @@ import { createTouchTracker, type TouchAction } from "../engine/touch";
 import { isFullscreenAvailable, syncWakeLock } from "../engine/pwa";
 import { movieCanSkip, moviePlaying, openMovie, preloadMovieAhead } from "./movie";
 import { calendarPopupAction, applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
-import { clearBmp, paintBmp, pauseBmp } from "./bmp";
+import { clearBmp, paintBmp, pauseBmp, stageWorldZ } from "./bmp";
 import {
   advanceSceneColour,
   chromaMatrix,
@@ -1113,9 +1113,8 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     activeExecutedRanges(save),
     h.skip.active,
   );
-  const movieWaitingForColour = ev?.t === "movie" &&
-    sceneColourBlocksAdvance(sceneVfxPlayback.colour, h.skip.active);
-  const movieNext = ev?.t === "movie" && !movieWaitingForColour;
+  const waitingForColour = sceneColourBlocksAdvance(sceneVfxPlayback.colour, h.skip.active);
+  const movieNext = ev?.t === "movie" && !waitingForColour;
   if (movieNext && sceneVfxPlayback.colour.active) {
     sceneVfxPlayback = {
       ...sceneVfxPlayback,
@@ -1392,7 +1391,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   hint.textContent = "Click, Enter or Space to continue · Ctrl / Shift to skip · H / Right-click hides text · Scroll up / PgUp for backlog";
   advanceHandler = null;
 
-  if (movieWaitingForColour) {
+  if (waitingForColour) {
     box.innerHTML = `<div class="narrate dim beat"></div>`;
     hint.textContent = "Finishing scene transition…";
     hint.classList.add("loading");
@@ -1400,6 +1399,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   }
 
   const recordEndings = (unlocked?: readonly string[], ending?: string, verb = "Ending recorded"): boolean => {
+    if (router.replay !== 0) return false;
     const ids = [...(unlocked ?? []), ...(ending ? [ending] : [])];
     let added = false;
     for (const id of ids) {
@@ -1412,12 +1412,6 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   };
 
   if (!ev) {
-    if (sceneColourBlocksAdvance(sceneVfxPlayback?.colour, h.skip.active)) {
-      box.innerHTML = `<div class="narrate dim beat"></div>`;
-      hint.textContent = "Finishing scene transition…";
-      hint.classList.add("loading");
-      return;
-    }
     // Past the end of a script: try to keep going (heals stale saves),
     // else offer wayfinding instead of stranding the player.
     const cont = router.advance(pos, save.flags);
@@ -1489,7 +1483,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         recordEndings(r.unlockedEndings, r.ending);
         if (r.ended) {
           persistAutosave(save, h.notify);
-          h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
+          if (router.replay === 0) h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
           h.open("title");
           return;
         }
@@ -1790,7 +1784,7 @@ function plainLength(s: string): number {
 
 /** Partial-span renderer for the typewriter (exported for unit tests).
  * Mirrors renderText(): escape first, then convert breaks. */
-export function renderSpanPartial(sp: { text: string; whisper?: boolean; ruby?: string }, take: number): string {
+export function renderSpanPartial(sp: TextSpan, take: number): string {
   const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   // Mirror renderText(): escape first, THEN convert breaks (never the reverse).
   let t = esc(sp.text).replace(/\\k/g, "<br><br>").replace(/\\n/g, "<br>");
@@ -1808,6 +1802,15 @@ export function renderSpanPartial(sp: { text: string; whisper?: boolean; ruby?: 
     return out;
   };
   t = cut(t, take);
+  if (sp.rubyBase) {
+    let remaining = take;
+    t = "";
+    for (const part of sp.rubyBase) {
+      if (remaining <= 0) break;
+      t += renderSpanPartial({ text: part.text, whisper: part.whisper }, remaining);
+      remaining -= plainLength(part.text);
+    }
+  }
   if (sp.ruby !== undefined) {
     t = `<ruby>${t}<rt>${esc(sp.ruby)}</rt></ruby>`;
   }
@@ -1920,18 +1923,18 @@ export function stepForward(h: ReaderHooks): void {
   if (h.skip.active) cutVoice();
   lastPainted = null;
   const recordEnding = (id: string, verb = "Ending recorded") => {
-    if (!id || save.endings.includes(id)) return;
+    if (router.replay !== 0 || !id || save.endings.includes(id)) return;
     save.endings.push(id);
     h.notify(`${verb}: ${id}`);
   };
   const r = router.advance(save.position, save.flags);
   if (r.ended) {
     for (const id of r.unlockedEndings ?? []) recordEnding(id, "Ending reached");
-    if (r.ending && !save.endings.includes(r.ending)) {
+    if (router.replay === 0 && r.ending && !save.endings.includes(r.ending)) {
       save.endings.push(r.ending);
     }
     persistAutosave(save, h.notify);
-    h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
+    if (router.replay === 0) h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
     h.open("title");
     return;
   }
@@ -2043,10 +2046,8 @@ function paintStage(
   } else {
     tag?.remove();
   }
-  // AMP grades are composed on the art images after their chroma matrix and
-  // before their scene tint. The stage also contains independent BMP layers;
-  // their AMP scope remains unresolved, so do not apply the grade to the
-  // stage container and change this ordering for all art.
+  // Art filters run in order: chroma, AMP grade, then scene tint.
+  // BMP AMP scope is still unresolved, so the stage itself has no filter.
   stage.style.removeProperty("filter");
   const overlay = paintOverlay(stage, save, stageSeekPending, chromaBase);
   stageSeekPending = false;
@@ -2058,7 +2059,8 @@ function paintStage(
     const id = Number(cg[2]);
     curHooks?.onCg?.(cg[1]!.toLowerCase() === "h" ? 1_000_000 + id : id);
   }
-  paintSprites(stage, save);
+  if (!movieNext) paintSprites(stage, save, seeking);
+  else resetStageSprites(stage);
   if (movieNext) clearBmp(stage);
   else {
     paintBmp(
@@ -2140,8 +2142,7 @@ function paintSceneVfx(
     const chroma = chromaFilterUrl(state.chroma.character, defs);
     img.style.filter = [chroma, ampFilter, environment].filter(Boolean).join(" ");
   });
-  const weather = stage.closest(".reader")?.querySelector(".weather-layer") as HTMLElement | null;
-  if (weather) weather.style.filter = environment;
+  (stage.closest(".reader") as HTMLElement | null)?.style.setProperty("--scene-environment-filter", environment);
 }
 
 function stopSceneColourTimer(): void {
@@ -2183,10 +2184,8 @@ function syncSceneColourTimer(stage: HTMLElement, movieNext: boolean): void {
         } else {
           hooks.onChange();
         }
-      } else if (hooks?.router.at(hooks.save.position)?.t === "movie") {
-        hooks.onChange();
-      } else if (hooks && !hooks.skip.active && lastPainted?.done) {
-        scheduleAuto(hooks);
+      } else {
+        hooks?.onChange();
       }
     }
   }, SCENE_FRAME_MS);
@@ -2436,6 +2435,7 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
   let busyToken: string | null = null;
   const reveal = () => {
     if (next!.dataset.cur !== st.url) return;
+    fitStageImage(next!);
     cancelLayerRemoval(next!);
     if (active && active.isConnected && active !== next) {
       active.dataset.active = "";
@@ -2557,7 +2557,9 @@ export type StageImageTransform = NonNullable<BnrRec["bgTransform"]>;
 /** CSS mapping for the native source-pan, frame scale, and angle transform.
  * Native geometry crops source at (x,y), then rotates and scales around the
  * 1280x720 frame center. CSS applies the equivalent operations right to left. */
-export function stageImageTransformCss(transform?: StageImageTransform): string {
+export function stageImageTransformCss(
+  transform?: StageImageTransform, imageWidth = 1280, imageHeight = 720,
+): string {
   if (!transform) return "";
   const { x, y, scaleX, scaleY, angle } = transform;
   if (![x, y, scaleX, scaleY, angle].every(Number.isFinite) ||
@@ -2568,12 +2570,23 @@ export function stageImageTransformCss(transform?: StageImageTransform): string 
     return "";
   }
   if (x === 0 && y === 0 && scaleX === 1 && scaleY === 1 && angle === 0) return "";
-  return `scale(${scaleX}, ${scaleY}) rotate(${-angle}deg) translate(${-x / 1280 * 100}%, ${-y / 720 * 100}%)`;
+  return `scale(${scaleX}, ${scaleY}) rotate(${-angle}deg) translate(${-x / imageWidth * 100}%, ${-y / imageHeight * 100}%)`;
+}
+
+const stageImageTransforms = new WeakMap<HTMLImageElement, StageImageTransform>();
+
+function fitStageImage(img: HTMLImageElement): void {
+  const width = img.naturalWidth || 1280;
+  const height = img.naturalHeight || 720;
+  img.style.width = `${width / 1280 * 100}%`;
+  img.style.height = `${height / 720 * 100}%`;
+  img.style.transform = stageImageTransformCss(stageImageTransforms.get(img), width, height);
 }
 
 function setStageImageTransform(img: HTMLImageElement, transform?: StageImageTransform): void {
-  img.style.transform = stageImageTransformCss(transform);
-  img.style.transformOrigin = "50% 50%";
+  if (transform) stageImageTransforms.set(img, transform);
+  else stageImageTransforms.delete(img);
+  if (img.complete) fitStageImage(img);
 }
 
 export function resolveStageImageEx(
@@ -2769,10 +2782,16 @@ function paintOverlay(
     img.style.transition = `opacity ${ms}ms`;
   }
   img.onload = () => {
-    if (img.dataset.cur === url) img.style.opacity = "1";
+    if (img.dataset.cur === url) {
+      fitStageImage(img);
+      img.style.opacity = "1";
+    }
   };
   img.src = url;
-  if (img.complete) img.style.opacity = "1";
+  if (img.complete) {
+    fitStageImage(img);
+    img.style.opacity = "1";
+  }
   stage.appendChild(img);
   return url;
 }
@@ -2782,12 +2801,11 @@ function paintOverlay(
  * (sustain); `missing` tracks (no file in BGM.PAKs) also sustain — the
  * player never inserts silence except on explicit stops. */
 type ResolvedBgmCue =
-  | { kind: "play"; url: string; loopUrl?: string; track?: number; vol?: number; cueEv?: number; fadeMs?: number }
+  | { kind: "play"; url: string; loopUrl?: string; track?: number; vol?: number; cueEv?: number; fadeMs?: number; outgoingFadeMs?: number }
   | { kind: "stop"; cueEv?: number; fadeMs?: number }
   | { kind: "sustain"; vol?: number; cueEv?: number; fadeMs?: number };
 
-/** Convert only positive, proven 60 Hz frame durations. Negative sentinels
- * remain data-only until their opcode-specific behavior is established. */
+/** Convert positive 60 Hz durations. Callers handle opcode-specific sentinel values. */
 export function logicFramesToAudioMs(frames: number | null | undefined): number | undefined {
   return typeof frames === "number" && Number.isFinite(frames) && frames > 0
     ? Math.round(frames * 1000 / 60)
@@ -2955,7 +2973,7 @@ export function resolveBgmCue(
   executedRanges?: readonly [number, number][],
 ): ResolvedBgmCue {
   let pending: { kind: "play"; url: string; loopUrl?: string } | { kind: "stop" } | null = null;
-  let transition: { cueEv: number; fadeMs: number } | {} = {};
+  let transition: { cueEv?: number; fadeMs?: number; outgoingFadeMs?: number } = {};
   let vol: number | undefined;
   for (const c of cues) {
     if (c.ev > event) break;
@@ -2970,7 +2988,9 @@ export function resolveBgmCue(
       if (r) {
         pending = { kind: "play", ...r };
         const fadeMs = audioFadeForCue(c);
-        transition = fadeMs !== undefined ? { cueEv: c.ev, fadeMs } : {};
+        transition = c.fade === -2
+          ? { cueEv: c.ev, outgoingFadeMs: 250 }
+          : fadeMs !== undefined ? { cueEv: c.ev, fadeMs } : {};
         vol = c.vol !== undefined ? Math.max(0, Math.min(255, c.vol)) : 255;
       }
     } else if (c.track === undefined && c.vol !== undefined) {
@@ -3052,6 +3072,7 @@ function releaseBgmAudio(audio: HTMLAudioElement): void {
   delete audio.dataset.lastBgmTransition;
   delete audio.dataset.fadeId;
   delete audio.dataset.stopCue;
+  delete audio.dataset.wasPlaying;
 }
 
 function releaseBgmOutgoing(): void {
@@ -3187,7 +3208,8 @@ function paintBgm(save: SaveData, bgmVol: number): void {
   if (cue.kind === "play") {
     const fadeMs = cueCrossed ? cue.fadeMs : undefined;
     if (audio.dataset.cue !== cue.url || audio.dataset.stopCue) {
-      if (fadeMs !== undefined && !audio.dataset.stopCue) startBgmOutgoing(audio, fadeMs);
+      const outgoingFadeMs = cueCrossed ? cue.outgoingFadeMs ?? fadeMs : undefined;
+      if (outgoingFadeMs !== undefined && !audio.dataset.stopCue) startBgmOutgoing(audio, outgoingFadeMs);
       else releaseBgmOutgoing();
       setAudioGain(audio, fadeMs !== undefined ? 0 : trackScale, () => bgmMixLevel);
       audio.dataset.cue = cue.url;
@@ -3539,6 +3561,7 @@ function stopAmbChannel(ch: number): void {
     delete a.dataset.stopAfterFade;
     delete a.dataset.pendingGain;
     delete a.dataset.pendingFadeMs;
+    delete a.dataset.wasPlaying;
   }
 }
 
@@ -3713,7 +3736,7 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?
       }
       if (item.kind === "volume") {
         const fadeMs = rewound ? undefined : item.fadeMs;
-        startFadeByChannel.set(item.ch, fadeMs);
+        if (fadeMs !== undefined) startFadeByChannel.set(item.ch, fadeMs);
         if (!setOneShotChannelGain(item.ch, item.vol, fadeMs)) {
           const a = ambEls.get(item.ch);
           if (a?.dataset.pendingGain !== undefined) {
@@ -4008,7 +4031,14 @@ export function spriteLeftPct(pos: number | null): number {
 /** Paint standing sprites below the grp overlay, reconciled per character
  * id so advance/rollback never flickers. Position: engine x-table; sprites
  * are exactly stage-height and bottom-anchored (720px art on 720px stage). */
-function paintSprites(stage: HTMLElement, save: SaveData): void {
+function resetStageSprites(stage: HTMLElement): void {
+  delete stage.dataset.spriteScript;
+  delete stage.dataset.spriteEvent;
+  stage.querySelectorAll(":scope > img:is(.stage-spr, .stage-spr-outgoing)").forEach(img => img.remove());
+}
+
+function paintSprites(stage: HTMLElement, save: SaveData, seeking: boolean): void {
+  if (seeking) resetStageSprites(stage);
   const frame = resolveSpriteFrame(
     bnrLookup?.(save.position.script),
     save.position.event,
@@ -4091,9 +4121,9 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
       img.style.transition = "";
     }
     img.style.left = `${spriteLeftPct(s.pos)}%`;
-    img.style.zIndex = String(10 + i);
+    img.style.zIndex = String(stageWorldZ(2 + (s.style?.layer ?? 0), 64 + i));
     img.dataset.spriteStyled = s.style ? "1" : "0";
-    if (fresh && !s.style && !s.transition) {
+    if (fresh && !s.style && !s.transition && canAnimate) {
       // Fade/rise in like the engine's sprite entrance.
       img.style.opacity = "0";
       img.style.translate = "0 2%";
@@ -4109,8 +4139,7 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
         img!.style.opacity = targetOpacity;
         img!.style.translate = "";
       });
-    } else if (s.style) img.style.opacity = targetOpacity;
-    else if (!fresh) img.style.opacity = "";
+    } else img.style.opacity = targetOpacity;
     seen.add(s.id);
   });
   stage.querySelectorAll(":scope > img.stage-spr").forEach((el) => {
@@ -4178,6 +4207,14 @@ export function suspendAudio(): void {
     if (!a.paused) a.dataset.wasPlaying = "1";
     a.pause();
   }
+}
+
+/** Discard the detached scene mix before returning to Extras. */
+export function stopSceneAudio(): void {
+  suspendAudio();
+  resetAudioCursors();
+  const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
+  if (bgm) releaseBgmAudio(bgm);
 }
 
 /** Resume what suspendAudio() paused (BGM re-syncs via paintBgm anyway). */

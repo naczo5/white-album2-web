@@ -27,11 +27,11 @@ function restoreEscapes(s: string, html = false): string {
 }
 
 // Scan scopes so escaped delimiters and nested angle controls do not end ruby.
-function projectRuby(raw: string, render: boolean): string {
+function projectRuby(raw: string, rubySpans?: TextSpan[]): string {
   let out = "";
   for (let i = 0; i < raw.length;) {
     if (raw[i] === "\\" && i + 1 < raw.length) { out += raw.slice(i, i + 2); i += 2; continue; }
-    if ((raw[i] !== "<" && raw[i] !== "[") || raw[i + 1] !== "R") { out += raw[i++]; continue; }
+    if ((raw[i] !== "<" && raw[i] !== "[") || !/[Rr]/.test(raw[i + 1] ?? "")) { out += raw[i++]; continue; }
     const angle = raw[i] === "<", open = raw[i], close = angle ? ">" : "]";
     let depth = 0, sep = -1, end = -1;
     for (let j = i + 2; j < raw.length; j++) {
@@ -41,21 +41,27 @@ function projectRuby(raw: string, render: boolean): string {
       else if (!depth && sep < 0 && (raw[j] === "|" || (!angle && raw[j] === "^"))) sep = j;
     }
     if (end < 0 || sep <= i + 2) { out += raw[i++]; continue; }
-    const base = raw.slice(i + 2, sep), reading = raw.slice(sep + 1, end);
-    // Nested styles in the base are projected before placing ruby sentinels.
-    const baseSpans = spanizeInternal(base, false);
-    const read = plainTextInternal(reading, false);
-    out += baseSpans.map(sp => {
-      const token = render ? `\u0001${sp.text}\u0002${read}\u0005` : sp.text;
-      return sp.whisper && render ? `\u0003${token}\u0004` : token;
-    }).join("");
+    const base = raw.slice(i + 2, sep);
+    const reading = plainTextInternal(raw.slice(sep + 1, end), false);
+    if (!rubySpans || !reading) {
+      out += rubySpans ? base : plainTextInternal(base, false);
+    } else {
+      const parts = spanizeInternal(base, false);
+      const text = parts.map(part => part.text).join("");
+      const whisper = parts.length > 0 && parts.every(part => part.whisper);
+      const rubyIndex = rubySpans.push({
+        text, ruby: reading, ...(whisper ? { whisper } : {}),
+        ...(parts.some(part => part.whisper) && !whisper ? { rubyBase: parts } : {}),
+      }) - 1;
+      out += `\u0001${rubyIndex}\u0005`;
+    }
     i = end + 1;
   }
   return out;
 }
 // Whole-token engine style form: <F14"content"> / [S...] (tag and content
 // combined, no separate closing tag). Inner content starts with a quote.
-const STYLE_WHOLE = /^(?:<|\[)([FfSs])(\d*)\s*([\s\S]*)(?:>|\])$/i;
+const STYLE_WHOLE = /^(?:<[FS]\d*\s*([^<>]*)>|\[[FS]\d*\s*([^\[\]]*)\])$/i;
 // Bare tags with no content (only these are stripped blindly).
 const WRAP_STRIP = /<\/?[FS]\d*\s*>/gi;
 // Per-character timing tags (<W10>… / [W10]…): engine-only, never shown.
@@ -73,6 +79,7 @@ export interface TextSpan {
   text: string;
   whisper?: boolean;
   ruby?: string; // reading; text is the base
+  rubyBase?: TextSpan[]; // the base when it contains mixed styles
 }
 
 /**
@@ -84,53 +91,38 @@ export function spanize(raw: string): TextSpan[] {
   return spanizeInternal(protectEscapes(raw), true);
 }
 
-function spanizeInternal(raw: string, restore: boolean): TextSpan[] {
-  // Insert sentinels: \u0003..\u0004 = whisper, \u0001base\u0002reading\u0005 = ruby.
-  let s = projectRuby(raw, true);
-  s = s.replace(F16_A, (_m, inner: string) => `\u0003${inner}\u0004`);
-  s = s.replace(F16_B, (_m, inner: string) => `\u0003${inner}\u0004`);
+function stripStyleWrappers(s: string): string {
   s = s.replace(TIMING_STRIP, "");
-  // Mid-string engine wrappers: drop the tag, keep the content.
-  s = s.replace(/<[FS]\d+([^<>]*)>/gi, (_m, inner: string) => inner);
-  // Whole-token style form: unwrap to inner content (F16 already handled).
   const whole = STYLE_WHOLE.exec(s);
   if (whole) {
-    let inner = whole[3].trim();
+    let inner = (whole[1] ?? whole[2]).trim();
     if (inner.length >= 2 && "\"'「".includes(inner[0])) inner = inner.slice(1);
-    if (inner.length >= 1 && "\"'」".includes(inner[inner.length - 1])) {
-      inner = inner.slice(0, -1);
-    }
+    if (inner.length >= 1 && "\"'」".includes(inner[inner.length - 1])) inner = inner.slice(0, -1);
     s = inner;
   }
-  s = s.replace(WRAP_STRIP, "");
+  return s.replace(/<[FS]\d+([^<>]*)>/gi, (_m, inner: string) => inner).replace(WRAP_STRIP, "");
+}
+
+function spanizeInternal(raw: string, restore: boolean): TextSpan[] {
+  const rubies: TextSpan[] = [];
+  const s = stripStyleWrappers(projectRuby(raw, rubies)
+    .replace(F16_A, (_m, inner: string) => `\u0003${inner}\u0004`)
+    .replace(F16_B, (_m, inner: string) => `\u0003${inner}\u0004`));
   const out: TextSpan[] = [];
-  const re = /\u0003([\s\S]*?)\u0004|\u0001([\s\S]*?)\u0002([\s\S]*?)\u0005/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  const push = (text: string, whisper: boolean) => {
-    if (text) out.push(whisper ? { text, whisper: true } : { text });
-  };
-  while ((m = re.exec(s)) !== null) {
-    push(s.slice(last, m.index), false);
-    if (m[1] !== undefined) {
-      // Whisper region may itself contain ruby markers; recurse plain.
-      const inner = m[1].replace(/\u0001([\s\S]*?)\u0002([\s\S]*?)\u0005/g,
-        (_mm, b: string, r: string) => `\u0006${b}\u0007${r}\u0006`);
-      const parts = inner.split(/(\u0006[\s\S]*?\u0007[\s\S]*?\u0006)/g);
-      for (const part of parts) {
-        const rm = /^\u0006([\s\S]*?)\u0007([\s\S]*?)\u0006$/.exec(part);
-        if (rm) out.push({ text: rm[1], whisper: true, ruby: rm[2] });
-        else push(part, true);
-      }
-    } else {
-      out.push({ text: m[2], ruby: m[3] });
-    }
-    last = m.index + m[0].length;
+  let whisper = false;
+  for (const token of s.split(/(\u0003|\u0004|\u0001\d+\u0005)/)) {
+    if (!token) continue;
+    if (token === "\u0003") whisper = true;
+    else if (token === "\u0004") whisper = false;
+    else if (token.startsWith("\u0001")) {
+      const ruby = rubies[Number(token.slice(1, -1))]!;
+      out.push(whisper ? { ...ruby, whisper: true } : ruby);
+    } else out.push(whisper ? { text: token, whisper: true } : { text: token });
   }
-  push(s.slice(last), false);
   if (restore) for (const span of out) {
     span.text = restoreEscapes(span.text);
     if (span.ruby !== undefined) span.ruby = restoreEscapes(span.ruby);
+    span.rubyBase?.forEach(part => { part.text = restoreEscapes(part.text); });
   }
   return out;
 }
@@ -139,7 +131,11 @@ function spanizeInternal(raw: string, restore: boolean): TextSpan[] {
 export function renderText(raw: string): string {
   return spanizeInternal(protectEscapes(raw), false)
     .map((sp) => {
-      let t = restoreEscapes(escapeHtml(sp.text).replace(/\\k/g, "<br><br>").replace(/\\n/g, "<br>"), true);
+      const htmlText = (text: string) =>
+        restoreEscapes(escapeHtml(text).replace(/\\k/g, "<br><br>").replace(/\\n/g, "<br>"), true);
+      let t = sp.rubyBase?.map(part => part.whisper
+        ? `<span class="whisper">${htmlText(part.text)}</span>`
+        : htmlText(part.text)).join("") ?? htmlText(sp.text);
       if (sp.ruby !== undefined) {
         t = `<ruby>${t}<rt>${restoreEscapes(escapeHtml(sp.ruby), true)}</rt></ruby>`;
       }
@@ -195,21 +191,9 @@ export function plainText(raw: string): string {
 }
 
 function plainTextInternal(raw: string, restore: boolean): string {
-  let s = projectRuby(raw, false)
+  const s = stripStyleWrappers(projectRuby(raw)
     .replace(F16_A, (_m, inner: string) => inner)
-    .replace(F16_B, (_m, inner: string) => inner);
-  s = s.replace(TIMING_STRIP, "");
-  const whole = STYLE_WHOLE.exec(s);
-  if (whole) {
-    let inner = whole[3].trim();
-    if (inner.length >= 2 && "\"'「".includes(inner[0])) inner = inner.slice(1);
-    if (inner.length >= 1 && "\"'」".includes(inner[inner.length - 1])) {
-      inner = inner.slice(0, -1);
-    }
-    s = inner;
-  }
-  // Mid-string engine wrappers: drop the tag, keep the content.
-  s = s.replace(/<([FS])(\d+)([^<>]*)>/gi, (_m, _k: string, _s: string, inner: string) => inner);
-  s = s.replace(WRAP_STRIP, "").replace(/\\k/g, "\n\n").replace(/\\n/g, "\n");
+    .replace(F16_B, (_m, inner: string) => inner))
+    .replace(/\\k/g, "\n\n").replace(/\\n/g, "\n");
   return restore ? restoreEscapes(s) : s;
 }

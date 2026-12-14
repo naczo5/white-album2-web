@@ -34,7 +34,9 @@ function runRouter(
 ) {
   r.setProfileGameFlags(profileGameFlags);
   const flags: Flags = { aff: {}, set: {} };
-  let pos = r.seek({ script: start, event: 0 }, flags);
+  let pos = r.replay
+    ? r.startReplay(start, r.replay, flags)
+    : r.seek({ script: start, event: 0 }, flags);
   const visited = new Set<string>([pos.script]);
   const endings = new Set<string>();
   const seenRanges: Record<string, [number, number][]> = {};

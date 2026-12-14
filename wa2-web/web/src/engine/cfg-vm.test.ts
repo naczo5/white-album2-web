@@ -286,6 +286,24 @@ describe("CFG VM execution, choices, SCall/ret and Router integration", () => {
     ]);
   });
 
+  it("emits entry unlocks during live replay without firing them during a seek", () => {
+    const unlocked: number[] = [];
+    const replayCfg: CfgData = {
+      ...cfg,
+      scripts: {
+        ...cfg.scripts,
+        "2002": { "0": [{ t: "setGFlag", id: 310, val: 1 }, { t: "play", from: 0, to: 1 }] },
+      },
+    };
+    const r = new Router(scenarios, flow, undefined, { version: 1, terminals: {} }, {
+      cfg: replayCfg, onGameFlag: id => unlocked.push(id),
+    });
+    r.seek({ script: "2002", event: 0 }, { aff: {}, set: {} });
+    expect(unlocked).toEqual([]);
+    expect(r.startReplay("2002", 12, { aff: {}, set: {} })).toEqual({ script: "2002", event: 0 });
+    expect(unlocked).toEqual([310]);
+  });
+
   it("tracks executedRanges, SCall/ret stack, SetGameFlag callback and endings through Router", () => {
     const unlockedFlags: [number, number][] = [];
     const r = new Router(scenarios, flow, undefined, { version: 1, terminals: {} }, {

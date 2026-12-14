@@ -174,3 +174,22 @@ def test_movie_flag_requires_exact_unambiguous_command_anchor():
     assert events[0]['movieFlagConf'] == 'high'
     assert 'movieFlag' not in events[1]
     assert 'movieFlag' not in events[2]
+
+
+def test_split_movie_flags_require_mapped_tokens_and_no_conflict():
+    import struct
+
+    def movie_flags(*pairs):
+        return bytes(28) + b"".join(
+            struct.pack("<9I", 5, 3, flag, 3, token, 4, 193, 6, 30)
+            for token, flag in pairs
+        )
+
+    events = [{"t": "movie", "tok": token} for token in (40, 43, 46)]
+    build_ir.annotate_movie_flags(
+        events, movie_flags((43, 204)),
+        [(movie_flags((4, 213), (7, 201), (46, 202)), {4: 40, 7: 43})],
+    )
+    assert events[0]["movieFlag"] == 213
+    assert "movieFlag" not in events[1]
+    assert "movieFlag" not in events[2]

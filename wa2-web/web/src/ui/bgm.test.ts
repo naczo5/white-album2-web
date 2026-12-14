@@ -224,6 +224,9 @@ describe("BGM timeline (bnr (4,158) cues)", () => {
       { ev: 2, track: 7, fade: 120 },
       { ev: 3, vol: 40, fade: 60 },
     ], 2, resolve)).toMatchObject({ kind: "play", cueEv: 2, fadeMs: 2000 });
+    expect(resolveBgmCue([{ ev: 1, track: 7, fade: -2 }], 1, resolve)).toEqual({
+      kind: "play", url: "bgm/7.ogg", cueEv: 1, outgoingFadeMs: 250,
+    });
     expect(resolveBgmCue([
       { ev: 2, track: 7, fade: 120 },
       { ev: 3, vol: 40, fade: 60 },

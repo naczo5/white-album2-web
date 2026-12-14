@@ -270,6 +270,13 @@ export class Router {
     return pos;
   }
 
+  /** Start a verified replay as live execution, including entry unlocks. */
+  startReplay(script: string, replay: number, flags: Flags): Position {
+    if (!this.cfg?.scripts[script]?.["0"]) throw new Error(`Missing replay entry for ${script}`);
+    this.setReplay(replay);
+    return seekCfg(this.cfg, { script, event: 0 }, flags, this.cfgExecOpts(), true);
+  }
+
   /** Choice option visibility & lock states (SetSelectMess flag gating). */
   choiceOptions(pos: Position, flags: Flags): CfgChoiceOptionState[] {
     if (this.cfg && this.hasCfg(pos.script)) {

@@ -25,9 +25,8 @@ export interface WeatherState {
   sy: number;
   count: number;
   turb?: number;
-  /** Engine layer hint (0/1/2). Decoded and tracked for diagnostics, but
-   * the renderer currently paints one canvas above standing sprites; it
-   * does not split front/back layers yet (documented cosmetic gap). */
+  /** Native weather scope (0/1/2). Selects the tint group, while depth
+   * ordering still uses one canvas above the stage. */
   index?: number;
 }
 
@@ -390,6 +389,7 @@ class WeatherLayer {
       return;
     }
     this.canvas.hidden = false;
+    this.canvas.classList.toggle("weather-environment", this.state.mode !== 0 && !this.state.index);
     this.measure();
     this.seed();
     this.draw();

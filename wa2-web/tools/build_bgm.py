@@ -146,17 +146,16 @@ def build(paks: list[str], game_dir: str | None = None,
             else:
                 frac = p["stmt"] / max(1, n)
                 ev = min(m - 1, int(frac * m)) if m else 0
-            if p["track"] == 0:
-                # Existing compatibility treatment maps track 0 to a stop.
-                # The BGM-PAUSE diagnostic does not establish this meaning.
-                rows.append({"ev": ev, "_stmt": p["stmt"], "stop": True})
-                n_stop += 1
-                continue
-            row: dict = {"ev": ev, "track": p["track"],
-                         "fade": p["fade"], "_stmt": p["stmt"]}
+            # Track zero retains the legacy stop interpretation.
+            row: dict = {"ev": ev, "fade": p["fade"], "_stmt": p["stmt"]}
             fade_ms = frames_to_ms(p["fade"] if p["fade"] is not None else 0)
             if fade_ms is not None:
                 row["fadeMs"] = fade_ms
+            if p["track"] == 0:
+                rows.append({**row, "stop": True})
+                n_stop += 1
+                continue
+            row["track"] = p["track"]
             if p.get("vol", 255) != 255:
                 row["vol"] = p["vol"]
             if have and p["track"] not in have:

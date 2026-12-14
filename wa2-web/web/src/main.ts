@@ -47,7 +47,7 @@ import { renderFlowchart, sceneLabel } from "./ui/flowchart";
 import { playPreviewAudio, previewPlayingUrl, renderExtras, stopPreviewAudio } from "./ui/gallery";
 import { renderGuide, type GuideData } from "./ui/guide";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture } from "./engine/wheel";
-import { applyBgmVolume, applySeVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, skipLatches, suspendAudio, toggleText } from "./ui/reader";
+import { applyBgmVolume, applySeVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, skipLatches, stopSceneAudio, suspendAudio, toggleText } from "./ui/reader";
 import { stopMovie } from "./ui/movie";
 import { applyProfileToRun, exportFullBackupAction, handleJsonImportFile, renderSaves, type BackupRestoredInfo } from "./ui/saves";
 import "./style.css";
@@ -288,7 +288,7 @@ const GATE_SLOT_NAMES: Record<string, string> = {
 };
 
 function recordRunEnding(id: string): void {
-  if (!id) return;
+  if (!id || router.replay !== 0) return;
   if (save && !save.endings.includes(id)) save.endings.push(id);
   if (!data?.demo) {
     const p = ensureProfile();
@@ -441,9 +441,7 @@ async function boot(): Promise<void> {
     choiceTable: data.sysSlots?.choiceTable,
     endingSlots: data.sysSlots?.endingSlots,
     unlockAllChoices: settings.unlockAllChoices,
-    onGameFlag: (id, value) => {
-      if (router.replay === 0) recordGameFlag(id, value);
-    },
+    onGameFlag: recordGameFlag,
     onChoiceHistory: (script, event, option) => recordChoiceHistory(script, event, option),
   });
   setScenarioLookup((script) => router.scripts.get(script));
@@ -828,7 +826,6 @@ const hooks = {
       return;
     }
     if (s === "title" && router.replay !== 0) {
-      router.setReplay(0);
       backTo = "title";
       go("extras");
       return;
@@ -840,7 +837,8 @@ const hooks = {
   quickSave,
   quickLoad,
   onCg: recordCg,
-  movieSeen: (flag: number) => !!profile?.gameFlags?.[String(flag)] || (flag > 200 && !!profile?.movies.includes(flag - 200)),
+  // Legacy profiles also used movies[0] for slot 80. Flag 200 is authoritative.
+  movieSeen: (flag: number) => !!profile?.gameFlags?.[String(flag)] || (flag > 200 && flag <= 224 && !!profile?.movies.includes(flag - 200)),
   onMovieComplete: (flag: number) => recordGameFlag(flag, 1),
   onSkipStop: () => {
     clearSkipFlags();
@@ -925,11 +923,12 @@ function pwaInstallBlock(): string {
 }
 
 /** Every screen change goes through here: leaving the reader pauses Auto,
- * releases skip, stops a playing film and (for the title) silences the mix
+ * releases skip, stops a playing film and silences the mix for Title and Extras
  * so nothing keeps advancing or playing behind a menu. Entering the reader
  * restores the mix and re-syncs BGM from the save. */
 function go(next: Screen): void {
   if (router.replay && next === "saves") return;
+  const exitingReplay = router.replay !== 0 && (next === "title" || next === "extras");
   if (next === "title" || next === "extras") endReplay();
   // Extras music and backlog voice previews share one element; never let a
   // menu clip keep playing behind the reader or the title.
@@ -939,16 +938,12 @@ function go(next: Screen): void {
     pauseReader();
     resetSkip();
     clearSkipFlags();
-    // Suspend before closing the layer: stopMovie() would otherwise restore
-    // the BGM we are just about to silence (audible blip on the title).
-    if (next === "title") suspendAudio();
-    stopMovie();
   }
-  if (next === "title" && screen !== "title" && !leavingRead) {
-    suspendAudio();
-  } else if (next === "read" && screen !== "read") {
-    resumeAudio();
-  }
+  // Suspend before closing the film, which can restore the scene's BGM.
+  if (exitingReplay) stopSceneAudio();
+  else if (next !== screen && (next === "title" || next === "extras")) suspendAudio();
+  if (leavingRead) stopMovie();
+  if (next === "read" && screen !== "read") resumeAudio();
   screen = next;
   setReaderLive(next === "read");
   render();
@@ -1120,6 +1115,7 @@ function render(): void {
       profile,
       cgRows: data.sysSlots.cgRows,
       sceneSlots: data.sysSlots.sceneSlots,
+      introAvailable: router.scripts.has("1001"),
       replayAvailable: scene => data.sysSlots.sceneReplayVersion === 1 &&
         Number.isInteger(scene.replay) && scene.replay >= 1 && scene.replay <= 24 &&
         !!data.cfg?.scripts[scene.script]?.["0"] && router.scripts.has(scene.script),
@@ -1137,10 +1133,10 @@ function render(): void {
         // script at entry 0. Start at that proven target directly while
         // keeping the exact selector for GetReplayMode() and replay guards.
         if (scene.replay !== replayMode) return;
-        router.setReplay(replayMode);
+        stopSceneAudio();
         replaySaveSnapshot = save;
         save = newSave(`replay-${scene.cg}`, { script: scene.script, event: 0 });
-        save.position = router.seek(save.position, save.flags, save.picks);
+        save.position = router.startReplay(scene.script, replayMode, save.flags);
         save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
         resetPaintState();
         resetAudioCursors();
