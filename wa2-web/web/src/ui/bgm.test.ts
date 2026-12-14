@@ -558,6 +558,7 @@ describe("CFG executedRanges branch filtering", () => {
       "ic/b100400.tga": "ic/bg/b100400.png",
       "b200101.tga": "bg/b200101.png",
       "g.tga": "cg/g.png",
+      "v123457.tga": "cg/v123457.png",
     },
     bgm: {},
     sfx: {},
@@ -587,6 +588,17 @@ describe("CFG executedRanges branch filtering", () => {
     expect(resolveStageImage(txt, bnr, 40, "intro", ranges)).toBe("assets/ic/bg/b100400.png");
     expect(resolveStageOverlay(txt, bnr, 40, "closing", ranges)).toBeNull();
     expect(resolveStageImageEx(txt, bnr, 40, "intro", ranges, 2).fadeMs).toBe(400);
+  });
+
+  it("keeps the active overlay timing when a newer overlay asset is missing", () => {
+    const recs: BnrRec[] = [
+      { ev: 1, layer: "grp", stems: ["123457"], fadeMs: 400, conf: "high" },
+      { ev: 2, layer: "grp", stems: ["999999"], fadeMs: 1200, conf: "high" },
+    ];
+    expect(resolveStageOverlayEx([], recs, 2, "closing", undefined, 2)).toEqual({
+      url: "assets/cg/v123457.png",
+      fadeMs: 400,
+    });
   });
 
   it("excludes skipped-branch BGM, SE, ambient, and standing sprite cues", () => {
