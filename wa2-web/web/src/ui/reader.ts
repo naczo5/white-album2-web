@@ -2089,7 +2089,7 @@ function paintSceneVfx(stage: HTMLElement, state: SceneVfxPlayback, movieNext: b
     const chroma = chromaFilterUrl(Number(img.dataset.chroma ?? DEFAULT_CHROMA), defs);
     img.style.filter = [chroma, background].filter(Boolean).join(" ");
   });
-  stage.querySelectorAll<HTMLImageElement>(":scope > img.stage-spr").forEach((img) => {
+  stage.querySelectorAll<HTMLImageElement>(":scope > img:is(.stage-spr, .stage-spr-outgoing)").forEach((img) => {
     img.dataset.chroma = String(state.chroma.character);
     const chroma = chromaFilterUrl(state.chroma.character, defs);
     img.style.filter = [chroma, environment].filter(Boolean).join(" ");
@@ -3531,8 +3531,11 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
     outgoing.className = "stage-spr-outgoing";
     outgoing.removeAttribute("data-id");
     outgoing.setAttribute("aria-hidden", "true");
+    outgoing.style.opacity = window.getComputedStyle(img).opacity;
     outgoing.style.transition = `opacity ${durationMs}ms ease`;
     stage.appendChild(outgoing);
+    // Commit the starting opacity before the next animation frame.
+    outgoing.getBoundingClientRect();
     requestAnimationFrame(() => { outgoing.style.opacity = "0"; });
     window.setTimeout(() => outgoing.remove(), durationMs + 50);
   };

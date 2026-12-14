@@ -919,8 +919,10 @@ def decode_script(data: bytes, script: str) -> list[dict]:
                     effect = sprite_args[4] if argc == 8 else 3
                     duration_frames = sprite_args[5] if argc == 8 else 0
                     if (isinstance(layer, int) and 0 <= layer <= 255
-                            and isinstance(alpha, int) and 0 <= alpha <= 256):
-                        rec["sprStyle"] = {"layer": layer, "alpha": min(alpha, 255)}
+                            and isinstance(alpha, int)):
+                        alpha = ((alpha + 32768) & 0xFFFF) - 32768
+                        rec["sprStyle"] = {"layer": layer,
+                                           "alpha": max(0, min(alpha, 255))}
                     if isinstance(effect, int) and isinstance(duration_frames, int):
                         duration_frames = ((duration_frames + 32768) & 0xFFFF) - 32768
                         rec["sprTransition"] = {

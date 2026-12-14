@@ -62,6 +62,13 @@ def test_sprite_style_uses_evaluated_show_arguments():
     assert sprite["sprTransition"] == {"effect": 0, "durationMs": 500}
 
 
+@pytest.mark.parametrize("alpha, expected", [(-1, 0), (257, 255), (65537, 1)])
+def test_sprite_alpha_clamps_after_signed_word_conversion(alpha, expected):
+    rows = _decode_syn(pushes(2, 1111, 1, 7, alpha, 128) + [4, 155])
+    sprite = next(r for r in rows if "spr" in r)
+    assert sprite["sprStyle"] == {"layer": 7, "alpha": expected}
+
+
 def test_sprite_hide_keeps_legacy_field_and_decodes_optional_timing():
     rows = _decode_syn(pushes(2, 0, 15) + [4, 156], pushes(3) + [4, 157])
     assert rows[0]["sprHide"] == 2
