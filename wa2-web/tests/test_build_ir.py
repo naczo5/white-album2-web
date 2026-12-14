@@ -158,3 +158,19 @@ def test_manuscript_pass_shared_identical_row_keeps_manuscript_text():
     rows = [("えっ", "“Huh?”")]
     _ms(events, texts, rows)
     assert events[0]["text"] == "Huh?" and events[1]["text"] == "Huh?"
+
+
+def test_movie_flag_requires_exact_unambiguous_command_anchor():
+    import struct
+    # LSCR header followed by literal flag and token-reference SetMovie.
+    def stmt(token, flag):
+        return struct.pack('<9I', 5, 3, flag, 3, token, 4, 193, 6, 30)
+    payload = bytes(28) + stmt(4, 213) + stmt(7, 201) + stmt(7, 202)
+    events = [{'t': 'movie', 'tok': 4, 'id': 'mv12'},
+              {'t': 'movie', 'tok': 7, 'id': 'mv01'},
+              {'t': 'movie', 'tok': 9, 'id': 'mv02'}]
+    build_ir.annotate_movie_flags(events, payload)
+    assert events[0]['movieFlag'] == 213
+    assert events[0]['movieFlagConf'] == 'high'
+    assert 'movieFlag' not in events[1]
+    assert 'movieFlag' not in events[2]

@@ -15,14 +15,30 @@
 import { activeCuesAt, parseVtt, regionBlocksHtml, regionSignature, type VttCue } from "../engine/vtt";
 import { syncWakeLock } from "../engine/pwa";
 
+/** Legacy packs do not carry the verified flag and retain skippable playback. */
+export function movieCanSkip(
+  flag: number | undefined,
+  confidence: string | undefined,
+  seen: (flag: number) => boolean,
+): boolean {
+  return confidence !== "high" || flag === undefined || flag < 200 || seen(flag);
+}
+
+/** Only EOF records progress. Missing assets and errors remain escapable. */
+export function movieExit(
+  reason: "skip" | "continue" | "ended" | "error" | "close",
+  canSkip: boolean,
+): { advance: boolean; completed: boolean } | null {
+  if (reason === "skip" && !canSkip) return null;
+  return { advance: reason !== "close", completed: reason === "ended" };
+}
+
 export interface MovieHooks {
   /** Story advance past the movie event (caller guards the position). */
-  onFinish(): void;
-  /** Layer took the stage: caller silences BGM/voice/ambience. */
+  onFinish(completed: boolean): void;
+  /** Layer took the stage: caller stops voice and effects. */
   onOpen?(): void;
-  /** Layer left the stage (before onFinish): caller restores audio.
-   * `advancing` = the story continues past the movie, so the caller must
-   * NOT resume the old BGM (the next render paints the correct cue). */
+  /** Layer left the stage before onFinish. */
   onClose?(advancing: boolean): void;
 }
 
@@ -36,6 +52,7 @@ export interface MovieOptions {
   /** Start volume (the BGM slider: the film carries its own score). */
   volume: number;
   hooks: MovieHooks;
+  canSkip?: boolean;
 }
 
 interface MovieState {
@@ -53,6 +70,7 @@ interface MovieState {
   missing: HTMLElement;
   hooks: MovieHooks;
   id: string;
+  canSkip: boolean;
   cues: VttCue[];
   ccOn: boolean;
   done: boolean;
@@ -275,7 +293,7 @@ async function loadCues(url: string): Promise<VttCue[]> {
 }
 
 /** Idempotent teardown. `advance` runs the story hook at most once. */
-function finish(s: MovieState, advance: boolean): void {
+function finish(s: MovieState, advance: boolean, completed = false): void {
   if (s.done) return;
   s.done = true;
   if (cur === s) cur = null;
@@ -317,7 +335,7 @@ function finish(s: MovieState, advance: boolean): void {
   s.sig = "";
   s.pill.hidden = true;
   s.hooks.onClose?.(advance);
-  if (advance) s.hooks.onFinish();
+  if (advance) s.hooks.onFinish(completed);
 }
 
 /** Close any movie without advancing (screen exit, title, save load). */
@@ -439,7 +457,8 @@ function wireLayer(layer: HTMLElement, video: HTMLVideoElement): void {
     const target = e.target as HTMLElement | null;
     const act = target?.closest("[data-m]")?.getAttribute("data-m") ?? null;
     if (act === "skip" || act === "continue") {
-      finish(s, true);
+      const result = movieExit(act, s.canSkip);
+      if (result) finish(s, result.advance, result.completed);
       return;
     }
     if (act === "mute") {
@@ -539,12 +558,13 @@ function wireState(s: MovieState): void {
       showHud(s);
       return;
     }
-    finish(s, true);
+    const result = movieExit(s.missing.hidden ? "skip" : "continue", s.canSkip);
+    if (result) finish(s, result.advance, result.completed);
   };
   window.addEventListener("keydown", onKey, true);
   s.onKey = onKey;
-  s.video.onended = () => finish(s, true);
-  s.video.onerror = () => finish(s, true);
+  s.video.onended = () => { const r = movieExit("ended", s.canSkip)!; finish(s, r.advance, r.completed); };
+  s.video.onerror = () => { const r = movieExit("error", s.canSkip)!; finish(s, r.advance, r.completed); };
 }
 
 /**
@@ -565,6 +585,7 @@ export function openMovie(reader: HTMLElement, opts: MovieOptions): void {
     ...parts,
     hooks: opts.hooks,
     id: opts.id,
+    canSkip: opts.canSkip ?? true,
     cues: [],
     ccOn: readCcPref(),
     done: false,
@@ -617,7 +638,9 @@ export function openMovie(reader: HTMLElement, opts: MovieOptions): void {
   video.hidden = false;
   s.missing.hidden = true;
   s.muteBtn.hidden = false;
-  s.hint.textContent = PLAY_HINT;
+  const skip = s.layer.querySelector('[data-m="skip"]') as HTMLButtonElement;
+  skip.hidden = !s.canSkip;
+  s.hint.textContent = s.canSkip ? PLAY_HINT : "M mutes · C toggles subtitles";
   const hasSubs = !!opts.subtitleUrl;
   s.ccBtn.hidden = !hasSubs;
   // Button state must mirror the stored preference from the first frame.

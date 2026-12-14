@@ -374,3 +374,25 @@ describe("reader keyboard action resolver", () => {
     expect(resolveReaderKey(keyIn({ key: "Escape", code: "Escape", movieMode: true }))).toBeNull();
   });
 });
+
+describe("native movie progress policy", () => {
+  it("rejects skip on the first viewing and permits it after completion", async () => {
+    const { movieCanSkip, movieExit } = await import("./movie");
+    const seen = new Set<number>();
+    const allowed = () => movieCanSkip(213, "high", flag => seen.has(flag));
+    expect(movieExit("skip", allowed())).toBeNull();
+    expect(movieExit("ended", allowed())).toEqual({ advance: true, completed: true });
+    seen.add(213);
+    expect(movieExit("skip", allowed())).toEqual({ advance: true, completed: false });
+  });
+
+  it("does not mark missing, failed, skipped or closed playback complete", async () => {
+    const { movieCanSkip, movieExit } = await import("./movie");
+    expect(movieExit("continue", false)).toEqual({ advance: true, completed: false });
+    expect(movieExit("error", false)).toEqual({ advance: true, completed: false });
+    expect(movieExit("close", false)).toEqual({ advance: false, completed: false });
+    expect(movieCanSkip(undefined, undefined, () => false)).toBe(true);
+    expect(movieCanSkip(201, "hypothesis", () => false)).toBe(true);
+    expect(movieCanSkip(-1, "high", () => false)).toBe(true);
+  });
+});

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
-import { bgmTrackVolume, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
+import { bgmTrackVolume, effectsAfterMovie, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
 import { loadManifest } from "../engine/assets";
 import type { BnrRec } from "../engine/types";
 
@@ -655,4 +655,18 @@ it("installs LUT component transfer in sRGB", () => {
     installLutFilters({ test: { r: [0, 255], g: [0, 255], b: [0, 255] } });
     expect(nodes.find((node) => node.tag === "filter")?.attrs["color-interpolation-filters"]).toBe("sRGB");
   } finally { vi.unstubAllGlobals(); }
+});
+
+
+describe("movie effect reset", () => {
+  it("drops effects before a crossed movie but keeps later cues and ignores unexecuted branches", () => {
+    const events = [
+      { t: "narrate", text: "" },
+      { t: "movie", id: "mv01" },
+      { t: "narrate", text: "" },
+    ] as const;
+    const recs = [{ ev: 0 }, { ev: 2 }];
+    expect(effectsAfterMovie(recs, [...events], 2)).toEqual([{ ev: 2 }]);
+    expect(effectsAfterMovie(recs, [...events], 2, [[0, 0], [2, 2]])).toEqual(recs);
+  });
 });

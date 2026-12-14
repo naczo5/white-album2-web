@@ -234,6 +234,29 @@ describe("saves", () => {
     expect(store.has("wa2web.profile")).toBe(false);
   });
 
+  it("preserves legacy profile data when movie progress is added, including quota errors", () => {
+    setSaveNamespace("");
+    const entries = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => entries.get(k) ?? null,
+      setItem: (k: string, v: string) => { entries.set(k, v); },
+    } as Storage;
+    entries.set("wa2web.profile", JSON.stringify({
+      version: 1, importedAt: "old", readKeys: ["1:2"], visited: [],
+      endings: [], seenPicks: {}, cg: [], music: [], movies: [2], ero: [], gates: {},
+    }));
+    const p = readProfile(storage)!;
+    p.movies.push(13);
+    p.gameFlags = { "213": 1 };
+    expect(writeProfile(storage, p)).toBe(true);
+    expect(readProfile(storage)?.movies).toEqual([2, 13]);
+    expect(readProfile(storage)?.gameFlags?.["213"]).toBe(1);
+    expect(readProfile(storage)?.readKeys).toEqual(["1:2"]);
+    const full = { ...storage, setItem: () => { throw new Error("quota"); } } as Storage;
+    expect(writeProfile(full, p)).toBe(false);
+    expect(readProfile(storage)?.movies).toEqual([2, 13]);
+  });
+
   it("sanitizes a malformed stored profile instead of throwing", async () => {
     const { readProfile } = await import("./save");
     const store = new Map<string, string>();

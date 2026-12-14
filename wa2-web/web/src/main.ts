@@ -864,6 +864,8 @@ const hooks = {
   quickSave,
   quickLoad,
   onCg: recordCg,
+  movieSeen: (flag: number) => !!profile?.gameFlags?.[String(flag)] || (flag > 200 && !!profile?.movies.includes(flag - 200)),
+  onMovieComplete: (flag: number) => recordGameFlag(flag, 1),
   onSkipStop: () => {
     clearSkipFlags();
   },

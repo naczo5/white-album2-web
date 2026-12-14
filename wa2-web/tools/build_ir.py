@@ -537,6 +537,25 @@ def merge_split_tokens(
     return merged, filled
 
 
+def annotate_movie_flags(events: list[dict], bnr: bytes | None) -> None:
+    """Attach only literal SetMovie arguments at their exact token anchors."""
+    if not bnr:
+        return
+    by_token: dict[int, set[int]] = {}
+    for _idx, _off, pushes, ops, raw, floats in iter_statements(bnr):
+        if len(pushes) != 1 or len(ops) != 2 or ops[0][0] != 3 or ops[1] != (4, 193) or raw or floats:
+            continue
+        flag = pushes[0] if pushes[0] < 0x80000000 else pushes[0] - 0x100000000
+        by_token.setdefault(ops[0][1], set()).add(flag)
+    for event in events:
+        flags = by_token.get(event.get("tok"), set())
+        if event.get("t") == "movie" and len(flags) == 1:
+            flag = next(iter(flags))
+            if -0x80000000 <= flag < 1024:
+                event["movieFlag"] = flag
+                event["movieFlagConf"] = "high"
+
+
 def build_script_ir(jp_txt: bytes | None, en_txt: bytes | None,
                     mao_lines: list[dict] | None,
                     mao_parts: list[list[dict]] | None = None,
@@ -827,6 +846,7 @@ def main() -> None:
                                     speaker_map=spk_map,
                                     en_bnr=en_bnrs.get(script),
                                     en_splits=en_splits)
+        annotate_movie_flags(ir["events"], en_bnrs.get(script))
         ir["script"] = script
         tot_man += stats["manuscript"]
         tot_fb += stats["fallback"]

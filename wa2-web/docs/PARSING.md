@@ -746,3 +746,15 @@ layer scope, and cross-script state remain open; the records alone do not
 resolve VFX-1 or BG-6.
 
 Split-script EroMode statements after the final line label are reference-only (`hypothesis`): the generic tail clamp cannot establish a playback boundary. In `2504_2`, the last label is stmt 716 at `0x7a98` (token 1050), while the exit is stmt 721 at `0x7b68`; applying it at the clamped label would end the filter early.
+
+### SetMovie progress (high confidence)
+
+`(4,193)` takes the movie stem from the `(3,token)` text reference and a
+literal progress flag. The bytecode handler at `0x413a1c` stops voice channel 0
+and ordinary/channel effects, while leaving BGM live. The movie handler's
+skip gate at `0x433838..0x433855` permits untracked films and tracked films
+whose flag is already set; the flag is set on completed playback. The build
+attaches a flag only when a literal command references the exact movie token,
+and leaves ambiguous or missing matches undecoded. In the cached main/special
+corpus, 15 movie events have exact matching high-confidence flags; `mv12`, `mv13`, and `mv14` all use flag 213,
+so the flag must not be inferred from the movie stem.

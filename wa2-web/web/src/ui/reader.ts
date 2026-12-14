@@ -10,7 +10,7 @@ import { getBrowserStorage, storageKey, writeAutosave } from "../engine/save";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelState } from "../engine/wheel";
 import { createTouchTracker, type TouchAction } from "../engine/touch";
 import { isFullscreenAvailable, syncWakeLock } from "../engine/pwa";
-import { moviePlaying, openMovie, preloadMovieAhead } from "./movie";
+import { movieCanSkip, moviePlaying, openMovie, preloadMovieAhead } from "./movie";
 import { calendarPopupAction, applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
 import { clearBmp, paintBmp, pauseBmp } from "./bmp";
 
@@ -196,6 +196,8 @@ export interface ReaderHooks {
   /** Gallery unlock hook: the CG id of a shown grp/v overlay (`h` ids are
    * stored as `1_000_000 + cgId`, the Sys.sav Region B index). Idempotent. */
   onCg?: (id: number) => void;
+  movieSeen?: (flag: number) => boolean;
+  onMovieComplete?: (flag: number) => void;
   onChange(): void;
   open(screen: string): void;
   notify(msg: string): void;
@@ -1316,7 +1318,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   paintStage(el.querySelector("#stage") as HTMLElement, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, ev?.t === "movie");
   paintPresentation(el.querySelector(".reader") as HTMLElement, save, ev);
   fireSe(save, seVol);
-  updateAmbient(save, seVol, ev?.t === "movie");
+  updateAmbient(save, seVol, ev?.t === "movie", h.router.scripts.get(pos.script)?.events);
   // Hide-text state survives a re-render (Auto toggle, settings) but never
   // leaks in from another screen with no visible way to undo it.
   const shell = el.querySelector(".reader") as HTMLElement;
@@ -1535,6 +1537,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       url,
       subtitleUrl: url ? subtitleUrl(ev.id) : null,
       volume: h.settings.bgmVol,
+      canSkip: movieCanSkip(ev.movieFlag, ev.movieFlagConf, flag => !!h.movieSeen?.(flag)),
       hooks: {
         onOpen: () => {
           duckForMovie(true);
@@ -1549,12 +1552,13 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
           clearAuto();
         },
         onClose: (advancing) => duckForMovie(false, advancing),
-        onFinish: () => {
+        onFinish: (completed) => {
           // Idempotent inside the module, but a screen change (save load,
           // backlog jump) may have moved the story on meanwhile: only
           // advance if this is still the same save standing on the same
           // movie event.
           if (!currentSaveMatches(movieSave, save, movieKey)) return;
+          if (completed && ev.movieFlagConf === "high" && ev.movieFlag !== undefined && ev.movieFlag >= 200) h.onMovieComplete?.(ev.movieFlag);
           stepForward(h);
         },
       },
@@ -1992,7 +1996,7 @@ function paintStage(
       activeExecutedRanges(save),
     );
   }
-  paintBgm(save, bgmVol, movieNext);
+  paintBgm(save, bgmVol);
 }
 
 /** NovelMode/EroMode state at `event`: persistent script toggles. EroMode
@@ -2587,15 +2591,12 @@ export function bgmTrackVolume(
     cue.kind === "play" ? (cue.vol ?? 255) : (cue.vol ?? bgm?.vol ?? 255);
 }
 
-function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
+function paintBgm(save: SaveData, bgmVol: number): void {
   const audio = document.getElementById("bgm") as HTMLAudioElement | null;
   if (!audio) return;
   applyBgmVolume(bgmVol);
-  // A film or a menu owns the mix right now: track state, make no sound.
-  // `movieNext` covers the frame before a movie opens (the render that
-  // paints `ev.t === "movie"`): starting the previous scene's cue there
-  // made back-to-back films flicker stale BGM for one frame.
-  if (audioSuspended || moviePlaying() || movieNext) {
+  // Menus suspend BGM; movies leave it playing.
+  if (audioSuspended) {
     audio.pause();
     return;
   }
@@ -2683,7 +2684,7 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
   // every render — the next advance is a user gesture and starts the track
   // instead of leaving the session silent forever.
   if (audio.dataset.cur && audio.paused) {
-    if (!audioSuspended && !moviePlaying()) audio.play().catch(() => undefined);
+    if (!audioSuspended) audio.play().catch(() => undefined);
   }
 }
 
@@ -2753,10 +2754,20 @@ export function setBnrLookup(fn: BnrLookup | null, version = 1): void {
 // backlog, settings) must not replay its sound, while stepping over skipped
 // directive events must still fire theirs.
 let seCursor: { script: string; ev: number } | null = null;
+let seGeneration = 0;
+const extraSe = new Set<HTMLAudioElement>();
+function stopOrdinarySe(): void {
+  seGeneration++;
+  for (const audio of extraSe) audio.pause();
+  extraSe.clear();
+  (document.getElementById("se") as HTMLAudioElement | null)?.pause();
+}
 
 function playSeUrl(url: string, volume: number, captionId?: number): void {
   const level = Math.max(0, Math.min(1, volume));
+  const generation = seGeneration;
   const start = (src: string) => {
+    if (generation !== seGeneration) return;
     const audio = document.getElementById("se") as HTMLAudioElement | null;
     if (!audio) return;
     if (!audio.paused) {
@@ -2764,7 +2775,9 @@ function playSeUrl(url: string, volume: number, captionId?: number): void {
       // first and play overlaps on a transient element instead of cutting.
       const extra = new Audio(src);
       extra.volume = level;
-      extra.play().catch(() => undefined);
+      extraSe.add(extra);
+      extra.onended = () => extraSe.delete(extra);
+      extra.play().catch(() => extraSe.delete(extra));
       return;
     }
     audio.volume = level;
@@ -2993,7 +3006,21 @@ export function resetAudioCursors(): void {
   (document.getElementById("se") as HTMLAudioElement | null)?.pause();
 }
 
-function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
+/** Drop effects cleared by the latest executed movie, including on save load. */
+export function effectsAfterMovie<T extends { ev: number }>(
+  recs: T[],
+  events: ScenarioEvent[] | undefined,
+  event: number,
+  ranges?: readonly [number, number][],
+): T[] {
+  let afterMovie = -1;
+  for (let i = 0; events && i < event; i++) {
+    if (events[i]?.t === "movie" && cueInExecutedRanges(ranges, i, event)) afterMovie = i;
+  }
+  return recs.filter(r => r.ev > afterMovie);
+}
+
+function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?: ScenarioEvent[]): void {
   if (audioSuspended || moviePlaying() || movieNext) {
     for (const a of ambElsPlaying()) if (!a.paused) a.pause();
     return;
@@ -3008,13 +3035,15 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
   const script = save.position.script;
   const ev = save.position.event;
   const ch = chapterOfScript(script);
+  const ranges = activeExecutedRanges(save);
+  const effectRecs = effectsAfterMovie(recs, events, ev, ranges);
   const prev = ambCursor;
   const sameEvent = prev !== null && prev.script === script && prev.ev === ev;
   if (!sameEvent) {
     // Forward inside one script: fire the crossed range. First render /
     // save load / backward seek: fire only the current event.
     const from = prev && prev.script === script && ev > prev.ev ? prev.ev : ev - 1;
-    for (const item of resolveAmbientEvents(recs, from, ev, activeExecutedRanges(save))) {
+    for (const item of resolveAmbientEvents(effectRecs, from, ev, ranges)) {
       if (item.kind === "stop") {
         stopAmbChannel(item.ch);
         stopOneShotChannel(item.ch);
@@ -3051,7 +3080,8 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
     }
     ambCursor = { script, ev };
   }
-  const timeline = resolveAmbientTimeline(recs, ev, activeExecutedRanges(save));
+  // A crossed movie clears effect channels, including after loading a save.
+  const timeline = resolveAmbientTimeline(effectRecs, ev, ranges);
   // A backward seek/load may land before a channel's cue: anything the
   // timeline does not keep alive must stop (engine channel state is
   // positional, not "whatever was playing last").
@@ -3303,8 +3333,8 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
 let voicePlaySeq = 0;
 
 /** ---- Global audio coordination ---------------------------------------- */
-// A movie carries its own score: BGM, voice and ambience must fall silent
-// while it plays. Returning to the title must silence everything too, and
+// Movies leave BGM running and stop the main voice and effect channels.
+// Returning to the title must silence everything, and
 // returning to the reader must restore exactly what the save says belongs
 // on stage (never "whatever was playing before the menus").
 
@@ -3372,44 +3402,13 @@ export function audioIsSuspended(): boolean {
   return audioSuspended;
 }
 
-/** Movie open/close: duck the session audio and restore it afterwards.
- * When the film *advances* the story, the restore is skipped — the next
- * render paints whatever BGM the new position owns, and resuming the old
- * cue first would audibly flash the previous scene's music. */
-function duckForMovie(enter: boolean, advancing = false): void {
-  if (enter) {
-    const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
-    if (bgm && !bgm.paused) bgm.dataset.wasPlaying = "1";
-    bgm?.pause();
-    cutVoice();
-    stopAllOneShots();
-    (document.getElementById("se") as HTMLAudioElement | null)?.pause();
-    for (const a of ambElsPlaying()) {
-      if (!a.paused) a.dataset.wasPlaying = "1";
-      a.pause();
-    }
-    return;
-  }
-  // Advancing: drop the remembered flags so nothing resumes behind the
-  // next line. paintBgm/updateAmbient start the right cue on the re-render.
-  if (advancing) {
-    const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
-    if (bgm?.dataset.wasPlaying) delete bgm.dataset.wasPlaying;
-    for (const a of ambElsPlaying()) delete a.dataset.wasPlaying;
-    return;
-  }
-  if (audioSuspended) return;
-  const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
-  if (bgm?.dataset.wasPlaying) {
-    delete bgm.dataset.wasPlaying;
-    if (bgm.src) bgm.play().catch(() => undefined);
-  }
-  for (const a of ambElsPlaying()) {
-    if (a.dataset.wasPlaying) {
-      delete a.dataset.wasPlaying;
-      if (a.src) a.play().catch(() => undefined);
-    }
-  }
+/** Native SetMovie stops the main voice and all effect channels; BGM stays live. */
+function duckForMovie(enter: boolean, _advancing = false): void {
+  if (!enter) return;
+  cutVoice();
+  stopAllOneShots();
+  stopAllAmb();
+  stopOrdinarySe();
 }
 
 /** Play the voice clip for a displayed line, if the archive has it. */

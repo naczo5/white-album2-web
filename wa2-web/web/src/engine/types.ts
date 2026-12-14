@@ -6,7 +6,7 @@ export type ScenarioEvent =
   | { t: "say"; speaker: string; text: string; style?: "whisper"; tok?: number }
   | { t: "narrate"; text: string; style?: "whisper"; tok?: number }
   | { t: "latch"; name: string }
-  | { t: "movie"; id: string }
+  | { t: "movie"; id: string; movieFlag?: number; movieFlagConf?: "high" | "hypothesis" }
   | { t: "image"; file: string; layer: Layer }
   | { t: "filter"; file: string }
   | { t: "bgm"; file: string }
