@@ -903,8 +903,8 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         # Sprite hides: (4,156) [pid, mode, param] and (4,157) [pid] both
         # call the shared sprite-clear routine 0x402610(pid, mode, param)
         # (handlers 0x4555e0/0x455640; 0x402220 finds the char's slot,
-        # 8 = absent -> no-op). 175+553 corpus occurrences; emitted with
-        # conf="high". This is how characters exit the stage.
+        # 8 = absent -> no-op). The installed JP archive has 559 opcode-156
+        # and 187 opcode-157 statements. Emit both with conf="high".
         has156 = any(o == 4 and a == 156 for o, a in ops)
         has157 = any(o == 4 and a == 157 for o, a in ops)
         if (has156 or has157) and s:
