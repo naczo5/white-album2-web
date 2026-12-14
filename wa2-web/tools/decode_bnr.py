@@ -40,7 +40,7 @@ Apache-2.0; see docs/PARSING.md):
 - (4,194) Wait [frames,0,0] -> wait (BMP clock only)
 - (4,220/221) NovelMode/EroMode [flag] -> novel/ero
 
-Output: {version: 1, recs: {script: [{ev, se?, amb?, ambStop?, cam?,
+Output: {version: 2, recs: {script: [{ev, se?, amb?, ambStop?, cam?,
 fadeMs?, weather?, weatherStop?, shake?, cal?, bmp?, bmpRelease?,
 bmpAlpha?, bmpMove?, bmpRect?, bmpScale?, wait?, novel?, ero?, conf}]}}
 Only conf="high" records drive playback (fades + SE); anything weaker is
