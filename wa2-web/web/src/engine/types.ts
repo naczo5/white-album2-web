@@ -198,6 +198,10 @@ export interface BnrRec {
   /** Backdrop/event-art cue: filename stems (prefix resolved at lookup). */
   layer?: "bak" | "grp";
   stems?: string[];
+  /** Extended image command (4,225..227) camera values. `x`/`y` pan the
+   * source image; scale is relative to the 1280x720 frame and angle is in
+   * degrees. Absent for legacy BNR and values that retain prior camera state. */
+  bgTransform?: { x: number; y: number; scaleX: number; scaleY: number; angle: number };
   /** Version 1 image transition duration in native frames (version 2 uses fadeMs). */
   fade?: number | null;
   /** Stage clear (engine wipe to black, X=0 Y=0 -> B00000{tod}.tga): barrier for older cues. */

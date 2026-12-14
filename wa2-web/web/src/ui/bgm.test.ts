@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
-import { bgmTrackVolume, effectsAfterMovie, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSpriteFrame, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
+import { bgmTrackVolume, effectsAfterMovie, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageImageTransformCss, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSpriteFrame, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
 import { loadManifest } from "../engine/assets";
 import type { BnrRec } from "../engine/types";
 
@@ -456,6 +456,7 @@ describe("merged stage timeline (txt images + bnr backdrops)", () => {
       "ic/b100400.tga": "ic/bg/b100400.png",
       "b200101.tga": "bg/b200101.png",
       "g.tga": "cg/g.png",
+      "v200200.tga": "cg/v200200.png",
     },
     bgm: {},
     sfx: {},
@@ -498,6 +499,54 @@ describe("merged stage timeline (txt images + bnr backdrops)", () => {
       { ev: 0, layer: "bak" as const, stems: ["100400"], fade: 60, conf: "high" as const },
     ];
     expect(resolveStageImage([], bnr, 8, "intro")).toBe("assets/ic/bg/b100400.png");
+  });
+
+  it("keeps extended transforms on the selected resolvable v2 image cue", () => {
+    const first = { x: -80, y: 10, scaleX: 1.25, scaleY: 1.5, angle: 12.5 };
+    const laterMissing = { x: 120, y: -30, scaleX: 2, scaleY: 2, angle: 0 };
+    const bnr: BnrRec[] = [
+      { ev: 1, layer: "bak", stems: ["100400"], fadeMs: 500, bgTransform: first, conf: "high" },
+      { ev: 2, layer: "bak", stems: ["999999"], fadeMs: 900, bgTransform: laterMissing, conf: "high" },
+    ];
+    expect(resolveStageImageEx([], bnr, 2, "intro", undefined, 2)).toEqual({
+      url: "assets/ic/bg/b100400.png", cleared: false, cueEv: 1,
+      cueRecordIndex: 0, fadeMs: 500, bgTransform: first,
+    });
+
+    const overlay: BnrRec[] = [
+      { ev: 3, layer: "grp", stems: ["200200"], bgTransform: first, conf: "high" },
+    ];
+    expect(resolveStageOverlayEx([], overlay, 3, "intro", undefined, 2)).toEqual({
+      url: "assets/cg/v200200.png", cueEv: 3, cueRecordIndex: 0,
+      fadeMs: undefined, bgTransform: first,
+    });
+  });
+
+  it("gates camera values on v2 and leaves legacy and hypothesis cues unchanged", () => {
+    const transform = { x: 0, y: 0, scaleX: 1.5, scaleY: 1.5, angle: 0 };
+    const cue: BnrRec = {
+      ev: 1, layer: "bak", stems: ["100400"], fade: 30,
+      bgTransform: transform, conf: "high",
+    };
+    expect(resolveStageImageEx([], [cue], 1, "intro", undefined, 1)).toEqual({
+      url: "assets/ic/bg/b100400.png", cleared: false, cueEv: 1,
+      cueRecordIndex: 0, fadeMs: 500,
+    });
+    expect(resolveStageImageEx([], [{ ...cue, conf: "hypothesis" }], 1, "intro", undefined, 2)).toEqual({
+      url: null, cleared: false, missingFile: undefined,
+    });
+  });
+
+  it("maps native source pan, scale, and angle into CSS and rejects retain sentinels", () => {
+    expect(stageImageTransformCss({
+      x: 160, y: -72, scaleX: 1.5, scaleY: 2, angle: 90,
+    })).toBe("scale(1.5, 2) rotate(-90deg) translate(-12.5%, 10%)");
+    expect(stageImageTransformCss({
+      x: 10000, y: 0, scaleX: 1, scaleY: 1, angle: 0,
+    })).toBe("");
+    expect(stageImageTransformCss({
+      x: 0, y: 0, scaleX: Number.NaN, scaleY: 1, angle: 0,
+    })).toBe("");
   });
 
   it("bak stems never fall through to v* CGs (op 146 = B%04d%1d%1d.tga)", () => {

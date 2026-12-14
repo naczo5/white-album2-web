@@ -36,6 +36,10 @@ def pushes(*vals: int) -> list[int]:
     return out
 
 
+def real_push(v: float) -> list[int]:
+    return [5, 4, struct.unpack("<I", struct.pack("<f", v))[0]]
+
+
 def test_sprite_show_folds_expression_and_rejects_unknown_values(monkeypatch):
     import decode_bnr
     body = (pushes(2, 115, 1000, 100000) + [6, 16, 6, 16]
@@ -273,6 +277,131 @@ def test_decode_img_ext_ops_225_226_227():
     recs = _decode_syn(pushes(1, 0, 0, 90, 0, 0, 0, 0, 0) + [4, 225])
     clr = [r for r in recs if r.get("clear")]
     assert len(clr) == 1 and clr[0]["layer"] == "bak" and clr[0]["sprClear"] is True
+
+
+def test_extended_image_camera_operands_are_attached_only_for_exact_shapes():
+    import decode_bnr
+
+    for op, number, layer in ((225, 2006, "bak"), (226, 2006, "bak"),
+                              (227, 20020, "grp")):
+        body = (pushes(1, number, 0, 60, 0, -80, 10)
+                + real_push(1.25) + real_push(1.5) + real_push(12.5)
+                + pushes(0) + [4, op])
+        row = _img_row(_decode_syn(body), layer=layer)
+        assert row["bgTransform"] == {
+            "x": -80, "y": 10, "scaleX": 1.25,
+            "scaleY": 1.5, "angle": 12.5,
+        }
+
+    # 10000 means "retain camera bank value" in the native camera; it is
+    # stateful and is deliberately omitted from a standalone cue.
+    sentinel = _img_row(_decode_syn(
+        pushes(1, 2006, 0, 60, 0, 10000, 0)
+        + real_push(1.25) + real_push(1.5) + real_push(0)
+        + pushes(0) + [4, 225]))
+    assert "bgTransform" not in sentinel
+
+    # Android/native extended commands consume exactly 11 operands. Extra
+    # values stay gated while the image stem can still be decoded from its
+    # independently proven first four arguments.
+    extra = _img_row(_decode_syn(
+        pushes(1, 2006, 0, 60, 0, -80, 10)
+        + real_push(1.25) + real_push(1.5) + real_push(0)
+        + pushes(0, 1) + [4, 225]))
+    assert "bgTransform" not in extra
+    assert decode_bnr._extract_ext_bg_transform(
+        pushes(1, 2006, 0, 60, 0, -80, 10)
+        + real_push(1.25) + real_push(1.5) + real_push(0)
+        + pushes(0, 1) + [4, 225]) is None
+    tainted = (pushes(1, 2006, 0, 60, 0, -80, 10)
+               + real_push(1.25) + real_push(1.5) + real_push(0)
+               + pushes(0) + [1, 2, 4, 225])
+    assert decode_bnr._extract_ext_bg_transform(tainted) is None
+
+
+@pytest.mark.skipif(not os.environ.get("WA2_EN_PAK"),
+                    reason="BYOA EN pak not provided")
+def test_en_main_extended_image_transform_corpus_and_exact_operands():
+    import decode_bnr
+    import kcap
+    from proto_bgm import load_bnr
+
+    with open(os.environ["WA2_EN_PAK"], "rb") as f:
+        data = f.read()
+    op_counts = {225: 0, 226: 0, 227: 0}
+    rows = total = 0
+    for entry in kcap.read_index(data):
+        if entry.is_folder or not entry.name.lower().endswith(".bnr"):
+            continue
+        payload, _ = load_bnr(data, entry.name[:-4])
+        bodies = decode_bnr._stmt_bodies(payload)
+        for statement, body in zip(iter_statements(payload), bodies):
+            idx, offset, _pushes, ops, _raw, _floats = statement
+            ext_ops = [a for o, a in ops if o == 4 and a in op_counts]
+            if not ext_ops:
+                continue
+            rows += 1
+            for op in ext_ops:
+                op_counts[op] += 1
+            total += decode_bnr._extract_ext_bg_transform(body) is not None
+            if entry.name == "2001.bnr" and idx == 26:
+                assert offset == 2888
+                assert ext_ops == [225]
+                assert decode_bnr._extract_ext_bg_transform(body) == {
+                    "x": 0, "y": 0,
+                    "scaleX": 1.2999999523162842,
+                    "scaleY": 1.2999999523162842, "angle": 0,
+                }
+
+    assert rows == 486
+    assert op_counts == {225: 445, 226: 0, 227: 41}
+    assert total == 482  # four 10000 retain-camera statements are gated
+
+
+@pytest.mark.skipif(not os.environ.get("WA2_EN_SPECIAL_PAK"),
+                    reason="BYOA special EN pak not provided")
+def test_en_special_extended_transform_retain_and_arity_cases_stay_gated():
+    import decode_bnr
+    import kcap
+    from proto_bgm import load_bnr
+
+    with open(os.environ["WA2_EN_SPECIAL_PAK"], "rb") as f:
+        data = f.read()
+    counts = {225: 0, 226: 0, 227: 0}
+    rows = explicit = sentinel = noncanonical = 0
+    for entry in kcap.read_index(data):
+        if entry.is_folder or not entry.name.lower().endswith(".bnr"):
+            continue
+        payload, _ = load_bnr(data, entry.name[:-4])
+        bodies = decode_bnr._stmt_bodies(payload)
+        for statement, body in zip(iter_statements(payload), bodies):
+            idx, offset, _pushes, ops, _raw, _floats = statement
+            ext_ops = [a for o, a in ops if o == 4 and a in counts]
+            if not ext_ops:
+                continue
+            rows += 1
+            for op in ext_ops:
+                counts[op] += 1
+            values, _body_ops, tainted = decode_bnr._eval_stmt_body(body)
+            transform = decode_bnr._extract_ext_bg_transform(body)
+            if transform is not None:
+                explicit += 1
+            elif not tainted and any(v == 10000 for v in values[5:10]):
+                sentinel += 1
+            else:
+                noncanonical += 1
+            if entry.name == "6104.bnr" and idx == 981:
+                assert offset == 51456
+                assert len(values) == 14
+                assert values[:11] == [1, 1060, 2, 120, 0, 0, 0,
+                                       1.2000000476837158,
+                                       1.2000000476837158, 0, 0]
+                assert values[11:] == [1.0, 1.0, 3000]
+                assert transform is None
+
+    assert rows == 318
+    assert counts == {225: 306, 226: 0, 227: 12}
+    assert (explicit, sentinel, noncanonical) == (313, 3, 2)
 
 
 def test_decode_img_op148_x0_fade_wipes_sprites():

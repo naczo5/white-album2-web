@@ -42,7 +42,7 @@ Apache-2.0; see docs/PARSING.md):
 
 Output: {version: 2, recs: {script: [{ev, se?, amb?, ambStop?, cam?,
 fadeMs?, weather?, weatherStop?, shake?, cal?, bmp?, bmpRelease?,
-bmpAlpha?, bmpMove?, bmpRect?, bmpScale?, wait?, novel?, ero?, conf}]}}
+bmpAlpha?, bmpMove?, bmpRect?, bmpScale?, bgTransform?, wait?, novel?, ero?, conf}]}}
 Only conf="high" records drive playback (fades + SE); anything weaker is
 reference data the player ignores.
 Usage:
@@ -52,6 +52,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import os
 import struct
 import sys
@@ -631,6 +632,37 @@ def _extract_ext_img_args(
     return None, None, None
 
 
+def _extract_ext_bg_transform(body: list[int] | None) -> dict | None:
+    """Return the proven static transform from an extended image command.
+
+    Extended image calls use 11 arguments. Positions 5..9 are integer source
+    pan X/Y, real scale X/Y, and a real angle in degrees. The native camera
+    treats 10000 in any of those positions as "retain the other camera bank's
+    value"; that state is not represented in this stateless cue, so retain
+    sentinels and any non-canonical/tainted argument shapes stay gated.
+    """
+    if body is None:
+        return None
+    values, _ops, tainted = _eval_stmt_body(body)
+    if tainted or len(values) != 11:
+        return None
+    if (not all(isinstance(v, int) for v in values[:7])
+            or not all(isinstance(v, (int, float)) for v in values[7:10])
+            or not isinstance(values[10], int)):
+        return None
+    x, y, scale_x, scale_y, angle = values[5:10]
+    if any(v == 10000 for v in (x, y, scale_x, scale_y, angle)):
+        return None
+    if (abs(x) > 1_000_000_000 or abs(y) > 1_000_000_000
+            or not all(math.isfinite(float(v)) for v in (scale_x, scale_y, angle))
+            or not (0 < scale_x <= 10000)
+            or not (0 < scale_y <= 10000)
+            or abs(angle) > 1_000_000_000):
+        return None
+    return {"x": x, "y": y, "scaleX": scale_x,
+            "scaleY": scale_y, "angle": angle}
+
+
 def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
                   tod: int, body: list[int] | None = None) -> list[dict]:
     """Decode (4,146..148) and extended (4,225..227) image records for one statement.
@@ -650,6 +682,9 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
       black -> emitted as bgReuse:True (keeps backdrop; the current mapping
       still applies sprClear and ordinary bak weather-clearing).
     - X > 0 loads B%04d%1d%1d.tga (bak) or v%06d.tga (grp).
+    - Extended statements carry `bgTransform` only for the exact 11-value
+      shape and non-sentinel positions; 10000 retains prior native camera
+      state and remains un-emitted.
     """
     out: list[dict] = []
     has146 = any(o == 4 and a == 146 for o, a in ops)
@@ -665,6 +700,9 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
                   else _extract_img_args(s, ops))
     if x is None:
         return out
+    bg_transform = (_extract_ext_bg_transform(body) if is_ext else None)
+    transform_fields = ({"bgTransform": bg_transform}
+                        if bg_transform is not None else {})
     # The script uses 60 Hz ticks; generated timing fields are milliseconds.
     # Only use the effect where the argument position is unambiguous.
     effect = None
@@ -685,16 +723,17 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
         if not is_grp and (y == 0 or y is None):
             out.append({"ev": ev, "layer": "bak", "clear": True,
                         "fadeMs": fade or 0, "sprClear": spr_clear,
-                        "conf": "high"})
+                        **transform_fields, "conf": "high"})
         elif fade or spr_clear:
             out.append({"ev": ev, "fadeMs": fade or 0,
-                        "sprClear": spr_clear, "conf": "high"})
+                        "sprClear": spr_clear, **transform_fields,
+                        "conf": "high"})
     elif x == -2 and (y == 0 or y is None):
         # 0x4168f1 (cmp ebx, 0xffffffec) copies the previous BG texture slot
         # into the active slot — backdrop is reused, never cleared to black.
         out.append({"ev": ev, "layer": layer, "bgReuse": True,
                     "fadeMs": fade or 0, "sprClear": spr_clear,
-                    "conf": "high"})
+                    **transform_fields, "conf": "high"})
     elif x > 0:
         stems = (stem_candidates(x, y) if is_grp
                  else [bak_stem(x, y, tod)])
@@ -703,7 +742,7 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
                     "stems": stems,
                     "fadeMs": fade or 0,
                     "sprClear": spr_clear,
-                    "conf": "high"})
+                    **transform_fields, "conf": "high"})
     return out
 
 

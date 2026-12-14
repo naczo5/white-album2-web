@@ -5,7 +5,7 @@ import { clearCaptionForAudio, clearCaptions, seCaptionCues, setCaptionBar, show
 import { isEventInExecutedRanges } from "../engine/cfg-vm";
 import { Router, chapterOfScript } from "../engine/router";
 import { displayDate, plainText, renderText, spanize } from "../engine/text";
-import type { BgmData, BnrData, CaptionData, Flags, Position, SaveData, ScenarioEvent } from "../engine/types";
+import type { BgmData, BnrData, BnrRec, CaptionData, Flags, Position, SaveData, ScenarioEvent } from "../engine/types";
 import { getBrowserStorage, storageKey, writeAutosave } from "../engine/save";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelState } from "../engine/wheel";
 import { createTouchTracker, type TouchAction } from "../engine/touch";
@@ -2342,6 +2342,7 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
   if (active?.dataset.cur === st.url) {
     active.dataset.chroma = String(st.backgroundChroma ?? DEFAULT_CHROMA);
     active.dataset.cueEv = String(st.cueEv ?? "");
+    setStageImageTransform(active, st.bgTransform);
     if (active.complete && active.naturalWidth > 0) setStageBusy(stage, false);
     return;
   }
@@ -2357,6 +2358,7 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
   next.dataset.cur = st.url;
   next.dataset.chroma = String(st.backgroundChroma ?? DEFAULT_CHROMA);
   next.dataset.cueEv = String(st.cueEv ?? "");
+  setStageImageTransform(next, st.bgTransform);
   next.style.transitionDuration = `${duration}ms`;
   next.style.opacity = "0";
   next.style.zIndex = "1";
@@ -2472,10 +2474,36 @@ export type StageImageState = {
   cueEv?: number;
   cueRecordIndex?: number;
   backgroundChroma?: number;
+  /** Extended BNR camera values belonging to the selected resolvable image. */
+  bgTransform?: StageImageTransform;
   /** Last unresolvable cue's filename (install hint), if that's why. */
   missingFile?: string;
   fadeMs?: number;
 };
+
+export type StageImageTransform = NonNullable<BnrRec["bgTransform"]>;
+
+/** CSS mapping for the native source-pan, frame scale, and angle transform.
+ * Native geometry crops source at (x,y), then rotates and scales around the
+ * 1280x720 frame center. CSS applies the equivalent operations right to left. */
+export function stageImageTransformCss(transform?: StageImageTransform): string {
+  if (!transform) return "";
+  const { x, y, scaleX, scaleY, angle } = transform;
+  if (![x, y, scaleX, scaleY, angle].every(Number.isFinite) ||
+      Math.abs(x) > 1_000_000_000 || Math.abs(y) > 1_000_000_000 ||
+      scaleX <= 0 || scaleX > 10000 || scaleY <= 0 || scaleY > 10000 ||
+      Math.abs(angle) > 1_000_000_000 ||
+      x === 10000 || y === 10000 || scaleX === 10000 || scaleY === 10000 || angle === 10000) {
+    return "";
+  }
+  if (x === 0 && y === 0 && scaleX === 1 && scaleY === 1 && angle === 0) return "";
+  return `scale(${scaleX}, ${scaleY}) rotate(${-angle}deg) translate(${-x / 1280 * 100}%, ${-y / 720 * 100}%)`;
+}
+
+function setStageImageTransform(img: HTMLImageElement, transform?: StageImageTransform): void {
+  img.style.transform = stageImageTransformCss(transform);
+  img.style.transformOrigin = "50% 50%";
+}
 
 export function resolveStageImageEx(
   txt: { e: ScenarioEvent; i: number }[],
@@ -2485,7 +2513,7 @@ export function resolveStageImageEx(
   executedRanges?: readonly [number, number][],
   version = 1,
 ): StageImageState {
-  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; fadeMs?: number; rank: number; seq: number; recordIndex?: number };
+  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; fadeMs?: number; bgTransform?: StageImageTransform; rank: number; seq: number; recordIndex?: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
@@ -2505,7 +2533,9 @@ export function resolveStageImageEx(
     if (r.layer !== "bak") continue;
     const fadeMs = imageFadeMs(r, version);
     if (r.clear) cues.push({ ev: r.ev, clear: true, fadeMs, rank: 1, seq: seq++, recordIndex });
-    else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs, rank: 1, seq: seq++, recordIndex });
+    else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs,
+      ...(version >= 2 && r.bgTransform && { bgTransform: r.bgTransform }),
+      rank: 1, seq: seq++, recordIndex });
     // bgReuse (X=-2, WA2.exe 0x4168f1) reuses the active backdrop without
     // emitting stems or clear, so it intentionally leaves the stage floor.
   }
@@ -2529,7 +2559,8 @@ export function resolveStageImageEx(
       // cross-prefix fall-through — grp uses (4,148) -> v%06d.tga.
       for (const stem of c.stems) {
         const url = imageUrl(`b${stem}.tga`, chapter);
-        if (url) return { url, cleared: false, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs };
+        if (url) return { url, cleared: false, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs,
+          ...(c.bgTransform && { bgTransform: c.bgTransform }) };
       }
       missingFile = `b${c.stems[0]}.tga`;
     }
@@ -2550,7 +2581,7 @@ export function resolveStageImage(
 /** Latest grp-layer overlay at/before position (event CGs, spotlights).
  * Merged timeline like the background: txt grp images + .bnr grp records;
  * any bak cue (txt or .bnr) or clear resets the overlay slate. */
-export type StageOverlayState = { url: string; fadeMs?: number; cueEv?: number; cueRecordIndex?: number; backgroundChroma?: number };
+export type StageOverlayState = { url: string; fadeMs?: number; cueEv?: number; cueRecordIndex?: number; backgroundChroma?: number; bgTransform?: StageImageTransform };
 
 function stageOverlayHint(
   save: SaveData,
@@ -2593,7 +2624,7 @@ export function resolveStageOverlayEx(
   event: number, chapter: string,
   executedRanges?: readonly [number, number][], version = 1,
 ): StageOverlayState | null {
-  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; fadeMs?: number; rank: number; seq: number; recordIndex?: number };
+  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; fadeMs?: number; bgTransform?: StageImageTransform; rank: number; seq: number; recordIndex?: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
@@ -2608,7 +2639,9 @@ export function resolveStageOverlayEx(
     if (r.layer === "bak" && !r.bgReuse) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++, recordIndex });
     else if (r.layer === "grp") {
       if (r.clear) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++, recordIndex });
-      else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs: imageFadeMs(r, version), rank: 1, seq: seq++, recordIndex });
+      else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs: imageFadeMs(r, version),
+        ...(version >= 2 && r.bgTransform && { bgTransform: r.bgTransform }),
+        rank: 1, seq: seq++, recordIndex });
     }
   }
   // Same ordering as the backdrop resolver (newest ev; last statement
@@ -2625,7 +2658,8 @@ export function resolveStageOverlayEx(
       : (c.stems ?? []).flatMap((s) => [`v${s}.tga`, `tv${s}.tga`]);
     for (const f of files) {
       const url = imageUrl(f, chapter);
-      if (url) return { url, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs };
+      if (url) return { url, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs,
+        ...(c.bgTransform && { bgTransform: c.bgTransform }) };
     }
   }
   return null;
@@ -2647,6 +2681,7 @@ function paintOverlay(
   if (prev instanceof HTMLImageElement && prev.dataset.cur === url) {
     prev.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
     prev.dataset.cueEv = String(hint.cueEv ?? "");
+    setStageImageTransform(prev, hint.bgTransform);
     return url;
   }
   prev?.remove();
@@ -2655,6 +2690,7 @@ function paintOverlay(
   img.dataset.cur = url;
   img.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
   img.dataset.cueEv = String(hint.cueEv ?? "");
+  setStageImageTransform(img, hint.bgTransform);
   img.alt = "";
   const ms = stageTransitionMs(hint.fadeMs, seeking);
   if (ms > 0) {
