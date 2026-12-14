@@ -9,7 +9,46 @@
 
 const F16_A = /<(?:F16)\s*([\s\S]*?)>/gi;
 const F16_B = /\[(?:F16)([\s\S]*?)\]/gi;
-const RUBY = /\[R([^\]|^]+)(?:\^|\|)([^\]]*)\]|<R([^>|^]+)(?:\^|\|)([^>]*)>/g;
+// Hide escaped glyphs from all subsequent scope and line-break parsing.
+const ESCAPED_GLYPHS = "<>\\^|~";
+function protectEscapes(s: string): string {
+  return s.replace(/\\([<>\\^|~])/g, (_m, ch: string) => String.fromCharCode(0xe000 + ESCAPED_GLYPHS.indexOf(ch)));
+}
+function restoreEscapes(s: string): string {
+  return s.replace(/[\ue000-\ue005]/g, ch => ESCAPED_GLYPHS[ch.charCodeAt(0) - 0xe000]);
+}
+
+function restoreHtmlEscapes(s: string): string {
+  return s.replace(/[\ue000-\ue005]/g, ch => escapeHtml(ESCAPED_GLYPHS[ch.charCodeAt(0) - 0xe000]));
+}
+
+// Scan scopes so escaped delimiters and nested angle controls do not end ruby.
+function projectRuby(raw: string, render: boolean): string {
+  let out = "";
+  for (let i = 0; i < raw.length;) {
+    if (raw[i] === "\\" && i + 1 < raw.length) { out += raw.slice(i, i + 2); i += 2; continue; }
+    if ((raw[i] !== "<" && raw[i] !== "[") || raw[i + 1] !== "R") { out += raw[i++]; continue; }
+    const angle = raw[i] === "<", open = raw[i], close = angle ? ">" : "]";
+    let depth = 0, sep = -1, end = -1;
+    for (let j = i + 2; j < raw.length; j++) {
+      if (raw[j] === "\\" && j + 1 < raw.length) { j++; continue; }
+      if (raw[j] === open) depth++;
+      else if (raw[j] === close) { if (!depth) { end = j; break; } depth--; }
+      else if (!depth && sep < 0 && (raw[j] === "|" || (!angle && raw[j] === "^"))) sep = j;
+    }
+    if (end < 0 || sep <= i + 2) { out += raw[i++]; continue; }
+    const base = raw.slice(i + 2, sep), reading = raw.slice(sep + 1, end);
+    // Nested styles in the base are projected before placing ruby sentinels.
+    const baseSpans = spanizeInternal(base, false);
+    const read = plainTextInternal(reading, false);
+    out += baseSpans.map(sp => {
+      const token = render ? `\u0001${sp.text}\u0002${read}\u0005` : sp.text;
+      return sp.whisper && render ? `\u0003${token}\u0004` : token;
+    }).join("");
+    i = end + 1;
+  }
+  return out;
+}
 // Whole-token engine style form: <F14"content"> / [S...] (tag and content
 // combined, no separate closing tag). Inner content starts with a quote.
 const STYLE_WHOLE = /^(?:<|\[)([FfSs])(\d*)\s*([\s\S]*)(?:>|\])$/i;
@@ -38,9 +77,12 @@ export interface TextSpan {
  * at most one style + optional ruby reading.
  */
 export function spanize(raw: string): TextSpan[] {
+  return spanizeInternal(raw, true);
+}
+
+function spanizeInternal(raw: string, restore: boolean): TextSpan[] {
   // Insert sentinels: \u0003..\u0004 = whisper, \u0001base\u0002reading\u0005 = ruby.
-  let s = raw.replace(RUBY, (_m, base: string, reading: string, angleBase: string, angleReading: string) =>
-    `\u0001${base ?? angleBase}\u0002${reading ?? angleReading}\u0005`);
+  let s = projectRuby(protectEscapes(raw), true);
   s = s.replace(F16_A, (_m, inner: string) => `\u0003${inner}\u0004`);
   s = s.replace(F16_B, (_m, inner: string) => `\u0003${inner}\u0004`);
   s = s.replace(TIMING_STRIP, "");
@@ -82,16 +124,20 @@ export function spanize(raw: string): TextSpan[] {
     last = m.index + m[0].length;
   }
   push(s.slice(last), false);
+  if (restore) for (const span of out) {
+    span.text = restoreEscapes(span.text);
+    if (span.ruby !== undefined) span.ruby = restoreEscapes(span.ruby);
+  }
   return out;
 }
 
 /** Render engine text to HTML. `\\n` -> <br>. Quotes kept as-is. */
 export function renderText(raw: string): string {
-  return spanize(raw)
+  return spanizeInternal(raw, false)
     .map((sp) => {
-      let t = escapeHtml(sp.text).replace(/\\k/g, "<br><br>").replace(/\\n/g, "<br>");
+      let t = restoreHtmlEscapes(escapeHtml(sp.text).replace(/\\k/g, "<br><br>").replace(/\\n/g, "<br>"));
       if (sp.ruby !== undefined) {
-        t = `<ruby>${t}<rt>${escapeHtml(sp.ruby)}</rt></ruby>`;
+        t = `<ruby>${t}<rt>${restoreHtmlEscapes(escapeHtml(sp.ruby))}</rt></ruby>`;
       }
       return `<span${sp.whisper ? ' class="whisper"' : ""}>${t}</span>`;
     })
@@ -141,8 +187,11 @@ export function displayDate(date: string | null | undefined, dev: boolean): stri
 
 /** Plain-text projection (backlog/search/exports): strip markup. */
 export function plainText(raw: string): string {
-  let s = raw
-    .replace(RUBY, (_m, base: string, _reading: string, angleBase: string) => base ?? angleBase)
+  return plainTextInternal(raw, true);
+}
+
+function plainTextInternal(raw: string, restore: boolean): string {
+  let s = projectRuby(protectEscapes(raw), false)
     .replace(F16_A, (_m, inner: string) => inner)
     .replace(F16_B, (_m, inner: string) => inner);
   s = s.replace(TIMING_STRIP, "");
@@ -157,5 +206,6 @@ export function plainText(raw: string): string {
   }
   // Mid-string engine wrappers: drop the tag, keep the content.
   s = s.replace(/<([FS])(\d+)([^<>]*)>/gi, (_m, _k: string, _s: string, inner: string) => inner);
-  return s.replace(WRAP_STRIP, "").replace(/\\k/g, "\n\n").replace(/\\n/g, "\n");
+  s = s.replace(WRAP_STRIP, "").replace(/\\k/g, "\n\n").replace(/\\n/g, "\n");
+  return restore ? restoreEscapes(s) : s;
 }

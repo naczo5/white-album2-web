@@ -350,7 +350,7 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | track `0` | pause → normalized to stop | medium (exe `BGM-PAUSE`) |
 | `(5,3,mode),(5,3,1000),(6,16)` | arithmetic expression; no standalone backdrop fade emitted | high (`6,16` also occurs in sprite arithmetic; the old shape was not a reliable image cue) |
 | `(6,27)…(5,4,float)…(6,18)` | camera/zoom | medium (reference only) |
-| `(4,132)` + `[ignored]` | EndMessage; cancels an active finite-duration shake and returns immediately | high (Android `scene_dialogue.cpp` / `scene_shake.hpp`; 445×/2001) |
+| `(4,132)` + `[ignored]` | EndMessage; cancels an active finite-duration shake and returns immediately; continuous shakes remain active | high (Android `scene_dialogue.cpp` / `scene_shake.hpp`; 445×/2001) |
 | `(5,3,0),(5,3,SCRIPT),(4,137)` | VI voice-chapter selector (two arguments) | high |
 | `(5,3,SE),(5,3,255),(4,164)` | sound effect `SE_%04d` (2 pushes only; vol hardcoded 255) | high (thunk→allocator chain + 12/12 census) |
 | `(4,165)` + `[ch, se, fade_ms, loop, vol, mode]` | channel SE play: ch 0-15 (16 records at `0x5e7360`, stride `0x34`; valid 6-push shapes use 0-6), fade in 60 Hz frames (0/30/60/120 common), **loop flag** (raw main corpus 1: 955×, 0: 3528×), volume 0-255 (255/128/80/180/60 seen), mode 0/1/2. **Mode 0 plays; mode 1 prepares silently and replaces the previous channel; mode 2 starts a prepared handle.** The player emits `ambPrepare` and `ambStart`, reconstructs the prepared handle in statement order and starts that handle with mode 2's volume. Starts without a matching preparation or with a changed loop flag are ignored. The JP script.pak corpus has 37 mode-1 and 37 mode-2 records; all 37 starts have a preceding same-script preparation with matching sound and loop flag (e.g. 1002.bnr statement 422, offset 21344). Fade timing remains unimplemented. **Valid shape is op-first with six pushes**; intro statements like `(4,5),(3,1),(4,165)` carry only five and are not this handler. Thunk 0x40f400 closes the old handle on a new play. **loop=0 is a one-shot**: the 16-channel updater (0x40f8f0 → 0x40fa54) frees the record when the non-looping handle ends, so it must never persist as channel state; loop=1 keeps playing until replaced or `(4,166)`. 645/646 distinct ids are `SE_%04d` in SE.PAK (99%; only id 180 absent, sfx max 9801) | high (dispatch entry 37 → 0x40f400 + channel updater 0x40f8f0 + shape census) |
@@ -705,8 +705,9 @@ Additional static corroboration from the Android port (documentation only;
 no new player behavior):
 
 - `(4,193)` SetMovie `[stem, progressFlag]`: appends a quality suffix;
-  tracked flags >= 200 are recorded at completion and only previously seen
-  tracked clips may be skipped (`scene_movie.cpp`, citing native
+  tracked flags >= 200 are recorded at completion; tracked clips may be
+  skipped only after they have been seen, and untracked clips may also be
+  skipped (`scene_movie.cpp`, citing native
   `0x433838..0x433855`). `mvNN` alone does not establish that flag.
 - `(4,135)` K waits for input/automatic advance; `(4,136)` SetDemoMode
   takes `[mode,ticks]`; `(4,233)/(4,234)` hide/show novel text with
@@ -719,6 +720,8 @@ no new player behavior):
 
 These are high-confidence descriptions of the cited implementations, not
 newly emitted playback decodes. Other table entries need per-handler reading.
+
+Legacy generated calendar records omit `display`, so their dates remain available to labels and the flowchart but cannot trigger or cancel a popup. Rebuild with `tools/build.py` and deploy the fresh `OUT/data/` files. If the site serves `bundle.json`, regenerate it with `tools/pack_bundle.py --data OUT/data` after the build.
 
 ### Scene colour and chroma: decoded reference records (not yet rendered)
 

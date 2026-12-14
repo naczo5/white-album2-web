@@ -46,6 +46,15 @@ describe("text projection", () => {
     expect(plainText("<F16<R漢字|かんじ>>")).toBe("漢字");
   });
 
+  it("handles escaped ruby delimiters and nested scopes in both projections", () => {
+    expect(renderText(String.raw`<Rfoo\|bar|reading>`)).toContain("<ruby>foo|bar<rt>reading</rt></ruby>");
+    expect(plainText(String.raw`<Rfoo\|bar|reading>`)).toBe("foo|bar");
+    expect(renderText("<R<F16base>|reading>")).toContain('<span class="whisper"><ruby>base<rt>reading</rt></ruby></span>');
+    expect(plainText("<R<F16base>|reading>")).toBe("base");
+    expect(renderText(String.raw`<R\<x\>&|r&>`)).toContain("&lt;x&gt;&amp;<rt>r&amp;</rt>");
+    expect(plainText(String.raw`[Rfoo\|bar^reading]`)).toBe("foo|bar");
+  });
+
   it("escapes HTML in dialogue", () => {
     expect(renderText("<F16a&b>")).toContain("a&amp;b");
   });

@@ -202,6 +202,11 @@ export function resolveCalendar(
   return out;
 }
 
+/** Legacy records have no display bit and cannot safely drive the popup. */
+export function calendarPopupAction(stamp: CalendarStamp): "show" | "hide" | null {
+  return stamp.display === true ? "show" : stamp.display === false ? "hide" : null;
+}
+
 const WEEKDAYS = [
   "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 ];

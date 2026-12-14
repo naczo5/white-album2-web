@@ -11,7 +11,7 @@ import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelSt
 import { createTouchTracker, type TouchAction } from "../engine/touch";
 import { isFullscreenAvailable, syncWakeLock } from "../engine/pwa";
 import { moviePlaying, openMovie, preloadMovieAhead } from "./movie";
-import { applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
+import { calendarPopupAction, applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
 import { clearBmp, paintBmp, pauseBmp } from "./bmp";
 
 export interface ReaderSettings {
@@ -2065,8 +2065,9 @@ function paintPresentation(
     // a transient popup, not persistent state. A film owns the frame, so its
     // anchor is recorded without painting over the film.
     if (newRecord && forward && ev?.t !== "movie") {
-      if (stamp.display === false) hideCalendar(reader);
-      else showCalendar(reader, stamp);
+      const action = calendarPopupAction(stamp);
+      if (action === "hide") hideCalendar(reader);
+      else if (action === "show") showCalendar(reader, stamp);
     }
     calendarCursor = { script, ev: stamp.ev, seq: stamp.seq };
   } else {

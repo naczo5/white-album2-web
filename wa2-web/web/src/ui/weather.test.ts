@@ -4,6 +4,7 @@ import {
   SCRIPT_FRAME_MS,
   formatCalendar,
   resolveCalendar,
+  calendarPopupAction,
   resolveShakeCue,
   resolveWeather,
   shakeDurationMs,
@@ -124,6 +125,14 @@ describe("weather timeline (bnr SetWeather/ChangeWeather/ResetWeather)", () => {
 });
 
 describe("calendar stamp", () => {
+  it("keeps legacy dates while declining ambiguous popup actions", () => {
+    const stamp = resolveCalendar([{ ev: 1, cal: { year: 2012, month: 11, day: 14, dow: 3 }, conf: "high" }], 1)!;
+    expect(stamp.day).toBe(14);
+    expect(calendarPopupAction(stamp)).toBeNull();
+    expect(calendarPopupAction({ ...stamp, display: true })).toBe("show");
+    expect(calendarPopupAction({ ...stamp, display: false })).toBe("hide");
+  });
+
   const recs: CalendarRec[] = [
     { ev: 3, cal: { year: 2012, month: 11, day: 14, dow: 3 }, conf: "high" },
     { ev: 7, cal: { year: 2013, month: 2, day: 9, dow: 6 }, conf: "high" },
