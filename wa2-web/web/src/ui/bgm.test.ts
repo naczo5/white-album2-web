@@ -29,6 +29,14 @@ describe("sprite timeline (bnr (4,154)/(4,155) shows + (4,156)/(4,157) hides)", 
       { ev: 3, sprHide: 1, conf: "high" },
     ], 3)).toEqual({ sprites: [], retiring: [] });
   });
+  it("uses the backdrop duration for sprite retirement in both BNR versions", () => {
+    const show = { ev: 1, spr: { id: 1, stem: "kaz001101" }, conf: "high" } as const;
+    const wipe = { ev: 2, layer: "bak", sprClear: true, conf: "high" } as const;
+    const v1 = resolveSpriteFrame([show, { ...wipe, fade: 30 }], 2);
+    const v2 = resolveSpriteFrame([show, { ...wipe, fadeMs: 500 }], 2, undefined, 2);
+    expect(v1.retiring[0]?.transition.durationMs).toBe(500);
+    expect(v2.retiring[0]?.transition.durationMs).toBe(500);
+  });
   const recs: BnrRec[] = [
     { ev: 3, spr: { id: 1, stem: "kaz001101", pos: 1 }, conf: "high" },
     { ev: 7, spr: { id: 2, stem: "set001101", pos: 0 }, conf: "high" },

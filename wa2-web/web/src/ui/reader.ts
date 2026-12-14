@@ -3446,6 +3446,7 @@ export function resolveSpriteFrame(
   recs: BnrData["recs"][string] | null | undefined,
   event: number,
   executedRanges?: readonly [number, number][],
+  version = 1,
 ): {
   sprites: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition?: { effect: number; durationMs: number } }[];
   retiring: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition: { effect: number; durationMs: number } }[];
@@ -3461,9 +3462,10 @@ export function resolveSpriteFrame(
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
     if (r.sprClear) {
-      if (r.ev === event && r.fadeMs && r.fadeMs > 0) {
+      const durationMs = imageFadeMs(r, version) ?? 0;
+      if (r.ev === event && durationMs > 0) {
         for (const [id, sprite] of active) retiring.push({ ...sprite, id,
-          transition: { effect: 0, durationMs: r.fadeMs } });
+          transition: { effect: 0, durationMs } });
       }
       active.clear();
     }
@@ -3505,6 +3507,7 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
     bnrLookup?.(save.position.script),
     save.position.event,
     activeExecutedRanges(save),
+    bnrVersion,
   );
   const active = frame.sprites;
   const chapter = chapterOfScript(save.position.script);
