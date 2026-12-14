@@ -15,6 +15,8 @@ export interface SceneColourState {
   elapsed: number;
   active: boolean;
   returning: boolean;
+  /** Later commands at the same or subsequent anchor wait for this one. */
+  pending: NonNullable<SceneVfxRecord["colour"]>[];
 }
 export interface SceneChromaState {
   background: number;
@@ -25,6 +27,8 @@ export interface SceneVfxPlayback {
   /** Chroma values at entry to cursor.script, for load-time image styles. */
   chromaBase: SceneChromaState;
   chroma: SceneChromaState;
+  /** Scene tint inherited at entry to cursor.script, retained for rewinds. */
+  colourBase: SceneColourState;
   colour: SceneColourState;
 }
 export type SceneVfxRecord = Pick<BnrRec, "ev" | "conf" | "colour" | "chroma">;
@@ -34,6 +38,7 @@ export function neutralSceneColour(): SceneColourState {
   return {
     current: [...c], from: [...c], target: [...c],
     frames: 0, returnFrames: 0, elapsed: 0, active: false, returning: false,
+    pending: [],
   };
 }
 
@@ -53,7 +58,14 @@ export function beginSceneColour(
     returnFrames: record.returnFrames === null
       ? 0 : Math.max(0, Math.trunc(record.returnFrames)),
     elapsed: 0, active: true, returning: record.returnFrames !== null,
+    pending: [...state.pending],
   };
+}
+
+function beginNextSceneColour(state: SceneColourState): SceneColourState {
+  const [next, ...pending] = state.pending;
+  if (!next) return { ...state, active: false, pending: [] };
+  return beginSceneColour({ ...state, pending }, next);
 }
 
 /** One native 60 Hz `SceneColour::update` step, including its phase boundary. */
@@ -75,17 +87,36 @@ export function advanceSceneColour(state: SceneColourState): SceneColourState {
       frames: state.returnFrames, elapsed: 0, returning: false,
     };
   }
-  return { ...state, current, from: [...current], active: false, elapsed: 0 };
+  return beginNextSceneColour({ ...state, current, from: [...current], active: false, elapsed: 0 });
 }
 
-/** Finish an in-flight command as skip/seek does; hold commands retain RGB. */
+/** Finish the active command and all queued commands as skip/seek does. */
 export function settleSceneColour(state: SceneColourState): SceneColourState {
-  const current = state.returning
+  let current = state.returning
     ? [...NEUTRAL_SCENE_COLOUR] as Rgb
     : [...state.target] as Rgb;
+  for (const command of state.pending) {
+    current = command.returnFrames === null
+      ? safeRgb(command.rgb)
+      : [...NEUTRAL_SCENE_COLOUR] as Rgb;
+  }
   return {
     ...state, current, from: [...current], target: [...current],
-    frames: 0, returnFrames: 0, elapsed: 0, active: false, returning: false,
+    frames: 0, returnFrames: 0, elapsed: 0, active: false, returning: false, pending: [],
+  };
+}
+
+/** Manual and Auto progression wait for a live native colour command;
+ * fast-forward settles the full sequence before it advances. */
+export function sceneColourBlocksAdvance(state: SceneColourState | null | undefined, skipping: boolean): boolean {
+  return !!state?.active && !skipping;
+}
+
+function copySceneColour(state: SceneColourState): SceneColourState {
+  return {
+    ...state,
+    current: [...state.current], from: [...state.from], target: [...state.target],
+    pending: state.pending.map((command) => ({ ...command, rgb: [...command.rgb] })),
   };
 }
 
@@ -140,8 +171,9 @@ function settledColourAt(
   records: readonly SceneVfxRecord[] | null | undefined,
   event: number,
   ranges?: readonly [number, number][],
+  seed: SceneColourState = neutralSceneColour(),
 ): SceneColourState {
-  let state = neutralSceneColour();
+  let state = settleSceneColour(copySceneColour(seed));
   for (const { record } of orderedHighRecords(records)) {
     if (!record.colour || record.ev > event || !recordExecuted(ranges, record.ev, event)) continue;
     state = beginSceneColour(state, record.colour);
@@ -164,34 +196,40 @@ export function reconcileSceneVfx(
   const sameScript = previous?.cursor.script === script;
   const seeking = !previous || (sameScript && event < previous.cursor.event);
   if (seeking) {
-    const chromaBase = { background: DEFAULT_CHROMA, character: DEFAULT_CHROMA };
+    const chromaBase = sameScript && previous
+      ? { ...previous.chromaBase }
+      : { background: DEFAULT_CHROMA, character: DEFAULT_CHROMA };
     const chroma = { ...chromaBase };
     for (const { record } of orderedHighRecords(records)) {
       if (!record.chroma || record.ev > event || !recordExecuted(ranges, record.ev, event)) continue;
       Object.assign(chroma, applyChroma(chroma, record.chroma));
     }
+    const colourBase = sameScript && previous
+      ? copySceneColour(previous.colourBase)
+      : neutralSceneColour();
     return {
-      cursor: { script, event }, chromaBase, chroma,
-      colour: settledColourAt(records, event, ranges),
+      cursor: { script, event }, chromaBase, chroma, colourBase,
+      colour: settledColourAt(records, event, ranges, colourBase),
     };
   }
 
   const chromaBase = sameScript ? previous.chromaBase : { ...previous.chroma };
+  const colourBase = sameScript ? copySceneColour(previous.colourBase) : copySceneColour(previous.colour);
   let chroma = sameScript ? { ...previous.chroma } : { ...chromaBase };
-  let colour = { ...previous.colour, current: [...previous.colour.current] as Rgb,
-    from: [...previous.colour.from] as Rgb, target: [...previous.colour.target] as Rgb };
+  let colour = copySceneColour(previous.colour);
   for (const { record } of orderedHighRecords(records)) {
     if (record.ev > event || !recordExecuted(ranges, record.ev, event)) continue;
     if (sameScript && record.ev <= previous.cursor.event) continue;
     if (record.chroma) chroma = applyChroma(chroma, record.chroma);
     if (record.colour) {
-      colour = settleSceneColour(colour);
-      colour = beginSceneColour(colour, record.colour);
+      colour = colour.active
+        ? { ...colour, pending: [...colour.pending, { ...record.colour, rgb: [...record.colour.rgb] }] }
+        : beginSceneColour(colour, record.colour);
       if (skip) colour = settleSceneColour(colour);
     }
   }
   if (skip && colour.active) colour = settleSceneColour(colour);
-  return { cursor: { script, event }, chromaBase, chroma, colour };
+  return { cursor: { script, event }, chromaBase, chroma, colourBase, colour };
 }
 
 /** SVG matrix matching native image chroma's RGB-weighted grayscale blend.

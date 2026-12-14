@@ -14,7 +14,7 @@ Source: 205 + 49 Shift-JIS token streams from KCAP `en.pak` archives
 | bare text | narration |
 | `mvNN` | movie cue |
 | `<img>.tga` + `bak`/`grp` | image cue + layer (also `.ani` + layer) |
-| `<name>.AMP` | fullscreen color-grade filter (exact LUT in data/luts.json) |
+| `<name>.AMP` | scene color-grade filter (exact LUT in data/luts.json) |
 | `N. text` runs | choice UI (trailing bare ids map to options 1..K; options past the last id fall through) |
 | bare `NNNN[_NNN]` | preload HINT (flow-neutral; proof: `2016` at 2015:1, else the documented 2015:212 choice would be unreachable) |
 | `CATCH`/`CATCH2`/`CATCH3` | voice/sync marker (flow-neutral; 174/176 mid-file) |
@@ -788,20 +788,30 @@ character-mode change invalidates their image style.
 These proven standalone literal forms emit `colour` and `chroma` records
 with `high` confidence. Of 521 raw colour calls in `en_main.pak`, 503 emit
 records after excluding tainted or ambiguous forms. All 402 chroma calls
-emit records. The reader
-now consumes only those high-confidence records. Scene colour runs on a
-60 Hz timer and applies the native multiply/add channels to bak/grp art,
-standing sprites, and weather; dialogue and movie frames are excluded.
+emit records. The reader now consumes only those high-confidence records.
+Scene colour runs on a 60 Hz timer and applies the native multiply/add
+channels to bak/grp art, standing sprites, and weather; dialogue and movie
+frames are excluded. Commands sharing an event retain BNR stream order and
+run sequentially. Manual and Auto advancement wait for the active sequence;
+Skip settles the active and queued commands before advancing. A command at a
+movie boundary settles before the movie takes ownership of the stage.
+Backward seeks in the same script rebuild from the chroma and colour
+inherited at that script's entry, then replay that script's records as
+settled state.
+
 Chroma uses the native selectors and load-time background/character scopes;
 existing backdrops retain the value used for their cue, while standing
-sprites follow character-style invalidation. The SVG color-matrix rendering
-uses the native coefficients; separate native integer truncation and browser
-filter quantization can differ by up to two channel levels. Non-independent
-BMP tinting and cross-script chroma reconstruction after a save load remain
-open: BMP records omit the native independent flag and saves do not store the
-mode state. When older data has no chroma records, the reader leaves art at
-full chroma. See `web/src/ui/scene-vfx.ts` and
-`web/src/ui/scene-vfx.test.ts`.
+sprites follow character-style invalidation. For backdrop, grp, and standing
+sprite images, the CSS filter chain is chroma → AMP LUT → scene tint. The SVG
+color-matrix rendering uses the native coefficients; separate native integer
+truncation and browser filter quantization can differ by up to two channel
+levels. AMP scope for independent BMP overlays and weather remains unresolved;
+this filter chain is not applied to those layers. Non-independent BMP tinting
+and chroma/colour reconstruction after a save load across script boundaries
+also remain open: BMP records omit the native independent flag and saves do
+not store the mode state. When older data has no chroma records, the reader
+leaves art at full chroma. See `web/src/ui/scene-vfx.ts`,
+`web/src/ui/scene-vfx.test.ts`, and `web/src/ui/reader.ts`.
 
 Split-script EroMode statements after the final line label are reference-only (`hypothesis`): the generic tail clamp cannot establish a playback boundary. In `2504_2`, the last label is stmt 716 at `0x7a98` (token 1050), while the exit is stmt 721 at `0x7b68`; applying it at the clamped label would end the filter early.
 

@@ -19,6 +19,7 @@ import {
   DEFAULT_CHROMA,
   reconcileSceneVfx,
   resolveChromaAt,
+  sceneColourBlocksAdvance,
   SCENE_FRAME_MS,
   sceneColourMatrix,
   settleSceneColour,
@@ -130,6 +131,7 @@ let calendarCursor: { script: string; ev: number; seq: number } | null = null;
 let sceneVfxPlayback: SceneVfxPlayback | null = null;
 let sceneColourTimer: number | null = null;
 let sceneColourStage: HTMLElement | null = null;
+let sceneAmpFilter = "";
 let sceneVfxDefs: {
   svg: SVGSVGElement;
   defs: SVGDefsElement;
@@ -1109,6 +1111,15 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     activeExecutedRanges(save),
     h.skip.active,
   );
+  // The movie owns the stage and pauses its presentation clocks. Any scene
+  // colour command anchored at the movie boundary settles before the film
+  // opens, matching the native script's blocking command boundary.
+  if (ev?.t === "movie" && sceneVfxPlayback.colour.active) {
+    sceneVfxPlayback = {
+      ...sceneVfxPlayback,
+      colour: settleSceneColour(sceneVfxPlayback.colour),
+    };
+  }
   const sceneVfx = sceneVfxPlayback;
   // A new line/scene owns a new caption track. Re-rendering the same line
   // (settings, auto toggle, returning from an overlay) keeps the one that is
@@ -1389,6 +1400,12 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   };
 
   if (!ev) {
+    if (sceneColourBlocksAdvance(sceneVfxPlayback?.colour, h.skip.active)) {
+      box.innerHTML = `<div class="narrate dim beat"></div>`;
+      hint.textContent = "Finishing scene transition…";
+      hint.classList.add("loading");
+      return;
+    }
     // Past the end of a script: try to keep going (heals stale saves),
     // else offer wayfinding instead of stranding the player.
     const cont = router.advance(pos, save.flags);
@@ -1451,6 +1468,8 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       b.onclick = (e) => {
         e.stopPropagation();
         if (locked) return;
+        if (sceneColourBlocksAdvance(sceneVfxPlayback?.colour, h.skip.active)) return;
+        if (h.skip.active) settleSceneColourForSkip();
         h.onManualInput?.();
         cutVoice();
         const r = router.pick(pos, o.n, save.flags);
@@ -1824,6 +1843,7 @@ function scheduleAuto(h: ReaderHooks): void {
     h.onSkipStop();
     return;
   }
+  if (sceneColourBlocksAdvance(sceneVfxPlayback?.colour, h.skip.active)) return;
   autoTimer = window.setTimeout(() => {
     autoTimer = null;
     if (!readerLive) return;
@@ -1883,6 +1903,8 @@ export function stepForward(h: ReaderHooks): void {
   // Nor may auto outrun a voice clip that is still loading; Ctrl-skip opts
   // out of the gate (see voiceGateBlocking).
   if (voiceGateBlocking(h)) return;
+  if (sceneColourBlocksAdvance(sceneVfxPlayback?.colour, h.skip.active)) return;
+  if (h.skip.active) settleSceneColourForSkip();
   if (h.skip.active) cutVoice();
   lastPainted = null;
   const recordEnding = (id: string, verb = "Ending recorded") => {
@@ -2008,7 +2030,11 @@ function paintStage(
   } else {
     tag?.remove();
   }
-  stage.style.filter = stageFilter(save);
+  // AMP grades are composed on the art images after their chroma matrix and
+  // before their scene tint. The stage also contains independent BMP layers;
+  // their AMP scope remains unresolved, so do not apply the grade to the
+  // stage container and change this ordering for all art.
+  stage.style.removeProperty("filter");
   const overlay = paintOverlay(stage, save, stageSeekPending, chromaBase);
   stageSeekPending = false;
   // Gallery unlock: the overlay filename is the engine CG id (v%06d; h%06d
@@ -2031,7 +2057,8 @@ function paintStage(
       activeExecutedRanges(save),
     );
   }
-  if (vfx) paintSceneVfx(stage, vfx, movieNext);
+  sceneAmpFilter = stageFilter(save);
+  if (vfx) paintSceneVfx(stage, vfx, movieNext, sceneAmpFilter);
   paintBgm(save, bgmVol);
 }
 
@@ -2078,7 +2105,12 @@ function chromaFilterUrl(value: number, defs: NonNullable<typeof sceneVfxDefs>):
   return `url(#wa2-image-chroma-${chroma})`;
 }
 
-function paintSceneVfx(stage: HTMLElement, state: SceneVfxPlayback, movieNext: boolean): void {
+function paintSceneVfx(
+  stage: HTMLElement,
+  state: SceneVfxPlayback,
+  movieNext: boolean,
+  ampFilter = "",
+): void {
   if (movieNext) return;
   const defs = ensureSceneVfxDefs();
   defs.backgroundColour.setAttribute("values", matrixValues(sceneColourMatrix(state.colour.current, true)));
@@ -2087,12 +2119,12 @@ function paintSceneVfx(stage: HTMLElement, state: SceneVfxPlayback, movieNext: b
   const environment = "url(#wa2-scene-colour-environment)";
   stage.querySelectorAll<HTMLImageElement>(":scope > img.stage-bg, :scope > img.stage-ov").forEach((img) => {
     const chroma = chromaFilterUrl(Number(img.dataset.chroma ?? DEFAULT_CHROMA), defs);
-    img.style.filter = [chroma, background].filter(Boolean).join(" ");
+    img.style.filter = [chroma, ampFilter, background].filter(Boolean).join(" ");
   });
   stage.querySelectorAll<HTMLImageElement>(":scope > img:is(.stage-spr, .stage-spr-outgoing)").forEach((img) => {
     img.dataset.chroma = String(state.chroma.character);
     const chroma = chromaFilterUrl(state.chroma.character, defs);
-    img.style.filter = [chroma, environment].filter(Boolean).join(" ");
+    img.style.filter = [chroma, ampFilter, environment].filter(Boolean).join(" ");
   });
   const weather = stage.closest(".reader")?.querySelector(".weather-layer") as HTMLElement | null;
   if (weather) weather.style.filter = environment;
@@ -2126,9 +2158,32 @@ function syncSceneColourTimer(stage: HTMLElement, movieNext: boolean): void {
         ? settleSceneColour(state.colour)
         : advanceSceneColour(state.colour),
     };
-    paintSceneVfx(target, sceneVfxPlayback, false);
-    if (!sceneVfxPlayback.colour.active) stopSceneColourTimer();
+    paintSceneVfx(target, sceneVfxPlayback, false, sceneAmpFilter);
+    if (!sceneVfxPlayback.colour.active) {
+      stopSceneColourTimer();
+      const hooks = curHooks;
+      if (hooks && !hooks.router.at(hooks.save.position)) {
+        if (hooks.skip.active) {
+          clearAuto();
+          stepForward(hooks);
+        } else {
+          hooks.onChange();
+        }
+      } else if (hooks && !hooks.skip.active && lastPainted?.done) {
+        scheduleAuto(hooks);
+      }
+    }
   }, SCENE_FRAME_MS);
+}
+
+/** Skip owns the whole pending native command sequence and settles it once. */
+function settleSceneColourForSkip(): void {
+  if (!sceneVfxPlayback?.colour.active) return;
+  sceneVfxPlayback = {
+    ...sceneVfxPlayback,
+    colour: settleSceneColour(sceneVfxPlayback.colour),
+  };
+  stopSceneColourTimer();
 }
 
 /** NovelMode/EroMode state at `event`: persistent script toggles. EroMode
