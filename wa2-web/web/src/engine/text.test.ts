@@ -59,6 +59,14 @@ describe("text projection", () => {
     expect(renderText("<F16a&b>")).toContain("a&amp;b");
   });
 
+  it("preserves literal placeholder characters in and around ruby", () => {
+    const text = "\ue000word\ue001\ue006e002";
+    const ruby = `<R${text}|${text}>`;
+    expect(renderText(ruby)).toBe(`<span><ruby>${text}<rt>${text}</rt></ruby></span>`);
+    expect(plainText(ruby)).toBe(text);
+    expect(spanize(text)).toEqual([{ text }]);
+  });
+
   it("plainText strips markup for backlog", () => {
     expect(plainText('A\\n<F16B> [R空港^ここ]')).toBe("A\nB 空港");
   });

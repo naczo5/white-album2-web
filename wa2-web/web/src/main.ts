@@ -377,6 +377,7 @@ function ensureProfile(): SysProfile {
 function recordGameFlag(id: number, val: number): void {
   if (val === 0) return;
   const p = ensureProfile();
+  const isMovieFlag = id >= 200 && id <= 224;
   const key = String(id);
   p.gameFlags = { ...(p.gameFlags ?? {}), [key]: val };
   const endingId = data.sysSlots?.endingSlots?.[key];
@@ -399,7 +400,7 @@ function recordGameFlag(id: number, val: number): void {
   if (id >= 101 && id <= 199) {
     const track = id - 100;
     if (!p.music.includes(track)) p.music.push(track);
-  } else if (id >= 200 && id <= 224) {
+  } else if (isMovieFlag) {
     const movie = id - 200;
     if (!p.movies.includes(movie)) p.movies.push(movie);
   } else if (id === 80) {
@@ -408,7 +409,9 @@ function recordGameFlag(id: number, val: number): void {
     const ero = id - 300;
     if (!p.ero.includes(ero)) p.ero.push(ero);
   }
-  writeProfile(getBrowserStorage(), p);
+  if (!writeProfile(getBrowserStorage(), p) && isMovieFlag) {
+    notify("Browser storage is full or unavailable. Movie progress could not be saved.");
+  }
   router.setProfileGameFlags(p.gameFlags);
 }
 

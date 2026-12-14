@@ -3181,7 +3181,7 @@ export function resetAudioCursors(): void {
   stopAllAmb();
   stopAllOneShots();
   ambScript = null;
-  (document.getElementById("se") as HTMLAudioElement | null)?.pause();
+  stopOrdinarySe();
 }
 
 /** Drop effects cleared by the latest executed movie, including on save load. */
@@ -3554,7 +3554,7 @@ export function suspendAudio(): void {
   bgm?.pause();
   cutVoice();
   stopAllOneShots();
-  (document.getElementById("se") as HTMLAudioElement | null)?.pause();
+  stopOrdinarySe();
   for (const a of ambElsPlaying()) {
     if (!a.paused) a.dataset.wasPlaying = "1";
     a.pause();

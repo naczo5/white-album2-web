@@ -12,14 +12,18 @@ const F16_B = /\[(?:F16)([\s\S]*?)\]/gi;
 // Hide escaped glyphs from all subsequent scope and line-break parsing.
 const ESCAPED_GLYPHS = "<>\\^|~";
 function protectEscapes(s: string): string {
-  return s.replace(/\\([<>\\^|~])/g, (_m, ch: string) => String.fromCharCode(0xe000 + ESCAPED_GLYPHS.indexOf(ch)));
+  return s.replace(/\\([<>\\^|~])|[\u0001-\u0007\ue000-\ue006]/g, (literal, ch?: string) =>
+    ch === undefined
+      ? `\ue006${literal.charCodeAt(0).toString(16).padStart(4, "0")}`
+      : String.fromCharCode(0xe000 + ESCAPED_GLYPHS.indexOf(ch)));
 }
-function restoreEscapes(s: string): string {
-  return s.replace(/[\ue000-\ue005]/g, ch => ESCAPED_GLYPHS[ch.charCodeAt(0) - 0xe000]);
-}
-
-function restoreHtmlEscapes(s: string): string {
-  return s.replace(/[\ue000-\ue005]/g, ch => escapeHtml(ESCAPED_GLYPHS[ch.charCodeAt(0) - 0xe000]));
+function restoreEscapes(s: string, html = false): string {
+  return s.replace(/\ue006([0-9a-f]{4})|[\ue000-\ue005]/g, (marker, literal?: string) => {
+    const glyph = literal === undefined
+      ? ESCAPED_GLYPHS[marker.charCodeAt(0) - 0xe000]
+      : String.fromCharCode(parseInt(literal, 16));
+    return html ? escapeHtml(glyph) : glyph;
+  });
 }
 
 // Scan scopes so escaped delimiters and nested angle controls do not end ruby.
@@ -77,12 +81,12 @@ export interface TextSpan {
  * at most one style + optional ruby reading.
  */
 export function spanize(raw: string): TextSpan[] {
-  return spanizeInternal(raw, true);
+  return spanizeInternal(protectEscapes(raw), true);
 }
 
 function spanizeInternal(raw: string, restore: boolean): TextSpan[] {
   // Insert sentinels: \u0003..\u0004 = whisper, \u0001base\u0002reading\u0005 = ruby.
-  let s = projectRuby(protectEscapes(raw), true);
+  let s = projectRuby(raw, true);
   s = s.replace(F16_A, (_m, inner: string) => `\u0003${inner}\u0004`);
   s = s.replace(F16_B, (_m, inner: string) => `\u0003${inner}\u0004`);
   s = s.replace(TIMING_STRIP, "");
@@ -133,11 +137,11 @@ function spanizeInternal(raw: string, restore: boolean): TextSpan[] {
 
 /** Render engine text to HTML. `\\n` -> <br>. Quotes kept as-is. */
 export function renderText(raw: string): string {
-  return spanizeInternal(raw, false)
+  return spanizeInternal(protectEscapes(raw), false)
     .map((sp) => {
-      let t = restoreHtmlEscapes(escapeHtml(sp.text).replace(/\\k/g, "<br><br>").replace(/\\n/g, "<br>"));
+      let t = restoreEscapes(escapeHtml(sp.text).replace(/\\k/g, "<br><br>").replace(/\\n/g, "<br>"), true);
       if (sp.ruby !== undefined) {
-        t = `<ruby>${t}<rt>${restoreHtmlEscapes(escapeHtml(sp.ruby))}</rt></ruby>`;
+        t = `<ruby>${t}<rt>${restoreEscapes(escapeHtml(sp.ruby), true)}</rt></ruby>`;
       }
       return `<span${sp.whisper ? ' class="whisper"' : ""}>${t}</span>`;
     })
@@ -187,11 +191,11 @@ export function displayDate(date: string | null | undefined, dev: boolean): stri
 
 /** Plain-text projection (backlog/search/exports): strip markup. */
 export function plainText(raw: string): string {
-  return plainTextInternal(raw, true);
+  return plainTextInternal(protectEscapes(raw), true);
 }
 
 function plainTextInternal(raw: string, restore: boolean): string {
-  let s = projectRuby(protectEscapes(raw), false)
+  let s = projectRuby(raw, false)
     .replace(F16_A, (_m, inner: string) => inner)
     .replace(F16_B, (_m, inner: string) => inner);
   s = s.replace(TIMING_STRIP, "");

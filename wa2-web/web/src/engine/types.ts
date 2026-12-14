@@ -442,10 +442,9 @@ export interface SysProfile {
   cg: number[];
   /** Music track ids (`slot - 100`). */
   music: number[];
-  /** Movie ids (`slot - 200`). Id `0` is the slot-80 all-movies sentinel,
-   * not a real film, so display it as "+all" rather than a count. */
+  /** Movie ids (`slot - 200`). Game flag 200 confirms movie 0 in legacy profiles. */
   movies: number[];
-  /** Ero-scene flag ids (`slot - 300`). */
+  /** Ero-scene flag ids (`slot - 300`), plus the prologue scene at slot 80. */
   ero: number[];
   /** Named gate flags (see `GATE_NAMES` in engine/sys-save.ts). */
   gates: Record<string, number>;
