@@ -99,6 +99,23 @@ const BASE_NEUTRAL_CC: Record<string, number> = {
 };
 
 describe.runIf(DATA)("real-data playthrough (shipped CFG Router)", () => {
+  it("returns from each verified Extras replay without completing a story ending", () => {
+    const { scenarios, flow, links, terminals, cfg, sysSlots } = load();
+    const history = Object.fromEntries(flow.nodes.map(node => [
+      node.id, node.options.map(option => option.n),
+    ]));
+    const r = new Router(scenarios, flow, links, terminals, {
+      cfg, endingSlots: sysSlots.endingSlots, profileChoiceHistory: history,
+      choiceTable: sysSlots.choiceTable,
+    });
+    for (const scene of sysSlots.sceneSlots ?? []) {
+      r.setReplay(scene.replay);
+      const replay = runRouter(r, scene.script, { "0": 1, "1": 1, "2": 1 }, {});
+      expect(replay.ended, `replay ${scene.replay}`).toBe(true);
+      expect([...replay.endings], `replay ${scene.replay}`).toEqual([]);
+    }
+  });
+
   it("reaches all 11 endings + special scenarios and visits > 150 scripts", () => {
     const { scenarios, flow, links, terminals, cfg, sysSlots } = load();
     expect(scenarios.length).toBeGreaterThan(200);
