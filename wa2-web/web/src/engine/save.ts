@@ -370,9 +370,9 @@ export function writeSlot(
   storage: Storage | null,
   i: number,
   save: SaveData,
-  opts?: { preserveUpdatedAt?: boolean },
+  opts?: { preserveUpdatedAt?: boolean; replay?: number },
 ): boolean {
-  if (!storage) return false;
+  if (!storage || opts?.replay) return false;
   try {
     storage.setItem(SLOT_KEY(i), serialize(save, opts));
     return true;
@@ -411,9 +411,9 @@ export function findFirstEmptySlot(storage: Storage | null): number {
 export function writeAutosave(
   storage: Storage | null,
   save: SaveData,
-  opts?: { preserveUpdatedAt?: boolean },
+  opts?: { preserveUpdatedAt?: boolean; replay?: number },
 ): boolean {
-  if (!storage) return false;
+  if (!storage || opts?.replay) return false;
   try {
     storage.setItem(storageKey("autosave"), serialize(save, opts));
     return true;
@@ -425,9 +425,9 @@ export function writeAutosave(
 export function writeQuicksave(
   storage: Storage | null,
   save: SaveData,
-  opts?: { preserveUpdatedAt?: boolean },
+  opts?: { preserveUpdatedAt?: boolean; replay?: number },
 ): boolean {
-  if (!storage) return false;
+  if (!storage || opts?.replay) return false;
   try {
     storage.setItem(storageKey("quicksave"), serialize(save, opts));
     return true;

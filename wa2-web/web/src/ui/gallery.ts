@@ -197,6 +197,7 @@ export interface ExtrasHooks {
   cgRows: readonly (readonly number[])[];
   /** Optional H-scene replay table; absent hides the Scenes tab. */
   sceneSlots?: readonly SceneSlot[];
+  replayAvailable?(scene: SceneSlot): boolean;
   settings: { dev: boolean; bgmVol: number };
   onReplay(scene: SceneSlot, replayMode: number): void;
 }
@@ -349,6 +350,10 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
         return `<li class="scene-row locked"><span class="scene-no">${n}</span>
           <span class="scene-name">Locked</span></li>`;
       }
+      if (!h.replayAvailable?.(scene)) {
+        return `<li class="scene-row"><span class="scene-no">${n}</span>
+          <span class="scene-name">Replay unavailable in this pack. Rebuild the pack to enable it.</span></li>`;
+      }
       const dev = h.settings.dev ? ` · <code>${escapeHtml(scene.script)}</code>` : "";
       return `<li class="scene-row"><span class="scene-no">${n}</span>
         <button type="button" class="scene-play" data-scene="${i}">Play scene ${n}</button>
@@ -360,7 +365,7 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
     panel.querySelectorAll<HTMLButtonElement>("[data-scene]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const scene = scenes[Number(btn.dataset.scene)];
-        if (!scene || !sceneUnlocked(scene, h.profile)) return;
+        if (!scene || !sceneUnlocked(scene, h.profile) || !h.replayAvailable?.(scene)) return;
         if (!Number.isInteger(scene.replay) || scene.replay < 1 || scene.replay > 24) return;
         stopPreviewAudio();
         h.onReplay(scene, scene.replay);

@@ -373,6 +373,8 @@ export interface NativeSaveMeta {
  * flag slots and CG ids — never game text. */
 export interface SysSlotsTable {
   version: number;
+  /** Present when the Extras replay mapping was checked against the native switch. */
+  sceneReplayVersion?: number;
   source?: Record<string, string>;
   sysSav?: {
     size?: number;

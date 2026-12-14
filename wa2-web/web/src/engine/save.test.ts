@@ -170,6 +170,13 @@ describe("saves", () => {
     expect(readAutosave(storage)?.name).toBe("auto");
     expect(store.has("wa2web.quicksave")).toBe(true);
     expect(store.has("wa2web.autosave")).toBe(true);
+    writeSlot(storage, 0, auto);
+    const savedBytes = [...store];
+    const preview = newSave("replay preview", { script: "2031", event: 10 });
+    expect(writeQuicksave(storage, preview, { replay: 2 })).toBe(false);
+    expect(writeAutosave(storage, preview, { replay: 2 })).toBe(false);
+    expect(writeSlot(storage, 0, preview, { replay: 2 })).toBe(false);
+    expect([...store]).toEqual(savedBytes);
   });
 
   it("namespaces demo and pack saves away from the local build", async () => {    const { setSaveNamespace, readAutosave, readQuicksave, writeAutosave, writeQuicksave } = await import("./save");

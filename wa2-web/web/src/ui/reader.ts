@@ -477,7 +477,9 @@ export function replaceReadKeys(keys: Iterable<string>): boolean {
 
 let autosaveWarned = false;
 function persistAutosave(save: SaveData, notify?: (msg: string) => void): boolean {
-  const ok = writeAutosave(getBrowserStorage(), save);
+  const replay = curHooks?.router.replay;
+  const ok = writeAutosave(getBrowserStorage(), save, { replay });
+  if (replay) return false;
   if (ok) {
     autosaveWarned = false;
   } else if (!autosaveWarned && notify) {
@@ -1369,6 +1371,9 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   // leaks in from another screen with no visible way to undo it.
   const shell = el.querySelector(".reader") as HTMLElement;
   shell.classList.toggle("text-hidden", textHidden);
+  shell.querySelectorAll<HTMLButtonElement>('[data-quick], [data-act="saves"]').forEach(button => {
+    button.disabled = router.replay !== 0;
+  });
   const plate = el.querySelector("#textplate") as HTMLElement;
   const box = el.querySelector("#textbox") as HTMLElement;
   const ch = el.querySelector("#choices") as HTMLElement;
@@ -2935,16 +2940,16 @@ function paintBgm(save: SaveData, bgmVol: number): void {
     if (audio.dataset.cue !== cue.url) start(cue.url, cue.loopUrl);
     if (cue.track !== undefined && (save.bgm?.track !== cue.track || (save.bgm?.vol ?? 255) !== trackVol)) {
       save.bgm = { track: cue.track, ...(trackVol !== 255 ? { vol: trackVol } : {}) };
-      writeAutosave(getBrowserStorage(), save);
+      persistAutosave(save);
     }
   } else if (cue.kind === "sustain" && save.bgm && cue.vol !== undefined && (save.bgm.vol ?? 255) !== trackVol) {
     save.bgm = { track: save.bgm.track, ...(trackVol !== 255 ? { vol: trackVol } : {}) };
-    writeAutosave(getBrowserStorage(), save);
+    persistAutosave(save);
   } else if (cue.kind === "stop") {
     stop();
     if (save.bgm !== null) {
       save.bgm = null;
-      writeAutosave(getBrowserStorage(), save);
+      persistAutosave(save);
     }
   }
   // sustain: leave the current track playing (engine inherits BGM across

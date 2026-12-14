@@ -93,24 +93,24 @@ GATE_SLOTS = {
 # the CG filename or a numeric route fallback. Numeric ids only; no game
 # text is copied.
 SCENE_SLOTS = [
-    {"replay": 1, "cg": 101700, "chapter": 0, "script": "2031", "flag": 80},
+    {"replay": 1, "cg": 101700, "chapter": 0, "script": "1012_030_2", "flag": 80},
     {"replay": 2, "cg": 200800, "chapter": 1, "script": "2031", "flag": 300},
     {"replay": 3, "cg": 201200, "chapter": 1, "script": "2031", "flag": 301},
-    {"replay": 4, "cg": 201700, "chapter": 1, "script": "2312", "flag": 302},
-    {"replay": 5, "cg": 202200, "chapter": 1, "script": "2313", "flag": 303},
+    {"replay": 4, "cg": 201700, "chapter": 1, "script": "2031", "flag": 302},
+    {"replay": 5, "cg": 202200, "chapter": 1, "script": "2312", "flag": 303},
     {"replay": 6, "cg": 202400, "chapter": 1, "script": "2313", "flag": 304},
-    {"replay": 7, "cg": 202700, "chapter": 1, "script": "2401", "flag": 305},
-    {"replay": 8, "cg": 203400, "chapter": 1, "script": "2402", "flag": 306},
+    {"replay": 7, "cg": 202700, "chapter": 1, "script": "2313", "flag": 305},
+    {"replay": 8, "cg": 203400, "chapter": 1, "script": "2401", "flag": 306},
     {"replay": 9, "cg": 203500, "chapter": 1, "script": "2402", "flag": 307},
-    {"replay": 10, "cg": 203800, "chapter": 1, "script": "2504", "flag": 308},
-    {"replay": 11, "cg": 204900, "chapter": 1, "script": "2507", "flag": 309},
-    {"replay": 12, "cg": 205100, "chapter": 1, "script": "2511", "flag": 310},
-    {"replay": 13, "cg": 205300, "chapter": 1, "script": "2513", "flag": 311},
-    {"replay": 14, "cg": 205500, "chapter": 1, "script": "3001", "flag": 312},
-    {"replay": 15, "cg": 205900, "chapter": 2, "script": "3015", "flag": 313},
-    {"replay": 16, "cg": 206500, "chapter": 2, "script": "3210", "flag": 314},
-    {"replay": 17, "cg": 208400, "chapter": 2, "script": "3901", "flag": 315},
-    {"replay": 18, "cg": 207003, "chapter": 2, "script": "3902", "flag": 316},
+    {"replay": 10, "cg": 203800, "chapter": 1, "script": "2402", "flag": 308},
+    {"replay": 11, "cg": 204900, "chapter": 1, "script": "2504", "flag": 309},
+    {"replay": 12, "cg": 205100, "chapter": 1, "script": "2507", "flag": 310},
+    {"replay": 13, "cg": 205300, "chapter": 1, "script": "2511", "flag": 311},
+    {"replay": 14, "cg": 205500, "chapter": 1, "script": "2513", "flag": 312},
+    {"replay": 15, "cg": 205900, "chapter": 2, "script": "3001", "flag": 313},
+    {"replay": 16, "cg": 206500, "chapter": 2, "script": "3015", "flag": 314},
+    {"replay": 17, "cg": 208400, "chapter": 2, "script": "3210", "flag": 315},
+    {"replay": 18, "cg": 207003, "chapter": 2, "script": "3901", "flag": 316},
     {"replay": 19, "cg": 209800, "chapter": 2, "script": "3902", "flag": 317},
     {"replay": 20, "cg": 209900, "chapter": 2, "script": "3902", "flag": 318},
     {"replay": 21, "cg": 210200, "chapter": 2, "script": "3904", "flag": 319},
@@ -338,6 +338,38 @@ def check_gflag(pak_path: str) -> tuple[list[str], list[int]]:
 
 
 # ----------------------------------------------------------------- main ---
+def extract_replay_targets(pak_path: str) -> dict[int, str]:
+    import kcap
+    import parse_txt
+    from build_cfg import _read_pak_entry, decode_entry_insns, parse_bnr_header
+
+    with open(pak_path, "rb") as f:
+        pak = f.read()
+    entries = {entry.name: entry for entry in kcap.read_index(pak)
+               if not entry.is_folder}
+    code = _read_pak_entry(pak, entries["9999.bnr"])
+    tokens = parse_txt.split_tokens(_read_pak_entry(pak, entries["9999.txt"]))
+    sections, _ = parse_bnr_header(code)
+    start = dict(sections)[0]
+    end = min((offset for _, offset in sections if offset > start), default=len(code))
+    statements = dict(decode_entry_insns(code, start, end))
+    switch = statements.get(0x7B0)
+    if not switch or switch[0] != "SWITCH":
+        raise ValueError("Missing replay switch in 9999.bnr entry 0")
+    targets = {}
+    for offset, selector in switch[1]:
+        if not selector:
+            continue
+        token = statements.get(offset + 8)
+        if (selector in targets or statements.get(offset) != (6, 30)
+                or not token or token[0] != 3 or token[1] >= len(tokens)
+                or statements.get(offset + 16) != ("PUSH", 3, 0)
+                or statements.get(offset + 28) != (4, 0)):
+            raise ValueError(f"Unsupported replay case {selector} at {offset:#x}")
+        targets[selector] = tokens[token[1]]
+    return targets
+
+
 def build_table(exe_path: str, flow_path: str | None = None,
                 pak_path: str | None = None) -> tuple[dict, list[str]]:
     with open(exe_path, "rb") as f:
@@ -409,6 +441,7 @@ def build_table(exe_path: str, flow_path: str | None = None,
                       "bit k (1<<k) = option k+1 taken at least once",
         },
         "cgRows": cg_rows,
+        "sceneReplayVersion": 1,
         "sceneSlots": SCENE_SLOTS,
         "endingSlots": {str(k): v[0] for k, v in sorted(ENDING_SLOTS.items())},
         "endingSlotsConfidence": {str(k): v[1]
@@ -444,6 +477,12 @@ def build_table(exe_path: str, flow_path: str | None = None,
         gflag_problems, alias_slots = check_gflag(pak_path)
         problems += gflag_problems
         table["gflagAliasSlots"] = alias_slots
+        expected = {row["replay"]: row["script"] for row in SCENE_SLOTS}
+        try:
+            if extract_replay_targets(pak_path) != expected:
+                problems.append("sceneSlots differs from the native replay switch")
+        except (KeyError, ValueError) as err:
+            problems.append(f"Cannot verify native replay switch: {err}")
     return table, problems
 
 

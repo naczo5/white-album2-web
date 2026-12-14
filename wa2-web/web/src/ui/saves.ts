@@ -84,9 +84,6 @@ export interface SaveHooks {
   loadNativePos?: () => Promise<NativePosData | null>;
   /** Called after an import/removal so callers can repaint and re-sync. */
   onProfileChange?(p: SysProfile | null): void;
-  /** Optional autosave override for full-backup export (used during detached
-   * scene replays so the pre-replay autosave is backed up instead). */
-  getAutosaveForBackup?: () => SaveData | null | undefined;
   /** Called after a full backup is written to storage so callers can sync
    * live profile, read set, settings, and in-memory autosave without leaving
    * the Save / Load screen. */
@@ -725,7 +722,6 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     exportFullBackupAction({
       demo: h.demo,
       profile,
-      autosaveOverride: h.getAutosaveForBackup?.(),
       notify: h.notify,
     });
     renderSaves(el, { ...h, profile });
@@ -740,7 +736,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   );
   el.querySelectorAll("[data-save]").forEach((b) =>
     b.addEventListener("click", () => {
-      const ok = writeSlot(storage, Number((b as HTMLElement).dataset.save), h.save);
+      const ok = writeSlot(storage, Number((b as HTMLElement).dataset.save), h.save, { replay: h.router.replay });
       h.notify(ok ? "Saved to slot." : "Browser storage is full or unavailable; slot was not saved.");
       renderSaves(el, h);
     }),

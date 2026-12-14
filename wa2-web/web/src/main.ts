@@ -2,7 +2,6 @@ import { loadManifest, voiceUrl, voiceUrlByKey } from "./engine/assets";
 import { Router, chapterOfScript, isExtraScenario } from "./engine/router";
 import {
   clampFont,
-  deserialize,
   formatBytes,
   getBrowserStorage,
   newSave,
@@ -11,7 +10,6 @@ import {
   readQuicksave,
   readStoredSettings,
   setSaveNamespace,
-  storageKey,
   writeAutosave,
   writeProfile,
   writeQuicksave,
@@ -177,68 +175,15 @@ function markTranslationPicked(): void {
   writeStoredSettings(getBrowserStorage(), { translationPicked: true });
 }
 
-/** Scene replay is a detached preview: the reader still autosaves BGM and
- * advances, but the player's real autosave must survive the detour. Keep the
- * pre-replay bytes and put them back when the replay ends (or on unload). */
-let replayGuardActive = false;
-let replayAutosaveKey: string | null = null;
-let replayAutosaveRaw: string | null = null;
-/** The in-memory run the replay detached from. Restoring only localStorage
- * left `save` pointing at the replay, so Title → Continue resumed the
- * preview and its next advance overwrote the restored autosave. */
+/** Scene replay uses a detached run and never writes an ordinary save. */
 let replaySaveSnapshot: SaveData | null = null;
 
-function beginReplayAutosaveGuard(): void {
-  if (replayGuardActive) return;
-  replayGuardActive = true;
-  replaySaveSnapshot = save;
-  try {
-    replayAutosaveKey = storageKey("autosave");
-    replayAutosaveRaw = localStorage.getItem(replayAutosaveKey);
-  } catch {
-    replayAutosaveKey = null;
-    replayAutosaveRaw = null;
-  }
-}
-
-/** Discard the guard, optionally restoring the pre-replay autosave.
- * `restore = false` is used when a real save/new game replaces the replay. */
-function endReplayAutosaveGuard(restore = true): void {
-  if (!replayGuardActive) return;
-  replayGuardActive = false;
-  const key = replayAutosaveKey;
-  const raw = replayAutosaveRaw;
+function endReplay(restore = true): void {
   const snapshot = replaySaveSnapshot;
-  replayAutosaveKey = null;
-  replayAutosaveRaw = null;
+  if (!snapshot) return;
   replaySaveSnapshot = null;
   router.setReplay(0);
-  if (!restore) return;
-  try {
-    if (key) {
-      if (raw === null) localStorage.removeItem(key);
-      else localStorage.setItem(key, raw);
-    }
-  } catch {
-    /* storage unavailable: there is nothing durable to restore */
-  }
-  // Restore the live object too, not just the stored bytes: the title's
-  // Continue path renders `save` directly.
-  save = snapshot ?? readAutosave(getBrowserStorage()) ?? freshStart();
-}
-
-/** Real autosave to include in a full backup: during a detached scene replay,
- * return the pre-replay autosave instead of the temporary replay preview. */
-function getAutosaveForBackup(): SaveData | null | undefined {
-  if (!replayGuardActive) return undefined;
-  if (replayAutosaveRaw) {
-    try {
-      return deserialize(replayAutosaveRaw);
-    } catch {
-      /* fall through to snapshot */
-    }
-  }
-  return replaySaveSnapshot;
+  if (restore) save = snapshot;
 }
 
 /** Re-sync live in-memory state (profile, read set, settings, autosave) after
@@ -247,7 +192,7 @@ function handleBackupRestored(
   backup: FullBackupData,
   _result: RestoreBackupResult,
 ): BackupRestoredInfo {
-  endReplayAutosaveGuard(false);
+  endReplay(false);
 
   // Sync live global profile and router flags.
   const storage = getBrowserStorage();
@@ -715,15 +660,13 @@ async function boot(): Promise<void> {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) releaseSkipOnBackground();
   });
-  // A reload mid-replay must not leave the preview in the Continue slot.
-  window.addEventListener("pagehide", () => endReplayAutosaveGuard());
   setReaderLive(screen === "read");
 }
 
 /** Start a fresh run. Shared by the title menu, the translation chooser and
  * the post-reload handoff (a translation change reloads the page). */
 function beginNewGame(): void {
-  endReplayAutosaveGuard(false);
+  endReplay(false);
   save = freshStart();
   save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
   writeAutosave(getBrowserStorage(), save);
@@ -819,6 +762,7 @@ function notify(msg: string): void {
 
 /** Shared load path for slots, autosave, quick save and native imports. */
 function loadSaveIntoGame(next: SaveData): void {
+  if (router.replay) return;
   const sc = router.scripts.get(next.position.script);
   if (!sc) {
     notify(`Save points at unknown script ${next.position.script}; refusing.`);
@@ -828,9 +772,6 @@ function loadSaveIntoGame(next: SaveData): void {
     notify(`Save position ${next.position.script}:${next.position.event} is past this build; refusing.`);
     return;
   }
-  // A loaded save owns the autosave from here on; never restore the replay's
-  // pre-detour snapshot over it.
-  endReplayAutosaveGuard(false);
   save = next;
   if (!save.flags.cfg || save.flags.cfg.script !== save.position.script) {
     save.position = router.seek(save.position, save.flags, save.picks);
@@ -851,11 +792,13 @@ function loadSaveIntoGame(next: SaveData): void {
 }
 
 function quickSave(): void {
-  if (writeQuicksave(getBrowserStorage(), save)) notify("Quick saved.");
+  if (router.replay) return;
+  if (writeQuicksave(getBrowserStorage(), save, { replay: router.replay })) notify("Quick saved.");
   else notify("Browser storage is full or unavailable; quick save failed.");
 }
 
 function quickLoad(): void {
+  if (router.replay) return;
   const q = readQuicksave(getBrowserStorage());
   if (!q) {
     notify("No quick save yet.");
@@ -986,14 +929,13 @@ function pwaInstallBlock(): string {
  * so nothing keeps advancing or playing behind a menu. Entering the reader
  * restores the mix and re-syncs BGM from the save. */
 function go(next: Screen): void {
+  if (router.replay && next === "saves") return;
+  if (next === "title" || next === "extras") endReplay();
   // Extras music and backlog voice previews share one element; never let a
   // menu clip keep playing behind the reader or the title.
   if (next !== screen) stopPreviewAudio();
   const leavingRead = screen === "read" && next !== "read";
   if (leavingRead) {
-    // Title/Extras end a scene replay; overlay screens (log, saves, chart,
-    // guide, settings) return to it, so their own save paths clear the guard.
-    if (next === "title" || next === "extras") endReplayAutosaveGuard();
     pauseReader();
     resetSkip();
     clearSkipFlags();
@@ -1139,7 +1081,7 @@ function render(): void {
       hideUnrevealed: settings.hideUnrevealed,
       profile,
       onJump: (script) => {
-        endReplayAutosaveGuard(false);
+        endReplay(false);
         save = newSave("debug", { script, event: 0 });
         save.visited.push(script);
         save.position = router.seek(save.position, save.flags, save.picks);
@@ -1178,6 +1120,9 @@ function render(): void {
       profile,
       cgRows: data.sysSlots.cgRows,
       sceneSlots: data.sysSlots.sceneSlots,
+      replayAvailable: scene => data.sysSlots.sceneReplayVersion === 1 &&
+        Number.isInteger(scene.replay) && scene.replay >= 1 && scene.replay <= 24 &&
+        !!data.cfg?.scripts[scene.script]?.["0"] && router.scripts.has(scene.script),
       settings: { dev: settings.dev, bgmVol: settings.bgmVol },
       onReplay: (scene, replayMode) => {
         if (!router.scripts.has(scene.script)) {
@@ -1188,15 +1133,12 @@ function render(): void {
           notify("Scene replay needs compiled replay data from this pack.");
           return;
         }
-        // Replay is a detached preview: keep the real autosave bytes and
-        // restore them when the replay ends (the reader still autosaves its
-        // own BGM/advance state in the meantime).
         // The native 9999.bnr switch maps this 1-based selector to this
         // script at entry 0. Start at that proven target directly while
         // keeping the exact selector for GetReplayMode() and replay guards.
         if (scene.replay !== replayMode) return;
         router.setReplay(replayMode);
-        beginReplayAutosaveGuard();
+        replaySaveSnapshot = save;
         save = newSave(`replay-${scene.cg}`, { script: scene.script, event: 0 });
         save.position = router.seek(save.position, save.flags, save.picks);
         save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
@@ -1243,7 +1185,7 @@ function render(): void {
       const b = document.createElement("button");
       b.textContent = `Extra scenario ${id}`;
       b.onclick = () => {
-        endReplayAutosaveGuard(false);
+        endReplay(false);
         save = newSave(`special-${id}`, { script: id, event: 0 });
         save.visited.push(id);
         save.position = router.seek(save.position, save.flags, save.picks);
@@ -1280,7 +1222,6 @@ function render(): void {
         return np;
       },
       dev: settings.dev,
-      getAutosaveForBackup,
       onBackupRestored: handleBackupRestored,
       onProfileChange: (p) => {
         profile = p;
@@ -1586,16 +1527,17 @@ function render(): void {
       exportFullBackupAction({
         demo: data.demo,
         profile,
-        autosaveOverride: getAutosaveForBackup(),
         notify,
       });
     });
     const setImp = app.querySelector("#set-backup-imp") as HTMLInputElement | null;
-    app.querySelector("#set-backup-imp-trigger")?.addEventListener("click", () => setImp?.click());
+    const importButton = app.querySelector<HTMLButtonElement>("#set-backup-imp-trigger");
+    if (importButton) importButton.disabled = router.replay !== 0;
+    importButton?.addEventListener("click", () => { if (!router.replay) setImp?.click(); });
     setImp?.addEventListener("change", () => {
       const f = setImp.files?.[0];
       setImp.value = "";
-      if (!f) return;
+      if (!f || router.replay) return;
       handleJsonImportFile(
         f,
         {

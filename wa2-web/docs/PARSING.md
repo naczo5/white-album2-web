@@ -626,7 +626,7 @@ The samples used for this map were user-supplied and are not committed.
     save shows values `2/3/7` in that band, i.e. multi-bit option history.
     `nodeIdx` is the zero-based group passed by `SetSelect(nodeIdx)`, not an
     option number. `build_cfg.py` preserves it on each `choice` op. In the
-    installed `script.pak` corpus, all 33 choices across the 23 indexed
+    installed `script.pak` corpus, all 32 choices across the 23 indexed
     scripts use groups `0..N-1` in script/event order (the largest group is
     2 in 3013); this is why the Sys.sav importer can join the band back to
     `flow.json` nodes by their sorted event order. Runtime picks OR
@@ -655,7 +655,7 @@ The samples used for this map were user-supplied and are not committed.
     the 0x1000-byte block).
 
   - **Scene replay dispatch**: installed `script.pak` `9999.bnr` entry `0`
-    has a `SWITCH` at entry-relative byte offset `0x7b0` over `GetReplayMode()`
+    has a `SWITCH` at archive-member byte offset `0x7b0` over `GetReplayMode()`
     values `0..24`. Cases `1..24` each issue `SLoad(script, 0)`; the local
     `9999.txt` token references resolve those targets to the replay scripts
     recorded as `sceneSlots[].script` in the same order. Replay mode is the
@@ -663,9 +663,9 @@ The samples used for this map were user-supplied and are not committed.
     nonzero value before `GoTitle()` at replay-segment boundaries. The web
     Extras screen starts the case's proven script at entry 0, passes the full
     selector to `GetReplayMode()`, restricts choices to options already in
-    choice history, then returns to Extras when CFG reaches `GoTitle`. Packs
-    without compiled CFG cannot prove those boundaries, so scene replay is
-    disabled for those packs instead of running past the selected scene.
+    choice history, then returns to Extras when CFG reaches `GoTitle`.
+    Replay runs cannot write autosaves, quicksaves, or manual slots. Packs
+    need both the verified replay map and compiled CFG to enable scene replay.
 
   The slot saves do not contain this read/choice profile, so importing it
   means reading `Sys.sav`. Consumed through the `sysSlots` bundle key;

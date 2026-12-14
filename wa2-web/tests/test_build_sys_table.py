@@ -177,24 +177,24 @@ def test_committed_scene_slots_match_replay_dispatch_order():
     # script are pinned against the local 9999.bnr entry-0 SWITCH at 0x7b0;
     # cases 1..24 SLoad these script ids at entry 0.
     expected = [
-        (1, 101700, 0, "2031", 80),
+        (1, 101700, 0, "1012_030_2", 80),
         (2, 200800, 1, "2031", 300),
         (3, 201200, 1, "2031", 301),
-        (4, 201700, 1, "2312", 302),
-        (5, 202200, 1, "2313", 303),
+        (4, 201700, 1, "2031", 302),
+        (5, 202200, 1, "2312", 303),
         (6, 202400, 1, "2313", 304),
-        (7, 202700, 1, "2401", 305),
-        (8, 203400, 1, "2402", 306),
+        (7, 202700, 1, "2313", 305),
+        (8, 203400, 1, "2401", 306),
         (9, 203500, 1, "2402", 307),
-        (10, 203800, 1, "2504", 308),
-        (11, 204900, 1, "2507", 309),
-        (12, 205100, 1, "2511", 310),
-        (13, 205300, 1, "2513", 311),
-        (14, 205500, 1, "3001", 312),
-        (15, 205900, 2, "3015", 313),
-        (16, 206500, 2, "3210", 314),
-        (17, 208400, 2, "3901", 315),
-        (18, 207003, 2, "3902", 316),
+        (10, 203800, 1, "2402", 308),
+        (11, 204900, 1, "2504", 309),
+        (12, 205100, 1, "2507", 310),
+        (13, 205300, 1, "2511", 311),
+        (14, 205500, 1, "2513", 312),
+        (15, 205900, 2, "3001", 313),
+        (16, 206500, 2, "3015", 314),
+        (17, 208400, 2, "3210", 315),
+        (18, 207003, 2, "3901", 316),
         (19, 209800, 2, "3902", 317),
         (20, 209900, 2, "3902", 318),
         (21, 210200, 2, "3904", 319),
@@ -207,6 +207,17 @@ def test_committed_scene_slots_match_replay_dispatch_order():
     rows = table["sceneSlots"]
     assert [(r["replay"], r["cg"], r["chapter"], r["script"], r["flag"])
             for r in rows] == expected
+
+
+def test_scene_slots_match_native_switch():
+    pak = os.environ.get("WA2_SCRIPT_PAK") or os.path.join(
+        HERE, "..", "..", ".cache", "game", "script.pak")
+    if not os.path.isfile(pak):
+        pytest.skip("BYOA script.pak not present")
+    with open(os.path.join(DATA, "sys-slots.json"), encoding="utf-8") as f:
+        table = json.load(f)
+    assert bst.extract_replay_targets(pak) == {
+        row["replay"]: row["script"] for row in table["sceneSlots"]}
 
 
 # -------------------------------------------------------- real WA2.exe ---
