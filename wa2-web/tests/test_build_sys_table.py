@@ -172,40 +172,40 @@ def test_gate_slots_include_ending_clear_flags():
     assert bst.GATE_SLOTS["reservedSlot99"] == 99
 
 
-def test_committed_scene_slots_are_24_peer_rows():
-    # Exact peer table (galhack/WhiteAlbum2_iOS Wa2Def.SceneSlots,
-    # Apache-2.0 functional ids). Pin every tuple so a transcription error
-    # in cg/chapter/script/flag cannot slip through a length-only check.
+def test_committed_scene_slots_match_replay_dispatch_order():
+    # CG/chapter/flag values are the peer's functional table. Replay mode and
+    # script are pinned against the local 9999.bnr entry-0 SWITCH at 0x7b0;
+    # cases 1..24 SLoad these script ids at entry 0.
     expected = [
-        (101700, 0, "2031", 80),
-        (200800, 1, "2031", 300),
-        (201200, 1, "2031", 301),
-        (201700, 1, "2312", 302),
-        (202200, 1, "2314", 303),
-        (202400, 1, "2314", 304),
-        (202700, 1, "2401", 305),
-        (203400, 1, "2402", 306),
-        (203500, 1, "2402", 307),
-        (203800, 1, "2504", 308),
-        (204900, 1, "2507", 309),
-        (205100, 1, "2511", 310),
-        (205300, 1, "2513", 311),
-        (205500, 1, "3002", 312),
-        (205900, 2, "3016", 313),
-        (206500, 2, "2031", 314),
-        (208400, 2, "3211", 315),
-        (207003, 2, "3902", 316),
-        (209800, 2, "3902", 317),
-        (209900, 2, "3902", 318),
-        (210200, 2, "3904", 319),
-        (210500, 2, "3906", 320),
-        (210600, 2, "3908", 321),
-        (210800, 2, "3908", 322),
+        (1, 101700, 0, "2031", 80),
+        (2, 200800, 1, "2031", 300),
+        (3, 201200, 1, "2031", 301),
+        (4, 201700, 1, "2312", 302),
+        (5, 202200, 1, "2313", 303),
+        (6, 202400, 1, "2313", 304),
+        (7, 202700, 1, "2401", 305),
+        (8, 203400, 1, "2402", 306),
+        (9, 203500, 1, "2402", 307),
+        (10, 203800, 1, "2504", 308),
+        (11, 204900, 1, "2507", 309),
+        (12, 205100, 1, "2511", 310),
+        (13, 205300, 1, "2513", 311),
+        (14, 205500, 1, "3001", 312),
+        (15, 205900, 2, "3015", 313),
+        (16, 206500, 2, "3210", 314),
+        (17, 208400, 2, "3901", 315),
+        (18, 207003, 2, "3902", 316),
+        (19, 209800, 2, "3902", 317),
+        (20, 209900, 2, "3902", 318),
+        (21, 210200, 2, "3904", 319),
+        (22, 210500, 2, "3906", 320),
+        (23, 210600, 2, "3907", 321),
+        (24, 210800, 2, "3907", 322),
     ]
     with open(os.path.join(DATA, "sys-slots.json"), encoding="utf-8") as f:
         table = json.load(f)
     rows = table["sceneSlots"]
-    assert [(r["cg"], r["chapter"], r["script"], r["flag"])
+    assert [(r["replay"], r["cg"], r["chapter"], r["script"], r["flag"])
             for r in rows] == expected
 
 

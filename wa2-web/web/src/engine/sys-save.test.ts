@@ -183,6 +183,15 @@ describe("buildSysProfile", () => {
     expect(profile.seenPicks).toEqual({ "1002-1": [1, 2] });
   });
 
+  it("uses base + 4*choice-script index + SetSelect group for imported history", () => {
+    const t = table();
+    t.choiceTable.scriptIds = ["1001", "1002"];
+    const buf = blankSys();
+    setFlag(buf, 905, 0b10); // scriptIdx=1, group/nodeIdx=1
+    const { profile } = buildSysProfile(parseSysSave(ab(buf), t)!, t, router(), FLOW);
+    expect(profile.seenPicks).toEqual({ "1002-3": [2] });
+  });
+
   it("does not infer movie zero from the prologue scene flag", () => {
     const t = table();
     const buf = blankSys();

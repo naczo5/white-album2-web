@@ -212,6 +212,7 @@ function endReplayAutosaveGuard(restore = true): void {
   replayAutosaveKey = null;
   replayAutosaveRaw = null;
   replaySaveSnapshot = null;
+  router.setReplay(0);
   if (!restore) return;
   try {
     if (key) {
@@ -252,6 +253,7 @@ function handleBackupRestored(
   const storage = getBrowserStorage();
   profile = readProfile(storage) ?? backup.profile;
   router.setProfileGameFlags(profile?.gameFlags);
+  router.setProfileChoiceHistory(profile?.seenPicks);
 
   // Sync live skip-read set (replace cache so pre-restore lines do not linger).
   const mergedRead = new Set<string>(backup.readKeys);
@@ -415,6 +417,20 @@ function recordGameFlag(id: number, val: number): void {
   router.setProfileGameFlags(p.gameFlags);
 }
 
+/** Choice history is shared progress, matching the native 900+ GFlag band.
+ * Per-run masks are written by CFG pickCfg into SaveData.flags.gflags; this
+ * profile copy keeps the history available to new runs and Extras. */
+function recordChoiceHistory(script: string, event: number, option: number): void {
+  if (router.replay !== 0 || !Number.isInteger(option) || option < 1) return;
+  const p = ensureProfile();
+  const id = `${script}-${event}`;
+  const old = p.seenPicks[id] ?? [];
+  if (old.includes(option)) return;
+  p.seenPicks = { ...p.seenPicks, [id]: [...old, option].sort((a, b) => a - b) };
+  writeProfile(getBrowserStorage(), p);
+  router.setProfileChoiceHistory(p.seenPicks);
+}
+
 /** Gallery unlock for a shown grp/v overlay. `h` CGs are stored as Region B
  * part 1 (`1_000_000 + cgId`), matching `SysProfile.cg`/`Sys.sav`. */
 function recordCg(id: number): void {
@@ -476,9 +492,14 @@ async function boot(): Promise<void> {
   router = new Router(data.scenarios, data.flow, data.links, data.terminals, {
     cfg: data.cfg,
     profileGameFlags: profile?.gameFlags,
+    profileChoiceHistory: profile?.seenPicks,
+    choiceTable: data.sysSlots?.choiceTable,
     endingSlots: data.sysSlots?.endingSlots,
     unlockAllChoices: settings.unlockAllChoices,
-    onGameFlag: recordGameFlag,
+    onGameFlag: (id, value) => {
+      if (router.replay === 0) recordGameFlag(id, value);
+    },
+    onChoiceHistory: (script, event, option) => recordChoiceHistory(script, event, option),
   });
   setScenarioLookup((script) => router.scripts.get(script));
   setBgmLookup((script) => data.bgm?.cues[script]);
@@ -863,6 +884,12 @@ const hooks = {
       toggleFullscreen();
       return;
     }
+    if (s === "title" && router.replay !== 0) {
+      router.setReplay(0);
+      backTo = "title";
+      go("extras");
+      return;
+    }
     backTo = screen;
     go(s as Screen);
   },
@@ -1152,14 +1179,23 @@ function render(): void {
       cgRows: data.sysSlots.cgRows,
       sceneSlots: data.sysSlots.sceneSlots,
       settings: { dev: settings.dev, bgmVol: settings.bgmVol },
-      onReplay: (scene) => {
+      onReplay: (scene, replayMode) => {
         if (!router.scripts.has(scene.script)) {
           notify("That replay scene is not in this build.");
+          return;
+        }
+        if (!data.cfg?.scripts[scene.script]?.["0"]) {
+          notify("Scene replay needs compiled replay data from this pack.");
           return;
         }
         // Replay is a detached preview: keep the real autosave bytes and
         // restore them when the replay ends (the reader still autosaves its
         // own BGM/advance state in the meantime).
+        // The native 9999.bnr switch maps this 1-based selector to this
+        // script at entry 0. Start at that proven target directly while
+        // keeping the exact selector for GetReplayMode() and replay guards.
+        if (scene.replay !== replayMode) return;
+        router.setReplay(replayMode);
         beginReplayAutosaveGuard();
         save = newSave(`replay-${scene.cg}`, { script: scene.script, event: 0 });
         save.position = router.seek(save.position, save.flags, save.picks);
@@ -1249,6 +1285,7 @@ function render(): void {
       onProfileChange: (p) => {
         profile = p;
         router.setProfileGameFlags(profile?.gameFlags);
+        router.setProfileChoiceHistory(profile?.seenPicks);
         if (applyProfileToRun(save, profile)) writeAutosave(getBrowserStorage(), save);
       },
       onLoad: loadSaveIntoGame,

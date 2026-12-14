@@ -198,7 +198,7 @@ export interface ExtrasHooks {
   /** Optional H-scene replay table; absent hides the Scenes tab. */
   sceneSlots?: readonly SceneSlot[];
   settings: { dev: boolean; bgmVol: number };
-  onReplay(scene: SceneSlot): void;
+  onReplay(scene: SceneSlot, replayMode: number): void;
 }
 
 export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
@@ -361,8 +361,9 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
       btn.addEventListener("click", () => {
         const scene = scenes[Number(btn.dataset.scene)];
         if (!scene || !sceneUnlocked(scene, h.profile)) return;
+        if (!Number.isInteger(scene.replay) || scene.replay < 1 || scene.replay > 24) return;
         stopPreviewAudio();
-        h.onReplay(scene);
+        h.onReplay(scene, scene.replay);
       });
     });
   };

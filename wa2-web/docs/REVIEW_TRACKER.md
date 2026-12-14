@@ -64,8 +64,8 @@ Columns:
 | VFX-4 | Screen Shake | medium | `(4,150)` filters to types `(1, 9)` (`decode_bnr.py:81,553`), dropping 5 type-0 shakes in `en_main` (plus JP types 12/13; `0x40d118` implements 0,1,2,9,12,13,14,15). `(4,231)` `SetShake2` (6 uses, incl. dialogue-box scope `0x100`/`0x200`) is undecoded. | pending | no | pending |
 | VFX-5 | Weather | low | `(4,173)/(4,174)` `flag2` (arg 4) is layer priority (`ds:0x52293c`, `scene_weather.cpp:131,136`), not ignored; `(4,175)` `ResetWeather` is instant instead of gradual retire (`weather.ts:167`); `scope==2` demotion not modelled (latent, 0 corpus uses); `code & 0xe00` flags dropped (1× `1539=0x603`). | pending | no | pending |
 | VFX-6 | Screen Shake | low | Duration sentinels (`0`=permanent until StopShake/EndMessage, `-1`/`-2`=15/30f) mishandled (`weather.ts:219-223`), and `(4,151)` `StopShake` unimplemented (0 corpus uses). | pending | no | pending |
-| RTG-1 | Choices / GFLAG | medium | Choice-history band `900+` (`900 + 4*scriptIdx + group`, bit `1<<k`, `scene_choices.cpp:17,45-46`) is read on Sys.sav import (`sys-save.ts:166-175`) but never written at runtime in `pickCfg` (`cfg-vm.ts:843`; `nodeIdx` unused). | yes | no | pending |
-| RTG-2 | Replay Mode | medium | `GetReplayMode` is dead (`setReplay` at `router.ts:213` has no callers; `replay` always `0`): ~14 `if (GetReplayMode()) → GoTitle` guards never fire and `available = enabled && (!replay || chosen)` (`scene_selection.cpp:45`) is missing, so Extras replays run past their scene. | yes | no | pending |
+| RTG-1 | Choices / GFLAG | medium | Choice-history band `900+` (`900 + 4*scriptIdx + group`, bit `1<<k`, `scene_choices.cpp:14,17,42-51`) was read on Sys.sav import (`sys-save.ts:162-173`) but never written at runtime. The installed corpus maps all 33 choices in the 23 indexed scripts to `SetSelect` groups in event order. Runtime now ORs the selected bit into the same save GFlag and the existing profile `seenPicks` field; address, import, profile round-trip/legacy/quota, and runtime mask tests pass. | yes | yes | pending |
+| RTG-2 | Replay Mode | medium | Native `script.pak` `9999.bnr` entry 0 dispatches selectors `1..24` to the corrected `sceneSlots[].script` at entry 0 (`SWITCH` byte offset `0x7b0`; targets resolved through local `9999.txt`). Extras now passes the exact 1-based selector into CFG; replay choices require both their native enabled condition and prior history, and CFG `GoTitle` returns to Extras. The preflight disables replay when compiled CFG is absent, since those packs cannot prove scene-end guards. | yes | partial | pending |
 | RTG-3 | Parity Gate | high | `check_bnr_choices.py` fails on `en_main.pak` (31/32, exits 1) because `3904`'s choice lives in `3904_2.bnr` (`build.py:397-401` calls without `--report`, `QA.md:22` claims 32/32). | yes | yes | yes |
 | RTG-4 | Fallback Routing | medium | `terminals.json` omits conditional hops (`2016→3901/3024`, `2402→2413`, `2020..2023→2025`), leaving 4–5 endings unreachable in cfg-less BYOA fallback. | pending | no | pending |
 | RTG-5 | Flow Metadata | low | `flow.json` `gated` display notes inverted/missing on 5 nodes (`2016-467`, `2018-548`, `2013-198`, `2024-84`, `2503-126`) and cfg-less `effects` diverge from bytecode (13 nodes use `"setsuna"` instead of `"s"`, `2017-239` `aff_if_mari` checks wrong flag, etc.); `check_flow.py` doesn't validate either field. | pending | no | pending |
@@ -97,3 +97,26 @@ Columns:
 | BG-6 | Color Grading | high | `(4,171)` `SetChromaMode` undecoded — **402 grayscale on/off statements** (199× `0`, 203× `255`, `scene_controls.cpp:25-29`); every monochrome flashback renders in full color. | yes | partial | pending |
 | BG-7 | Color Grading | medium | `(4,172)` `SetEffctMode` undecoded (408 statements; arg0 is `(3,N)` string-pool ref, `scene_controls.cpp:31-35`); `.txt` `.amp` token substitute loses the bak/char selector. | pending | no | pending |
 | BG-8 | Backdrops / Docs | low | Linear per-script `_update_tod` scan (`decode_bnr.py:111-125`, 21 scripts have bak before first `(4,170)`, 0 stems diverge today); 9-arg `_extract_img_args` heuristic fragility (3 10-push stmts); `arg10` wait flag ignored; `QA.md:229-233` contradicts `148` wipe (corroborates `146/148` wipe, `147/226` keep). | pending | no | pending |
+
+## RTG-1 / RTG-2 verification log (2026-12-14)
+
+- Static evidence: Android `engine/scene_choices.cpp` provides the ordered
+  23-script table, `900 + 4*scriptIdx + group`, and OR-ed zero-based ordinal
+  bits. The installed `script.pak` CFG corpus confirms 33 groups across those
+  scripts; `Sys.sav` corpus values in the band match the importer mapping.
+- Replay evidence: installed `script.pak` `9999.bnr` entry 0 has a `SWITCH`
+  at byte offset `0x7b0`; the local `9999.txt` references resolve its cases
+  1..24 to the exact script IDs now stored in `sceneSlots`, each at entry 0.
+  Native source confirms the 1-based replay selector and previously-chosen
+  choice restriction. No game or browser was launched.
+- Checks: `pytest tests/test_build_sys_table.py tests/test_build_cfg.py
+  tests/test_sys_sav.py -q` (24 passed, 11 skipped); full web `tsc --noEmit`,
+  Vitest (501 passed, 9 skipped), and `npm run build`; `build_flags.py`
+  confirmed 15/15 native pick flags, `build_sys_table.py` regenerated 24
+  scene slots; `check_flow.py` (32 nodes),
+  `check_bnr_choices.py` (32/32), and `simulate.py` `routers`, `first`, and
+  `special` (clean walks). Full pytest: 239 passed, 28 skipped, 1 unrelated
+  failure because `tests/test_pack_bundle.py` imports missing `assemble_pack`
+  (the repository contains `pack_bundle.py`). The supplied QA.md lives outside
+  this worktree, so this log is recorded here and the related opcode/source
+  evidence is in `PARSING.md`.

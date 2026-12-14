@@ -401,7 +401,7 @@ export interface SysSlotsTable {
   /** H-scene replay entries (numeric ids + script ids only): cgId, the
    * chapter 0/1/2, the scenario script to load, and the Region C unlock
    * flag. Extracted/peer-verified functional metadata, never game text. */
-  sceneSlots?: { cg: number; chapter: number; script: string; flag: number }[];
+  sceneSlots?: { replay: number; cg: number; chapter: number; script: string; flag: number }[];
   openItems?: string[];
 }
 

@@ -2280,147 +2280,171 @@
  ],
  "sceneSlots": [
   {
+   "replay": 1,
    "cg": 101700,
    "chapter": 0,
    "script": "2031",
    "flag": 80
   },
   {
+   "replay": 2,
    "cg": 200800,
    "chapter": 1,
    "script": "2031",
    "flag": 300
   },
   {
+   "replay": 3,
    "cg": 201200,
    "chapter": 1,
    "script": "2031",
    "flag": 301
   },
   {
+   "replay": 4,
    "cg": 201700,
    "chapter": 1,
    "script": "2312",
    "flag": 302
   },
   {
+   "replay": 5,
    "cg": 202200,
    "chapter": 1,
-   "script": "2314",
+   "script": "2313",
    "flag": 303
   },
   {
+   "replay": 6,
    "cg": 202400,
    "chapter": 1,
-   "script": "2314",
+   "script": "2313",
    "flag": 304
   },
   {
+   "replay": 7,
    "cg": 202700,
    "chapter": 1,
    "script": "2401",
    "flag": 305
   },
   {
+   "replay": 8,
    "cg": 203400,
    "chapter": 1,
    "script": "2402",
    "flag": 306
   },
   {
+   "replay": 9,
    "cg": 203500,
    "chapter": 1,
    "script": "2402",
    "flag": 307
   },
   {
+   "replay": 10,
    "cg": 203800,
    "chapter": 1,
    "script": "2504",
    "flag": 308
   },
   {
+   "replay": 11,
    "cg": 204900,
    "chapter": 1,
    "script": "2507",
    "flag": 309
   },
   {
+   "replay": 12,
    "cg": 205100,
    "chapter": 1,
    "script": "2511",
    "flag": 310
   },
   {
+   "replay": 13,
    "cg": 205300,
    "chapter": 1,
    "script": "2513",
    "flag": 311
   },
   {
+   "replay": 14,
    "cg": 205500,
    "chapter": 1,
-   "script": "3002",
+   "script": "3001",
    "flag": 312
   },
   {
+   "replay": 15,
    "cg": 205900,
    "chapter": 2,
-   "script": "3016",
+   "script": "3015",
    "flag": 313
   },
   {
+   "replay": 16,
    "cg": 206500,
    "chapter": 2,
-   "script": "2031",
+   "script": "3210",
    "flag": 314
   },
   {
+   "replay": 17,
    "cg": 208400,
    "chapter": 2,
-   "script": "3211",
+   "script": "3901",
    "flag": 315
   },
   {
+   "replay": 18,
    "cg": 207003,
    "chapter": 2,
    "script": "3902",
    "flag": 316
   },
   {
+   "replay": 19,
    "cg": 209800,
    "chapter": 2,
    "script": "3902",
    "flag": 317
   },
   {
+   "replay": 20,
    "cg": 209900,
    "chapter": 2,
    "script": "3902",
    "flag": 318
   },
   {
+   "replay": 21,
    "cg": 210200,
    "chapter": 2,
    "script": "3904",
    "flag": 319
   },
   {
+   "replay": 22,
    "cg": 210500,
    "chapter": 2,
    "script": "3906",
    "flag": 320
   },
   {
+   "replay": 23,
    "cg": 210600,
    "chapter": 2,
-   "script": "3908",
+   "script": "3907",
    "flag": 321
   },
   {
+   "replay": 24,
    "cg": 210800,
    "chapter": 2,
-   "script": "3908",
+   "script": "3907",
    "flag": 322
   }
  ],

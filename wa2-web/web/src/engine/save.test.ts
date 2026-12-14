@@ -326,7 +326,7 @@ describe("saves", () => {
   it("round-trips flags.g, flags.gflags, and flags.cfg with callStack cleanly", () => {
     const s = newSave("Haruki", { script: "1012_030_2", event: 4 });
     s.flags.g = [0, 0, 0, 0, 0, 7, 1, 5];
-    s.flags.gflags = { "0": 1, "21": 1 };
+    s.flags.gflags = { "0": 1, "21": 1, "902": 3 };
     s.flags.cfg = {
       script: "1012_030_2",
       entry: "10",
@@ -348,7 +348,7 @@ describe("saves", () => {
     };
     const back = deserialize(serialize(s));
     expect(back.flags.g).toEqual([0, 0, 0, 0, 0, 7, 1, 5]);
-    expect(back.flags.gflags).toEqual({ "0": 1, "21": 1 });
+    expect(back.flags.gflags).toEqual({ "0": 1, "21": 1, "902": 3 });
     expect(back.flags.cfg).toEqual(s.flags.cfg);
   });
 
@@ -386,6 +386,45 @@ describe("saves", () => {
       gameFlags: { "0": 1, "bad": "nope", "2": 3.5 },
     }));
     expect(readProfile(storage)?.gameFlags).toEqual({ "0": 1 });
+  });
+
+  it("round-trips choice history under the existing profile key and tolerates quota errors", async () => {
+    const { readProfile, setSaveNamespace, writeProfile } = await import("./save");
+    setSaveNamespace("");
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() { return store.size; },
+    } as Storage;
+    const p: SysProfile = {
+      version: 1,
+      importedAt: "2026-12-14T00:00:00.000Z",
+      readKeys: [], visited: [], endings: [],
+      seenPicks: { "2019-1484": [1, 3] },
+      cg: [], music: [], movies: [], ero: [], gates: {},
+    };
+    expect(writeProfile(storage, p)).toBe(true);
+    expect(store.has("wa2web.profile")).toBe(true);
+    expect(readProfile(storage)?.seenPicks).toEqual({ "2019-1484": [1, 3] });
+
+    // Older v1 profiles without choice history still load with an empty map.
+    store.set("wa2web.profile", JSON.stringify({ version: 1, importedAt: "legacy" }));
+    expect(readProfile(storage)?.seenPicks).toEqual({});
+
+    const denied = {
+      getItem: () => null,
+      setItem: () => { throw new Error("QuotaExceededError"); },
+      removeItem: () => undefined,
+      clear: () => undefined,
+      key: () => null,
+      get length() { return 0; },
+    } as unknown as Storage;
+    expect(writeProfile(denied, p)).toBe(false);
+    expect(readProfile(denied)).toBeNull();
   });
 
   it("hardens deserialize against malformed non-object payloads while preserving legacy saves", () => {

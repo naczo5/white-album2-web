@@ -105,13 +105,28 @@ export interface EvalContext {
   replay?: number;
 }
 
+export type ChoiceHistoryTable = {
+  scriptIds: string[];
+  base: number;
+  stride: number;
+};
+
 export interface CfgExecOptions {
   profileGameFlags?: Record<string, number>;
+  profileChoiceHistory?: Record<string, number[]>;
+  choiceTable?: ChoiceHistoryTable;
   endingSlots?: Record<string, string>;
   terminals?: TerminalsData["terminals"];
   replay?: number;
   unlockAll?: boolean;
   onGameFlag?: (id: number, val: number) => void;
+  onChoiceHistory?: (
+    script: string,
+    event: number,
+    option: number,
+    flag: number | null,
+    value: number,
+  ) => void;
   picks?: Record<string, number>;
   preserveG?: boolean;
 }
@@ -121,6 +136,47 @@ export interface CfgStepResult {
   ended: boolean;
   ending?: string;
   unlockedEndings: string[];
+}
+
+/** Native Sys.sav choice-history address: base + 4*script index + SetSelect group.
+ * A missing script/group means this pack has no proven address for the node. */
+export function choiceHistoryFlag(
+  script: string,
+  group: number,
+  table?: ChoiceHistoryTable,
+): number | null {
+  if (
+    !table || !Number.isInteger(table.base) || table.base < 0 ||
+    !Number.isInteger(table.stride) || table.stride <= 0 ||
+    !Number.isInteger(group) || group < 0 || group >= table.stride
+  ) return null;
+  const scriptIdx = table.scriptIds.indexOf(script);
+  if (scriptIdx < 0) return null;
+  const flag = table.base + table.stride * scriptIdx + group;
+  return Number.isInteger(flag) && flag >= 0 && flag < 1024 ? flag : null;
+}
+
+function choiceHistoryValue(
+  script: string,
+  event: number,
+  group: number,
+  flags: Flags,
+  opts: CfgExecOptions,
+): number {
+  const nodeId = `${script}-${event}`;
+  const picks = opts.profileChoiceHistory?.[nodeId] ?? [];
+  let value = picks.reduce(
+    (mask, n) => Number.isInteger(n) && n >= 1 && n <= 31
+      ? mask | (1 << (n - 1))
+      : mask,
+    0,
+  );
+  const flag = choiceHistoryFlag(script, group, opts.choiceTable);
+  if (flag !== null) {
+    value |= flags.gflags?.[String(flag)] ?? 0;
+    value |= opts.profileGameFlags?.[String(flag)] ?? 0;
+  }
+  return value >>> 0;
 }
 
 export interface CfgPickResult {
@@ -180,7 +236,7 @@ export function evalExpr(expr: CfgExpr, ctx: EvalContext): number {
       return getGameFlag(fid, ctx.gflags, ctx.profileGameFlags);
     }
     case "replay":
-      return ctx.replay ? 1 : 0;
+      return ctx.replay ?? 0;
     case "un": {
       const v = evalExpr(expr.x, ctx);
       if (expr.op === "!") return v ? 0 : 1;
@@ -775,13 +831,18 @@ export function choiceOptionsAt(
     replay: opts.replay ?? 0,
   };
 
+  const history = choiceHistoryValue(pos.script, pos.event, choiceOp.nodeIdx, flags, opts);
   return choiceOp.options.map((o: CfgChoiceOption) => {
     const fid = evalExpr(o.flagId, ctx);
     const fv = getGameFlag(fid, flags.gflags, opts.profileGameFlags);
     const cmpVal = evalExpr(o.cmp, ctx);
     const rawUnlocked = fv === cmpVal;
-    const unlocked = opts.unlockAll ? true : rawUnlocked;
-    const visible = unlocked || o.showWhenLocked;
+    // Native replay selection still honors the option's flag condition; the
+    // web-only dev unlock override applies only outside replay.
+    const enabled = opts.replay ? rawUnlocked : opts.unlockAll === true || rawUnlocked;
+    const previouslyChosen = (history & (1 << (o.n - 1))) !== 0;
+    const unlocked = enabled && (!opts.replay || previouslyChosen);
+    const visible = enabled || o.showWhenLocked;
     return { n: o.n, unlocked, visible, rawUnlocked };
   });
 }
@@ -836,6 +897,15 @@ export function pickCfg(
   if (!optState.unlocked) {
     throw new Error(`option ${n} is locked at ${pos.script}:${pos.event}`);
   }
+
+  // The PC engine stores choice history in Region C at
+  // 900 + 4*scriptIdx + SetSelect group. Its value is an OR-ed bitmask where
+  // bit (n - 1) records that 1-based option n was ever accepted.
+  const historyFlag = choiceHistoryFlag(state.script, cur.nodeIdx, opts.choiceTable);
+  const historyValue = choiceHistoryValue(state.script, cur.ev, cur.nodeIdx, flags, opts);
+  const nextHistory = (historyValue | (1 << (n - 1))) >>> 0;
+  if (historyFlag !== null) setGameFlag(historyFlag, nextHistory, flags);
+  opts.onChoiceHistory?.(state.script, cur.ev, n, historyFlag, nextHistory);
 
   // Consume the choice op and store the 1-based pick into its target L variable.
   state.pcStack[state.pcStack.length - 1]!.idx += 1;

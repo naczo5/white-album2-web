@@ -81,7 +81,7 @@ describe("music band unlock checks", () => {
 });
 
 describe("scene replay unlock checks", () => {
-  const scene: SceneSlot = { cg: 200100, chapter: 1, script: "synthetic_1", flag: 310 };
+  const scene: SceneSlot = { replay: 11, cg: 200100, chapter: 1, script: "synthetic_1", flag: 310 };
 
   it("unlocks via the gallery CG id", () => {
     expect(sceneUnlocked(scene, profile({ cg: [200100] }))).toBe(true);
@@ -100,6 +100,7 @@ describe("scene replay unlock checks", () => {
   it("stays locked without a profile", () => {
     expect(sceneUnlocked(scene, null)).toBe(false);
   });
+
 });
 
 describe("CG chapter and image candidate generation", () => {
