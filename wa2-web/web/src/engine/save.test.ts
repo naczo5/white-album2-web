@@ -459,7 +459,7 @@ describe("saves", () => {
     const quick = { ...newSave("QuickRun", { script: "2020", event: 10 }), updatedAt: "2026-10-02T11:22:33.000Z" };
     const slot0 = { ...newSave("SlotZero", { script: "1001", event: 3 }), updatedAt: "2026-09-15T08:00:00.000Z" };
     const slot4 = { ...newSave("SlotFour", { script: "3016", event: 500 }), updatedAt: "2026-10-05T19:30:00.000Z" };
-    slot4.bgm = { track: 17 };
+    slot4.bgm = { track: 17, vol: 40 };
     slot4.flags.g = [0, 1, 2];
     slot4.flags.gflags = { "21": 1 };
     writeAutosave(srcStorage, auto, { preserveUpdatedAt: true });
@@ -567,7 +567,7 @@ describe("saves", () => {
     expect(readQuicksave(dstStorage)?.updatedAt).toBe("2026-10-02T11:22:33.000Z");
     expect(readSlot(dstStorage, 0)?.updatedAt).toBe("2026-09-15T08:00:00.000Z");
     expect(readSlot(dstStorage, 4)?.updatedAt).toBe("2026-10-05T19:30:00.000Z");
-    expect(readSlot(dstStorage, 4)?.bgm).toEqual({ track: 17 });
+    expect(readSlot(dstStorage, 4)?.bgm).toEqual({ track: 17, vol: 40 });
     expect(readSlot(dstStorage, 4)?.flags.g).toEqual([0, 1, 2]);
     expect(readProfile(dstStorage)).toEqual(prof);
     expect(readReadKeysFromStorage(dstStorage).sort()).toEqual(["1001:0", "1001:1", "2019:10", "2019:11"]);
