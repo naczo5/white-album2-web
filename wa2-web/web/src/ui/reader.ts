@@ -1113,10 +1113,10 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     activeExecutedRanges(save),
     h.skip.active,
   );
-  // The movie owns the stage and pauses its presentation clocks. Any scene
-  // colour command anchored at the movie boundary settles before the film
-  // opens, matching the native script's blocking command boundary.
-  if (ev?.t === "movie" && sceneVfxPlayback.colour.active) {
+  const movieWaitingForColour = ev?.t === "movie" &&
+    sceneColourBlocksAdvance(sceneVfxPlayback.colour, h.skip.active);
+  const movieNext = ev?.t === "movie" && !movieWaitingForColour;
+  if (movieNext && sceneVfxPlayback.colour.active) {
     sceneVfxPlayback = {
       ...sceneVfxPlayback,
       colour: settleSceneColour(sceneVfxPlayback.colour),
@@ -1362,11 +1362,11 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
 
   const seVol = h.settings.seVol ?? 0.765;
   const stage = el.querySelector("#stage") as HTMLElement;
-  paintStage(stage, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, ev?.t === "movie", sceneVfx);
-  syncSceneColourTimer(stage, ev?.t === "movie");
+  paintStage(stage, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, movieNext, sceneVfx);
+  syncSceneColourTimer(stage, movieNext);
   paintPresentation(el.querySelector(".reader") as HTMLElement, save, ev);
   fireSe(save, seVol);
-  updateAmbient(save, seVol, ev?.t === "movie", h.router.scripts.get(pos.script)?.events);
+  updateAmbient(save, seVol, movieNext, sc?.events);
   // Hide-text state survives a re-render (Auto toggle, settings) but never
   // leaks in from another screen with no visible way to undo it.
   const shell = el.querySelector(".reader") as HTMLElement;
@@ -1391,6 +1391,13 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   hint.classList.remove("loading");
   hint.textContent = "Click, Enter or Space to continue · Ctrl / Shift to skip · H / Right-click hides text · Scroll up / PgUp for backlog";
   advanceHandler = null;
+
+  if (movieWaitingForColour) {
+    box.innerHTML = `<div class="narrate dim beat"></div>`;
+    hint.textContent = "Finishing scene transition…";
+    hint.classList.add("loading");
+    return;
+  }
 
   const recordEndings = (unlocked?: readonly string[], ending?: string, verb = "Ending recorded"): boolean => {
     const ids = [...(unlocked ?? []), ...(ending ? [ending] : [])];
@@ -1998,6 +2005,7 @@ function paintStage(
   vfx?: SceneVfxPlayback,
 ): void {
   const chromaBase = vfx?.chromaBase;
+  const seeking = stageSeekPending;
   const st = stageImageState(save, chromaBase);
   paintBackdrop(stage, st, stageTransitionMs(st.fadeMs, stageSeekPending));
   // The demo has no game assets; draw an original placeholder scene rather
@@ -2060,6 +2068,7 @@ function paintStage(
       bnrLookup?.(save.position.script) ?? null,
       chapterOfScript(save.position.script),
       activeExecutedRanges(save),
+      record => stageTransitionMs(imageFadeMs(record, bnrVersion), seeking),
     );
   }
   sceneAmpFilter = stageFilter(save);
@@ -2174,6 +2183,8 @@ function syncSceneColourTimer(stage: HTMLElement, movieNext: boolean): void {
         } else {
           hooks.onChange();
         }
+      } else if (hooks?.router.at(hooks.save.position)?.t === "movie") {
+        hooks.onChange();
       } else if (hooks && !hooks.skip.active && lastPainted?.done) {
         scheduleAuto(hooks);
       }

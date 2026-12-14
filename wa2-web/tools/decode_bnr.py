@@ -366,7 +366,7 @@ def bmp_records(body: list[int], tokens: list[str] | None,
                 ev: int) -> list[dict]:
     """Decode the BMP overlay family (0xb0..0xbf) used by the corpus.
 
-    LoadBmp is `[id, file, z, type, "", alpha, folder, flag]`; SetBmpParam
+    LoadBmp is `[id, file, z, type, "", alpha, folder, independent]`; SetBmpParam
     `[id, mode, alpha, frames]`; SetBmpMove `[id, x, y]`; SetBmpZoom
     `[id, x, y, w, h]`; SetBmpZoom2 `[id, x, y, scale]`. Anime/AVI and the
     peer's no-op parameter handlers are not emitted. Only the proven
@@ -376,29 +376,38 @@ def bmp_records(body: list[int], tokens: list[str] | None,
     if tainted or target not in BMP_TARGETS or not args:
         return []
     ints = [x for x in args if isinstance(x, int)]
-    strings = [x for x in args if isinstance(x, str)]
     if target == 176:  # LoadBmp
-        if len(ints) < 1 or not strings:
+        # Preserve the VM's positional argument order. In particular, arg 7
+        # selects the independent draw group; deriving it from the image name
+        # or folder changes both z ordering and background lifetime.
+        if (len(args) != 8 or not isinstance(args[0], int)
+                or not isinstance(args[1], str)
+                or not isinstance(args[2], int)
+                or not isinstance(args[3], int)
+                or args[4] != ""
+                or not isinstance(args[5], int)
+                or not isinstance(args[6], str)
+                or not isinstance(args[7], int)):
             return []
-        file = next((s for s in strings if s.lower().endswith(
-            (".tga", ".bmp", ".png", ".webp"))), "")
-        if not file:
+        fid, file, z, image_type, _palette, alpha, folder, independent = args
+        if (not file.lower().endswith((".tga", ".bmp", ".png", ".webp"))
+                or image_type not in (0, 1, 2)
+                or alpha != 256
+                or independent not in (0, 1)):
             return []
-        fid = ints[0]
-        z = ints[1] if len(ints) > 1 else 0
-        folder = next((s for s in reversed(strings) if s in ("grp", "bak")), "")
-        if not 0 <= fid <= 99 or not 0 <= z <= 99:
+        if not 0 <= fid < 32 or not 0 <= z <= 255:
             return []
-        rec = {"id": fid, "file": file, "z": z}
+        rec = {"id": fid, "file": file, "z": z,
+               "independent": bool(independent)}
         if folder:
             rec["folder"] = folder
         return [{"ev": ev, "bmp": rec, "conf": "high"}]
     if target == 180:  # ReleaseBmp
-        if ints and 0 <= ints[0] <= 99:
+        if ints and 0 <= ints[0] < 32:
             return [{"ev": ev, "bmpRelease": ints[0], "conf": "high"}]
         return []
     if target == 185:  # SetBmpParam [id, mode, alpha, frames]
-        if len(ints) >= 4 and 0 <= ints[0] <= 99 and 0 <= ints[2] <= 255:
+        if len(ints) >= 4 and 0 <= ints[0] < 32 and 0 <= ints[2] <= 255:
             return [{"ev": ev,
                      "bmpAlpha": {"id": ints[0], "mode": ints[1],
                                   "alpha": ints[2],
@@ -406,14 +415,14 @@ def bmp_records(body: list[int], tokens: list[str] | None,
                      "conf": "high"}]
         return []
     if target == 188:  # SetBmpMove [id, x, y]
-        if len(ints) >= 3 and 0 <= ints[0] <= 99 and all(
+        if len(ints) >= 3 and 0 <= ints[0] < 32 and all(
                 0 <= v <= 8192 for v in ints[1:3]):
             return [{"ev": ev,
                      "bmpMove": {"id": ints[0], "x": ints[1], "y": ints[2]},
                      "conf": "high"}]
         return []
     if target == 190:  # SetBmpZoom [id, x, y, w, h]
-        if len(ints) >= 5 and 0 <= ints[0] <= 99 and all(
+        if len(ints) >= 5 and 0 <= ints[0] < 32 and all(
                 0 <= v <= 8192 for v in ints[1:5]) and ints[3] > 0 and ints[4] > 0:
             return [{"ev": ev,
                      "bmpRect": {"id": ints[0], "x": ints[1], "y": ints[2],
@@ -422,7 +431,7 @@ def bmp_records(body: list[int], tokens: list[str] | None,
         return []
     if target == 191:  # SetBmpZoom2 [id, x, y, scale]
         if (len(args) == 4 and all(isinstance(v, int) for v in args[:3])
-                and isinstance(args[3], (int, float)) and 0 <= args[0] <= 99
+                and isinstance(args[3], (int, float)) and 0 <= args[0] < 32
                 and all(0 <= v <= 8192 for v in args[1:3])
                 and 0.05 <= args[3] <= 16):
             return [{"ev": ev,

@@ -362,7 +362,7 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | `(4,174)` / `(4,230)` + `[sx,sy,count,ignored,index(,turb)]` | weather change (`0xae` ChangeWeather / `0xe6` ChangeWeather2 → `0x4564e0`): `-1000` (`0xFFFFFC18`) means **unchanged**, and the fourth argument is ignored. Emit a **partial** `weather` record with only changed fields (the renderer merges); all-`-1000` is a no-op | high (exe `0x455890`/`0x4564e0` + peer + corpus) |
 | `(4,175)` (no pushes) | weather stop (peer `0xaf` ResetWeather); emitted as `weatherStop: true` | high (peer + zero-push corpus shape) |
 | `(4,203)` + `[year,month,day,dow,display]` | Calendar date; `dow == -1` computes Sunday-zero weekday. `display=0` cancels a visible stamp; nonzero displays it. The renderer gates display to recovered years 201, 2010–2013 and weekdays 0–6; weekday 7 is accepted only for non-displaying calls. `OP0 ELSE` headers are consumed before the five pushes. | high (Android `scene_calendar.cpp`; 232 main statement shapes) |
-| `(4,176)` + `[id,file,z,type,"",alpha,folder,flag]` | BMP overlay load (peer `0xb0` LoadBmp): `id` is the slot (0-10 used), `file` is the first `(3,X)` string token, `z` is the third argument (`SetBmpParam`/`ReleaseBmp` use the same id). Emitted as `bmp:{id,file,z,folder}`; `.ani`/AVI loaders are not rendered | high (peer handler + 22 corpus loads: 1002, 1006, 1007, 1008_030, 1010_030, 1013, 2001) |
+| `(4,176)` + `[id,file,z,type,"",alpha,folder,independent]` | BMP overlay load (peer `0xb0` LoadBmp): `id` is the slot (0-10 used), `file` is the first `(3,X)` string token, `z` is the third argument (`SetBmpParam`/`ReleaseBmp` use the same id). Emitted as `bmp:{id,file,z,folder,independent}`; `.ani`/AVI loaders are not rendered | high (peer handler + 22 corpus loads: 1002, 1006, 1007, 1008_030, 1010_030, 1013, 2001) |
 | `(4,185)` + `[id,mode,alpha,frames]` | BMP opacity/fade start: `mode` 1/3/4/6 (3 additive, 4 screen, 6 multiply), `alpha` 0-255, `frames` at the 60 Hz engine clock; emitted as `bmpAlpha` and sequenced with `(4,194)` waits | high (peer `scene_bitmaps.cpp` blend mapping + corpus shapes) |
 | `(4,192)` + `[id,x,y,angle]` | SetBmpRoll sets pivot and angle; peer converts the signed 32-bit product `angle * 360` divided by 4096 to degrees. No corpus uses; not emitted or rendered. | high (peer `scene_bitmaps.cpp` case 192) |
 | `(4,180)` / `(4,188)` / `(4,190)` / `(4,191)` | BMP release `[id]`, move `[id,x,y]`, rect `[id,x,y,w,h]`, zoom `[id,pivotX,pivotY,scale]`; emitted as `bmpRelease`/`bmpMove`/`bmpRect`/`bmpScale` (sane-value gates). Zoom changes the pivot, not the position; real and integer scale operands are accepted. Runtime-local rectangle operands remain unresolved and are not emitted. | high (peer `scene_bitmaps.cpp` cases 188–191 and sprite transform; 1002/1003/1007 shapes) |
@@ -763,6 +763,14 @@ newly emitted playback decodes. Other table entries need per-handler reading.
 
 Legacy generated calendar records omit `display`, so their dates remain available to labels and the flowchart but cannot trigger or cancel a popup. Rebuild with `tools/build.py` and deploy the fresh `OUT/data/` files. If the site serves `bundle.json`, regenerate it with `tools/pack_bundle.py --data OUT/data` after the build.
 
+`LoadBmp` uses positional folder and independence arguments. The native
+bitmap bank has 32 slots. `scene.cpp` calls `retire_background` when a
+background command begins, including reuse; `scene_bitmaps.hpp` restricts
+retirement to non-independent slots. The web reader retires these layers in
+statement order and fades them over the versioned background duration. Packs
+that predate the independence field keep their existing bitmap lifetime.
+Independent BMP stacking and palette scope remain open.
+
 ### Scene colour and chroma playback
 
 `(4,152)` takes `[outFrames, returnFrames, r, g, b]`; `(4,153)` takes
@@ -808,7 +816,7 @@ truncation and browser filter quantization can differ by up to two channel
 levels. AMP scope for independent BMP overlays and weather remains unresolved;
 this filter chain is not applied to those layers. Non-independent BMP tinting
 and chroma/colour reconstruction after a save load across script boundaries
-also remain open: BMP records omit the native independent flag and saves do
+also remain open: BMP rendering does not yet separate native foreground and environment groups and saves do
 not store the mode state. When older data has no chroma records, the reader
 leaves art at full chroma. See `web/src/ui/scene-vfx.ts`,
 `web/src/ui/scene-vfx.test.ts`, and `web/src/ui/reader.ts`.

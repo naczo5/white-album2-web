@@ -54,6 +54,16 @@ describe("spine", () => {
   });
 });
 
+it("keeps both Chiaki endings reachable in fallback and prefers native G when present", () => {
+  const term: TerminalRecord = {
+    action: "chain", to: "2413",
+    branches: [{ g: 14, fallbackFlag: "chiaki_true_path", eq: 1, to: "2403" }],
+  };
+  expect(resolveTerminalChain(term, { aff: {}, set: {} })).toBe("2413");
+  expect(resolveTerminalChain(term, { aff: {}, set: { chiaki_true_path: true } })).toBe("2403");
+  expect(resolveTerminalChain(term, { aff: {}, set: { chiaki_true_path: true }, g: Array(15).fill(0) })).toBe("2413");
+});
+
 describe("router", () => {
   const scenarios = [
     scen("2019", [

@@ -125,6 +125,7 @@ describe("saves", () => {
     );
     const res = r.pick({ script: "2019", event: 0 }, 1, { aff: {}, set: {} });
     expect(res.ending).toBe("test-end");
+    expect(res.unlockedEndings).toEqual(["test-end"]);
     expect(res.next).toEqual({ script: "2019", event: 1 });
   });
 

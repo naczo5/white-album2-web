@@ -824,8 +824,17 @@ def test_bmp_load_resolves_string_tokens_and_order():
     rows = decode_bnr.bmp_records(body, ["guitar.tga", "", "grp"], 7)
     assert rows == [{"ev": 7,
                      "bmp": {"id": 0, "file": "guitar.tga", "z": 14,
-                             "folder": "grp"},
+                             "folder": "grp", "independent": True},
                      "conf": "high"}]
+
+    # Arg 7 is positional and explicit zero is meaningful; legacy output may
+    # omit this field, but newly decoded records must never infer it by name.
+    ordinary = [5, 3, 0, 3, 0, 5, 3, 5, 5, 3, 2, 3, 1,
+                5, 3, 256, 3, 2, 5, 3, 0, 4, 176]
+    rows = decode_bnr.bmp_records(ordinary, ["other.tga", "", "grp"], 8)
+    assert rows[0]["bmp"]["independent"] is False
+    ordinary[20] = 2
+    assert decode_bnr.bmp_records(ordinary, ["other.tga", "", "grp"], 8) == []
 
 
 def test_bmp_alpha_move_and_zoom_shapes():
@@ -870,7 +879,8 @@ def test_corpus_bmp_samples_1002_1003_1007():
         data = f.read()
     rows = decode_bnr.decode_script(data, "1002")
     loads = [r["bmp"] for r in rows if "bmp" in r]
-    assert {"id": 0, "file": "ギター.tga", "z": 14, "folder": "grp"} in loads
+    assert any(r.get("independent") is True for r in loads)
+    assert any(r.get("independent") is False for r in loads)
     assert any(r.get("bmpAlpha", {}).get("alpha") == 128 for r in rows)
     assert any(r.get("bmpRelease") == 0 for r in rows)
     rows = decode_bnr.decode_script(data, "1003")

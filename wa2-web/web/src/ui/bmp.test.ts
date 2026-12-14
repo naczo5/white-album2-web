@@ -78,6 +78,23 @@ describe("BMP overlay timeline", () => {
       .toEqual([]);
   });
 
+  it("retires world bitmaps on backdrop reuse while preserving other slots and later loads", () => {
+    const records = [
+      rec({ ev: 1, bmp: { id: 0, file: "a.tga", z: 1, independent: false } }),
+      rec({ ev: 1, bmp: { id: 1, file: "b.tga", z: 1, independent: true } }),
+      rec({ ev: 1, bmp: { id: 2, file: "old.tga", z: 1 } }),
+      rec({ ev: 2, layer: "bak", bgReuse: true }),
+      rec({ ev: 2, bmp: { id: 0, file: "new.tga", z: 1, independent: false } }),
+    ];
+    const state = resolveBmpBase(records, 2);
+    const [reuse, load] = bmpActionsAt(records, 2);
+    applyBmpRecord(state, reuse!);
+    expect([...state.keys()]).toEqual([1, 2]);
+    applyBmpRecord(state, load!);
+    expect(state.get(0)?.file).toBe("new.tga");
+    expect(resolveBmpBase(records, 3)).toEqual(state);
+  });
+
   it("plans a sticky fade: non-alpha actions leave transition/opacity alone", () => {
     const layer: BmpLayer = {
       id: 0, file: "a.tga", z: 14, alpha: 128, mode: 3,

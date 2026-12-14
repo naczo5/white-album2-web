@@ -72,6 +72,8 @@ export interface LinksData {
 export interface TerminalBranch {
   g?: number;
   gflag?: number;
+  /** Equivalent curated choice flag when the run has no native G value. */
+  fallbackFlag?: string;
   eq: number;
   to: string;
 }
@@ -230,7 +232,7 @@ export interface BnrRec {
   /** Calendar stamp (4,203) [year, month, day, weekday]. */
   cal?: { year: number; month: number; day: number; dow: number; mode?: number; display?: boolean };
   /** BMP overlay layer (4,176): id, filename, z-order and source folder. */
-  bmp?: { id: number; file: string; folder?: string; z: number };
+  bmp?: { id: number; file: string; folder?: string; z: number; independent?: boolean };
   /** BMP release (4,180) [id]. */
   bmpRelease?: number;
   /** BMP opacity/fade (4,185) [id, mode, alpha 0-255, frames]. Mode 3/4 are

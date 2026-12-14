@@ -18,6 +18,7 @@ export interface BmpLayer {
   file: string;
   folder?: string;
   z: number;
+  independent?: boolean;
   alpha: number; // 0..255
   /** SetBmpParam blend mode. */
   mode?: number;
@@ -72,7 +73,7 @@ export function bmpActionsAt(
     (r.bmp !== undefined || r.bmpRelease !== undefined ||
       r.bmpAlpha !== undefined || r.bmpMove !== undefined ||
       r.bmpRect !== undefined || r.bmpScale !== undefined ||
-      r.wait !== undefined));
+      r.wait !== undefined || r.layer !== undefined));
 }
 
 /** Apply one BMP record to a layer map (pure). */
@@ -80,12 +81,20 @@ export function applyBmpRecord(
   state: Map<number, BmpLayer>,
   r: BmpRec,
 ): void {
+  if (r.layer !== undefined) {
+    // Both new images and reuse enter the native background lifecycle.
+    // Old records do not distinguish independent slots from scene slots.
+    for (const [id, layer] of state) {
+      if (layer.independent === false) state.delete(id);
+    }
+  }
   if (r.bmp) {
     state.set(r.bmp.id, {
       id: r.bmp.id,
       file: r.bmp.file,
       ...(r.bmp.folder ? { folder: r.bmp.folder } : {}),
       z: r.bmp.z,
+      ...(r.bmp.independent !== undefined && { independent: r.bmp.independent }),
       alpha: 255,
     });
     return;
@@ -265,11 +274,11 @@ function syncStage(
       img.alt = "";
       space.appendChild(img);
     }
-    if (img.src !== url) img.src = url;
+    if (img.getAttribute("src") !== url) img.src = url;
     styleLayer(img, layer, fadeFor?.(layer.id) ?? 0, updateAlpha);
   }
   for (const img of [...space.querySelectorAll<HTMLImageElement>(
-    "img.stage-bmp",
+    "img.stage-bmp:not(.stage-bmp-retiring)",
   )]) {
     if (!keep.has(Number(img.dataset.id))) img.remove();
   }
@@ -304,9 +313,13 @@ export function paintBmp(
   recs: BmpLookup,
   chapter: string,
   ranges?: readonly [number, number][],
+  transitionMs: (record: BmpRec) => number = () => 0,
 ): void {
   if (cursor?.stage === stage && cursor.script === script &&
     cursor.event === event) return;
+  if (!cursor || cursor.stage !== stage || cursor.script !== script || event < cursor.event) {
+    stage.querySelectorAll(".stage-bmp-retiring").forEach(img => img.remove());
+  }
   stopTimers();
   watchStage(stage);
   cursor = { script, event, stage };
@@ -320,6 +333,26 @@ export function paintBmp(
     while (index < actions.length) {
       const r = actions[index++]!;
       const fade = r.bmpAlpha ? bmpFadeMs(r.bmpAlpha.frames) : 0;
+      if (r.layer !== undefined) {
+        stage.querySelectorAll(".stage-bmp-retiring").forEach(img => img.remove());
+        const duration = transitionMs(r);
+        if (duration > 0) {
+          for (const layer of base.values()) {
+            if (layer.independent !== false) continue;
+            const image = imgFor(stage, layer.id);
+            if (!image) continue;
+            const outgoing = image.cloneNode(false) as HTMLImageElement;
+            outgoing.classList.add("stage-bmp-retiring");
+            outgoing.removeAttribute("data-id");
+            outgoing.style.opacity = window.getComputedStyle(image).opacity;
+            outgoing.style.transition = `opacity ${duration}ms linear`;
+            image.after(outgoing);
+            void outgoing.offsetWidth;
+            outgoing.style.opacity = "0";
+            window.setTimeout(() => outgoing.remove(), duration + 50);
+          }
+        }
+      }
       applyBmpRecord(base, r);
       // Only load/alpha touch opacity; a wait/move must not reset the
       // in-flight CSS transition to `none` before it commits.

@@ -131,7 +131,9 @@ export function resolveTerminalChain(
   if (term.action !== "chain") return null;
   for (const br of term.branches ?? []) {
     let value = 0;
-    if (typeof br.g === "number") value = flags.g?.[br.g] ?? 0;
+    if (typeof br.g === "number") {
+      value = flags.g?.[br.g] ?? (br.fallbackFlag && flags.set[br.fallbackFlag] ? 1 : 0);
+    }
     else if (typeof br.gflag === "number") {
       value = getGameFlag(br.gflag, flags.gflags, profileGameFlags);
     }
@@ -370,6 +372,7 @@ export class Router {
         next: { script: pos.script, event: pos.event + 1 },
         node,
         ending,
+        unlockedEndings: [ending],
       };
     }
     if (dest && this.scripts.has(dest)) {
