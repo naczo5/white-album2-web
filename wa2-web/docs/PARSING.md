@@ -222,6 +222,15 @@ wsprintfA(buf, "%04d_%04d_%02d.ogg", script, line, take);
 - `voice\buf\%s` is the streaming copy target (`CopyFileA` import call at
   `0x40ee50`, the `0x4a1068` IAT slot), not a second asset namespace.
 
+Fast-forward voice policy is cross-checked against the peer source
+`upstream/whitealbum2-Android/engine/scene_voices.cpp` (`play`, lines 48–50):
+it records the cue, then skips ordinary (`loop == 0`) voice creation while
+skip is active; looped/forced voice remains allowed. The web reader follows
+that ordinary-voice policy while preserving voice during idle playback and at
+an unread line where read-only skip halts. This pass did not prove the same
+skip branch directly in the PC executable, so the cross-check is peer-source
+evidence rather than a new high-confidence executable decode.
+
 Cross-checked against the LAC archives: the five hardcoded cues in
 `0x41f990` — `(0,1,0x9c7,99)`, `(0,2,0x7d2,0xf2)`, `(0,3,0x7eb,0xdf)`,
 `(0,4,0x7d1,0x56)`, `(0,5,0x7d1,0xc6)` — format to
