@@ -1,10 +1,34 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
-import { bgmTrackVolume, effectsAfterMovie, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
+import { bgmTrackVolume, effectsAfterMovie, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSpriteFrame, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
 import { loadManifest } from "../engine/assets";
 import type { BnrRec } from "../engine/types";
 
 describe("sprite timeline (bnr (4,154)/(4,155) shows + (4,156)/(4,157) hides)", () => {
+  it("preserves decoded sprite alpha and orders layers, including legacy cues", () => {
+    const rs: BnrRec[] = [
+      { ev: 1, spr: { id: 1, stem: "a", pos: 1 }, sprStyle: { layer: 5, alpha: 96 }, conf: "high" },
+      { ev: 2, spr: { id: 2, stem: "b", pos: 1 }, conf: "high" },
+      { ev: 3, spr: { id: 3, stem: "c", pos: 1 }, sprStyle: { layer: 2, alpha: 255 }, conf: "high" },
+    ];
+    expect(resolveSprites(rs, 3).map(s => [s.id, s.style?.alpha])).toEqual([[2, undefined], [3, 255], [1, 96]]);
+  });
+  it("keeps show timing and only returns retirements at the live cue event", () => {
+    const rs: BnrRec[] = [
+      { ev: 1, spr: { id: 1, stem: "kaz001101", pos: 1 }, sprStyle: { layer: 0, alpha: 255 }, sprTransition: { effect: 0, durationMs: 250 }, conf: "high" },
+      { ev: 3, sprHide: 1, sprHideTransition: { effect: 2, durationMs: 250 }, conf: "high" },
+    ];
+    expect(resolveSprites(rs, 1)[0]?.transition).toEqual({ effect: 0, durationMs: 250 });
+    expect(resolveSpriteFrame(rs, 3).retiring).toEqual([
+      { id: 1, stem: "kaz001101", pos: 1, style: { layer: 0, alpha: 255 }, transition: { effect: 2, durationMs: 250 } },
+    ]);
+    expect(resolveSpriteFrame(rs, 4).retiring).toEqual([]);
+    // Legacy generated records retain their immediate-hide behavior.
+    expect(resolveSpriteFrame([
+      { ev: 1, spr: { id: 1, stem: "kaz001101" }, conf: "high" },
+      { ev: 3, sprHide: 1, conf: "high" },
+    ], 3)).toEqual({ sprites: [], retiring: [] });
+  });
   const recs: BnrRec[] = [
     { ev: 3, spr: { id: 1, stem: "kaz001101", pos: 1 }, conf: "high" },
     { ev: 7, spr: { id: 2, stem: "set001101", pos: 0 }, conf: "high" },

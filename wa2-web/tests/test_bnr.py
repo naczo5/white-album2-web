@@ -47,10 +47,27 @@ def test_sprite_show_folds_expression_and_rejects_unknown_values(monkeypatch):
     assert any(r.get("spr") == {"id": 2, "stem": "set101115", "pos": 1}
                for r in rows)
     assert not any("fadeMs" in r for r in rows)
+    assert next(r for r in rows if "spr" in r)["sprStyle"] == {"layer": 0, "alpha": 255}
+    assert next(r for r in rows if "spr" in r)["sprTransition"] == {"effect": 3, "durationMs": 0}
     for unknown in ([1, 1], [2, 1], [6, 16]):
         body[:0] = unknown
         assert not any("spr" in r for r in decode_bnr.decode_script(b"", "test"))
         del body[:len(unknown)]
+
+
+def test_sprite_style_uses_evaluated_show_arguments():
+    rows = _decode_syn(pushes(2, 1111, 1, 7, 0, 30, 96, 128) + [4, 154])
+    sprite = next(r for r in rows if "spr" in r)
+    assert sprite["sprStyle"] == {"layer": 7, "alpha": 96}
+    assert sprite["sprTransition"] == {"effect": 0, "durationMs": 500}
+
+
+def test_sprite_hide_keeps_legacy_field_and_decodes_optional_timing():
+    rows = _decode_syn(pushes(2, 0, 15) + [4, 156], pushes(3) + [4, 157])
+    assert rows[0]["sprHide"] == 2
+    assert rows[0]["sprHideTransition"] == {"effect": 0, "durationMs": 250}
+    assert rows[1]["sprHide"] == 3
+    assert "sprHideTransition" not in rows[1]
 
 
 @pytest.mark.skipif(not os.path.isfile(SCRIPT_PAK),

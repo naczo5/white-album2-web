@@ -2522,8 +2522,10 @@ export function resolveStageImageEx(
       missingFile = c.file;
     } else if (c.stems) {
       // Backdrop stems resolve to b* files ONLY: (4,146) and (4,147) both
-      // pass arg3=0 to 0x4167e0 -> "B%04d%1d%1d.tga" (0x4a2a00); 146
-      // wipes standing sprites (arg2=0), 147 keeps them (arg2=1). No
+      // pass the bak-format path to 0x4167e0 -> "B%04d%1d%1d.tga"
+      // (0x4a2a00). Current sprite retention follows the existing cue map;
+      // the WA2 clear-all state gate and 146/147 argument distinction remain
+      // unresolved (PARSING.md, SPR-4). No
       // cross-prefix fall-through — grp uses (4,148) -> v%06d.tga.
       for (const stem of c.stems) {
         const url = imageUrl(`b${stem}.tga`, chapter);
@@ -3421,9 +3423,11 @@ function displaySpeaker(save: SaveData, ev: ScenarioEvent): string {
 /** Engine-faithful standing sprites: (4,154)/(4,155) shows + (4,156)/(4,157)
  * hides decoded by tools/decode_bnr.py. Slot records are keyed by character
  * id (exe 0x402220 scans the 8 slot records by id): a show of the same char
- * replaces its pose/position; a hide clears the char; face 4000 hides too.
- * Ops (4,146)/(4,148) wipe standing sprites (0x4167e0 arg2=0 -> 0x402680);
- * (4,147) keeps sprites (arg2=1). recs carry sprClear; applied in
+ * replaces its pose/position; dedicated hide ops clear that id. The raw
+ * 4000 value in 1008_030 is not a hide sentinel.
+ * Current cue mapping treats (4,146)/(4,148) as wipes and (4,147) as keep.
+ * WA2.exe gates clear-all through 0x437db0(); see PARSING.md SPR-4. Recs carry
+ * sprClear and are applied in
  * statement order so same-event
  * re-shows after the wipe survive. Draw order = show order (Map insertion
  * order), matching the engine's slot-allocation draw order.
@@ -3432,8 +3436,23 @@ export function resolveSprites(
   recs: BnrData["recs"][string] | null | undefined,
   event: number,
   executedRanges?: readonly [number, number][],
-): { id: number; stem: string; pos: number | null }[] {
-  const active = new Map<number, { stem: string; pos: number | null }>();
+): { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition?: { effect: number; durationMs: number } }[] {
+  return resolveSpriteFrame(recs, event, executedRanges).sprites;
+}
+
+/** Timed retirements are returned only on their cue event. A seek into a
+ * later event reconstructs the settled stage instead of replaying a fade. */
+export function resolveSpriteFrame(
+  recs: BnrData["recs"][string] | null | undefined,
+  event: number,
+  executedRanges?: readonly [number, number][],
+): {
+  sprites: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition?: { effect: number; durationMs: number } }[];
+  retiring: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition: { effect: number; durationMs: number } }[];
+} {
+  type Sprite = { stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition?: { effect: number; durationMs: number } };
+  const active = new Map<number, Sprite>();
+  const retiring: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition: { effect: number; durationMs: number } }[] = [];
   // Event numbers are non-decreasing in statement order (engine invariant,
   // enforced by decode_bnr's stream clamp); stable-sort guards against any
   // out-of-order input so a late-listed sprClear can't wipe every scene.
@@ -3441,11 +3460,30 @@ export function resolveSprites(
   for (const r of ordered) {
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.sprClear) active.clear();
-    if (r.spr) active.set(r.spr.id, { stem: r.spr.stem, pos: r.spr.pos ?? null });
-    else if (r.sprHide !== undefined) active.delete(r.sprHide);
+    if (r.sprClear) {
+      if (r.ev === event && r.fadeMs && r.fadeMs > 0) {
+        for (const [id, sprite] of active) retiring.push({ ...sprite, id,
+          transition: { effect: 0, durationMs: r.fadeMs } });
+      }
+      active.clear();
+    }
+    if (r.spr) active.set(r.spr.id, { stem: r.spr.stem, pos: r.spr.pos ?? null,
+      ...(r.sprStyle ? { style: r.sprStyle } : {}),
+      ...(r.sprTransition ? { transition: r.sprTransition } : {}) });
+    else if (r.sprHide !== undefined) {
+      const sprite = active.get(r.sprHide);
+      if (sprite && r.ev === event && r.sprHideTransition?.durationMs) {
+        retiring.push({ ...sprite, id: r.sprHide, transition: r.sprHideTransition });
+      }
+      active.delete(r.sprHide);
+    }
   }
-  return [...active.entries()].map(([id, s]) => ({ id, stem: s.stem, pos: s.pos }));
+  const byLayer = (a: Sprite, b: Sprite): number =>
+    (a.style?.layer ?? 0) - (b.style?.layer ?? 0);
+  return {
+    sprites: [...active.entries()].map(([id, s]) => ({ id, ...s })).sort(byLayer),
+    retiring: retiring.sort(byLayer),
+  };
 }
 
 /** Sprite screen-x table (exe 0x4be0bc): px offsets from centre on the
@@ -3463,13 +3501,47 @@ export function spriteLeftPct(pos: number | null): number {
  * id so advance/rollback never flickers. Position: engine x-table; sprites
  * are exactly stage-height and bottom-anchored (720px art on 720px stage). */
 function paintSprites(stage: HTMLElement, save: SaveData): void {
-  const active = resolveSprites(
+  const frame = resolveSpriteFrame(
     bnrLookup?.(save.position.script),
     save.position.event,
     activeExecutedRanges(save),
   );
+  const active = frame.sprites;
   const chapter = chapterOfScript(save.position.script);
+  const previousEvent = Number(stage.dataset.spriteEvent);
+  const sameScript = stage.dataset.spriteScript === save.position.script;
+  const canAnimate = stage.dataset.spriteScript === save.position.script &&
+    Number.isFinite(previousEvent) && save.position.event >= previousEvent &&
+    save.position.event - previousEvent <= 1 && !curHooks?.skip.active;
+  const discontinuity = stage.dataset.spriteScript !== undefined &&
+    (!sameScript || save.position.event < previousEvent ||
+      save.position.event - previousEvent > 1 || !!curHooks?.skip.active);
+  if (discontinuity) {
+    stage.querySelectorAll(":scope > img.stage-spr-outgoing").forEach((el) => el.remove());
+  }
   const seen = new Set<number>();
+  const fadeOut = (img: HTMLImageElement, effect: number, durationMs: number): void => {
+    // WA2's common corpus mode is 0. Other effect values carry timed state,
+    // but their native spatial behavior has not been recovered yet.
+    if (effect !== 0 || !canAnimate || durationMs <= 0) return;
+    const outgoing = img.cloneNode(false) as HTMLImageElement;
+    outgoing.className = "stage-spr-outgoing";
+    outgoing.removeAttribute("data-id");
+    outgoing.setAttribute("aria-hidden", "true");
+    outgoing.style.transition = `opacity ${durationMs}ms ease`;
+    stage.appendChild(outgoing);
+    requestAnimationFrame(() => { outgoing.style.opacity = "0"; });
+    window.setTimeout(() => outgoing.remove(), durationMs + 50);
+  };
+  for (const sprite of frame.retiring) {
+    const img = stage.querySelector(
+      `:scope > img.stage-spr[data-id="${sprite.id}"]`,
+    ) as HTMLImageElement | null;
+    if (img) {
+      fadeOut(img, sprite.transition.effect, sprite.transition.durationMs);
+      img.remove();
+    }
+  }
   active.forEach((s, i) => {
     const url = imageUrl(`${s.stem}.tga`, chapter);
     let img = stage.querySelector(
@@ -3479,7 +3551,14 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
       img?.remove();
       return;
     }
-    const fresh = !img;
+    let fresh = !img;
+    if (img && img.getAttribute("src") !== url &&
+        s.transition?.effect === 0 && s.transition.durationMs > 0 && canAnimate) {
+      fadeOut(img, s.transition.effect, s.transition.durationMs);
+      img.remove();
+      img = null;
+      fresh = true;
+    }
     if (!img) {
       img = document.createElement("img");
       img.className = "stage-spr";
@@ -3490,23 +3569,44 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
       else stage.appendChild(img);
     }
     if (img.getAttribute("src") !== url) img.setAttribute("src", url);
+    if (s.transition?.effect === 0 && s.transition.durationMs > 0) {
+      img.style.transition = canAnimate
+        ? `opacity ${s.transition.durationMs}ms ease`
+        : "none";
+    } else if (s.style || s.transition || !canAnimate) {
+      img.style.transition = "none";
+    } else {
+      img.style.transition = "";
+    }
     img.style.left = `${spriteLeftPct(s.pos)}%`;
     img.style.zIndex = String(10 + i);
-    if (fresh) {
+    img.dataset.spriteStyled = s.style ? "1" : "0";
+    if (fresh && !s.style && !s.transition) {
       // Fade/rise in like the engine's sprite entrance.
       img.style.opacity = "0";
       img.style.translate = "0 2%";
       requestAnimationFrame(() => {
-        img!.style.opacity = "";
+        if (img!.dataset.spriteStyled === "0") img!.style.opacity = "";
         img!.style.translate = "";
       });
     }
+    const targetOpacity = s.style ? String(s.style.alpha / 255) : "";
+    if (fresh && s.transition?.effect === 0 && s.transition.durationMs > 0 && canAnimate) {
+      img.style.opacity = "0";
+      requestAnimationFrame(() => {
+        img!.style.opacity = targetOpacity;
+        img!.style.translate = "";
+      });
+    } else if (s.style) img.style.opacity = targetOpacity;
+    else if (!fresh) img.style.opacity = "";
     seen.add(s.id);
   });
   stage.querySelectorAll(":scope > img.stage-spr").forEach((el) => {
     const id = Number((el as HTMLElement).dataset.id);
     if (!seen.has(id)) el.remove();
   });
+  stage.dataset.spriteScript = save.position.script;
+  stage.dataset.spriteEvent = String(save.position.event);
 }
 
 let voicePlaySeq = 0;

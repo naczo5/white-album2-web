@@ -244,7 +244,8 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # every other engine call may return a value (GetTimer,
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
-                if arg not in (5, 131, 144, 150, 152, 153, 154, 155, 167, 171, 173, 174, 175, 203,
+                if arg not in (5, 131, 144, 150, 152, 153, 154, 155, 156, 157,
+                               167, 171, 173, 174, 175, 203,
                                225, 226, 227, 229, 230):
                     tainted = True
         else:
@@ -637,14 +638,17 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
     Shared by the base script decoder and the MAO `_N` split merger so the
     two paths cannot diverge.
 
-    WA2.exe 0x4167e0 semantics (verified against 0x454f30/0x454fc0/0x455050
-    and 0x456130/0x4561c0/0x456250):
+    WA2.exe filename behavior verified against 0x454f30/0x454fc0/0x455050
+    and 0x456130/0x4561c0/0x456250. Sprite-clear semantics stay at the
+    existing player mapping; 0x4167e0's 0x402680 call is gated by
+    0x437db0(), and the 146/147 distinction remains under review:
     - X == 0, Y == 0 on bak loads B00000{tod}.tga (1280x720 solid black) ->
-      emitted as clear:True on layer:"bak" (plus fadeMs + sprClear).
+      emitted as clear:True on layer:"bak" (plus fadeMs and the current
+      sprClear mapping).
     - X == -2, Y == 0 (param0 == -20 = 0xffffffec at 0x4168f1) copies the
       previous BG texture slot (0x4495a0 -> 0x440010) and NEVER clears to
-      black -> emitted as bgReuse:True (keeps backdrop, still applies
-      sprClear and ordinary bak weather-clearing).
+      black -> emitted as bgReuse:True (keeps backdrop; the current mapping
+      still applies sprClear and ordinary bak weather-clearing).
     - X > 0 loads B%04d%1d%1d.tga (bak) or v%06d.tga (grp).
     """
     out: list[dict] = []
@@ -676,8 +680,8 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
     spr_clear = has146 or has148 or has225 or has227
     if x == 0:
         # On bak with Y==0, 0x41696c formats B00000{tod}.tga (solid black).
-        # arg2 is independent of X: 146/148/225/227 wipe standing sprites,
-        # 147/226 keep them.
+        # Existing player mapping marks 146/148/225/227 as sprite clears;
+        # the WA2 global gate and 146/147 distinction remain unresolved.
         if not is_grp and (y == 0 or y is None):
             out.append({"ev": ev, "layer": "bak", "clear": True,
                         "fadeMs": fade or 0, "sprClear": spr_clear,
@@ -907,21 +911,47 @@ def decode_script(data: bytes, script: str) -> list[dict]:
                 if prefix and 100 <= number <= 999999:
                     pos = (position if isinstance(position, int)
                            and 0 <= position <= 10 else None)
-                    recs.append({"ev": ev,
-                                 "spr": {"id": pid, "stem": f"{prefix}{number:06d}",
-                                         "pos": pos},
-                                 "conf": "high"})
-        # Sprite hides: (4,156) [pid, mode, param] and (4,157) [pid] both
-        # call the shared sprite-clear routine 0x402610(pid, mode, param)
-        # (handlers 0x4555e0/0x455640; 0x402220 finds the char's slot,
-        # 8 = absent -> no-op). The installed JP archive has 559 opcode-156
-        # and 187 opcode-157 statements. Emit both with conf="high".
+                    rec = {"ev": ev,
+                           "spr": {"id": pid, "stem": f"{prefix}{number:06d}",
+                                   "pos": pos}, "conf": "high"}
+                    layer = sprite_args[3]
+                    alpha = sprite_args[6 if argc == 8 else 4]
+                    effect = sprite_args[4] if argc == 8 else 3
+                    duration_frames = sprite_args[5] if argc == 8 else 0
+                    if (isinstance(layer, int) and 0 <= layer <= 255
+                            and isinstance(alpha, int) and 0 <= alpha <= 256):
+                        rec["sprStyle"] = {"layer": layer, "alpha": min(alpha, 255)}
+                    if isinstance(effect, int) and isinstance(duration_frames, int):
+                        duration_frames = ((duration_frames + 32768) & 0xFFFF) - 32768
+                        rec["sprTransition"] = {
+                            "effect": effect,
+                            "durationMs": (round(duration_frames * 1000 / 60)
+                                           if effect >= 0 and duration_frames > 0 else 0),
+                        }
+                    recs.append(rec)
+        # Sprite hides: (4,156) [pid, mode, duration] and (4,157) [pid] both
+        # call 0x402610(pid, mode, duration) (handlers 0x4555e0/0x455640;
+        # 0x402220 finds the char slot). Keep the old numeric sprHide field
+        # stable; timing is an optional additive field for newer builds.
         has156 = any(o == 4 and a == 156 for o, a in ops)
         has157 = any(o == 4 and a == 157 for o, a in ops)
-        if (has156 or has157) and s:
-            recs.append({"ev": ev, "sprHide": s[0], "conf": "high"})
+        if has156 or has157:
+            hide_args, _, hide_tainted = _eval_stmt_body(body)
+            hide_argc = 3 if has156 else 1
+            if (not hide_tainted and len(hide_args) == hide_argc
+                    and all(isinstance(v, int) for v in hide_args)):
+                rec = {"ev": ev, "sprHide": hide_args[0], "conf": "high"}
+                if has156:
+                    frames = ((hide_args[2] + 32768) & 0xFFFF) - 32768
+                    rec["sprHideTransition"] = {
+                        "effect": hide_args[1],
+                        "durationMs": round(frames * 1000 / 60) if frames > 0 else 0,
+                    }
+                recs.append(rec)
         # Backdrops / event art: (4,146..148) & extended (4,225..227) -> 0x4167e0.
-        # arg2 (sprite clear): 0 on 146/148/225/227, 1 on 147/226 (0x416833 vs keep).
+        # Current player sprite-clear mapping: 146/148/225/227 clear, 147/226
+        # retain. WA2.exe's global gate and the differing handler arguments
+        # are documented as unresolved in PARSING.md (SPR-4).
         # arg3 (layer/mode): 0 on 146/147/225/226 -> "B%04d%1d%1d.tga" (bak, 0x4a2a00);
         # 1 on 148/227 -> "v%06d.tga" (grp, 0x4a2a1c). Time-of-day digit comes
         # from ds:0x5218ac via (4,170) (0x455800); bak stems use (x, y, tod).

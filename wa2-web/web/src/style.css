@@ -1537,7 +1537,8 @@ h3::after {
  * crown, so shrinking it (the old max-width) exposed that cut as a visible
  * flat edge. Draw engine-true: full height, bottom-anchored, horizontal
  * overflow clipped by the stage. */
-.stage-spr {
+.stage-spr,
+.stage-spr-outgoing {
   position: absolute;
   bottom: 0;
   height: 100%;

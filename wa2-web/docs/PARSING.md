@@ -369,9 +369,9 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | `(4,194)` + `[frames,0,0]` | engine Wait in 60 Hz frames. Emitted as `wait` for the BMP sequencer only; the text reader never pauses on every wait | high (peer `0xc2` Wait → WaitTimer; corpus shape) |
 | `(4,220)` + `[flag]` / `(4,221)` + `[flag,ignored]` | NovelMode / EroMode state toggles (peer `0xdc`/`0xdd`). Emitted as `novel`/`ero`; NovelMode restyles the text plate. EroMode drives the original `ero_voice` filter: when **Female voices only** is checked, the protagonist (speaker 0 from `(4,138)` arg0) is muted; other speakers remain audible; default unchecked = 通常再生 (`ero_voice=0`). The data is `voicemap.chars` | high (Android `scene_controls.cpp` and `scene_voices.cpp`; peer handlers) |
 | `(4,168)` + `[ch, 0]` | wait for the channel to finish, subject to skip-state behavior; not yet emitted | high (peer `SceneEffects::dispatch`, opcode SEW) |
-| `(4,146)` / `(4,225)` + `[…,X,Y,F,…]` | backdrop show (bak): handlers **0x454f30** (`146`) / **0x456130** (`225`, extended zoom/angle/wait) → image primitive **0x4167e0** with **arg2=0** (wipe sprites via 0x402680), **arg3=0** → `B%04d%1d%1d.tga` (.rdata 0x4a2a00; third digit = time-of-day from ds:0x5218ac, see `(4,170)`). **`X=0, Y=0`** loads `B00000{tod}.tga` (1280×720 solid black in `bak.pak` → emitted as `layer:"bak", clear:true, fadeMs, sprClear:true`). **`X=-2, Y=0`** (`param0=-20=0xffffffec`) hits `0x4168f1` → `0x4495a0` (`0x440010`) which **copies the previous BG texture slot** (reuses current backdrop, NEVER clears to black → emitted as `bgReuse:true, sprClear:true`). `X>0` emits stem `f"{X:04d}{Y}{tod}"`. Missing b* leaves prior backdrop (no b→v fall-through). 442/442 main `(4,225)` stems hit `bak.pak` | high (0x454f30/0x456130 + 0x4167e0/0x4168f1 + corpus) |
-| `(4,147)` / `(4,226)` + `[…,X,Y,F,…]` | backdrop show **keeping sprites**: handlers **0x454fc0** (`147`) / **0x4561c0** (`226`) — same as 146/225 except **arg2=1** (`sprClear:false`, including `X=0` black and `X=-2` reuse); still **arg3=0** → `B%04d%1d%1d.tga` bak stems. Used with `(4,155)` + `X=-2` (`347×` main, `69×` special) to crossfade staged sprite moves over the same backdrop | high (0x454fc0/0x4561c0 + 0x4168f1 + corpus) |
-| `(4,148)` / `(4,227)` + `[…,X,Y,F,…]` | event-visual overlay (grp): handlers **0x455050** (`148`) / **0x456250** (`227`) → **arg2=0**, **arg3=1** → `v%06d.tga` (0x4a2a1c); stems `str(X)+str(Y)` padded + alt (10010,0 → 100100). `X=0` fade also wipes sprites (no `layer:"bak"`, so weather survives). **341/341** `148` + **41/41** main `227` grp hits | high (0x455050/0x456250 + corpus) |
+| `(4,146)` / `(4,225)` + `[…,X,Y,F,…]` | bak filename mapping: handlers **0x454f30** (`146`) / **0x456130** (`225`) use **0x4167e0** and format `B%04d%1d%1d.tga` (third digit from `ds:0x5218ac`, see `(4,170)`). `X=0,Y=0` loads the solid-black `B00000{tod}.tga`; `X=-2,Y=0` reuses the previous BG texture slot via `0x4168f1` → `0x4495a0` → `0x440010`; `X>0` formats a bak stem. The existing decoder marks these cues `sprClear`, but the clear-all call is gated by `0x437db0()` and the 146/147 distinction remains under review (SPR-4). | high for filename; hypothesis for sprite wipe |
+| `(4,147)` / `(4,226)` + `[…,X,Y,F,…]` | bak show. The current player retains sprites for these cues; the handlers **0x454fc0** (`147`) / **0x4561c0** (`226`) pass a different set of values to **0x4167e0**, but this pass has not proven that the difference selects sprite retention. Filename formatting remains bak. | hypothesis for sprite retention; high for handler/corpus |
+| `(4,148)` / `(4,227)` + `[…,X,Y,F,…]` | event-visual filename mapping (grp): handlers **0x455050** (`148`) / **0x456250** (`227`) use `v%06d.tga` (0x4a2a1c); stems `str(X)+str(Y)` padded + alternate (10010,0 → 100100). The existing decoder marks these cues `sprClear`; the native clear-all call remains conditional on `0x437db0()` (SPR-4). **341/341** `148` + **41/41** main `227` grp hits | high for filename; hypothesis for sprite wipe |
 | `(4,170)` + push / `[(4,5),(3,val),…]` | sets global **tod** at **ds:0x5218ac** (handler **0x455800** → 0x401870; default 0). Last int push when non-empty; else val after `(4,5),(3,val)` in ops. Drives the third digit in `B%04d%1d%1d.tga` (0..3) | high (0x41680c load + 0x41696c..97 format) |
 | `(4,208)` + `[99,0,0]`/`[99,3,1]`/`[1,1,1]` | choice-present marker (exactly on choice toks; `[99,3,1]` = goto-carrying option) | high (32/32 gate) |
 | `(4,209)` + `[0,0,1]` + `(2,0),(6,27),(4,209),(6,16),(6,0)` | choice-commit (1 per choice; payload identical across options — deltas are engine-side) | high |
@@ -458,6 +458,20 @@ docs/QA.md verification log):
   at `0x350` adds `111 + 1000` and passes position 1, while `1005` at
   `0x651c` adds `115 + 1000 + 100000` and passes position 1. Emit only
   known direct calls with the expected arity and a statically resolved number.
+- **Sprite timing/style evidence (SPR-2/3).** WA2.exe's `0x4160e0` updates
+  per-character records: `0x4162bd–0x416315` preserves prior byte/word values,
+  stores new values and transition inputs, and clears elapsed-state fields;
+  `0x415f74–0x41606d` submits character slots to render helpers. The show and
+  hide handlers `0x4553f0`/`0x455590` and `0x4555e0` pass these arguments into
+  the record update. Android `scene_characters.cpp` labels the evaluated
+  fields as layer/alpha/effect/duration and supplies the readable transition
+  formulas; those labels/formulas are Android evidence, while WA2.exe confirms
+  old/new state and timed inputs reach the renderer. The web port uses the
+  decoded layer/alpha and applies a simple opacity fade/cross-fade for
+  positive mode-0 durations (the only animated show/hide mode found in the
+  JP corpus). Exact easing and effect-specific slide/zoom geometry in the
+  render helpers at `0x4496a0`, `0x449870`, and `0x449d70–0x449d80` remain
+  unresolved in WA2.exe, so those spatial transitions are unsupported.
 - **Prefix table** (exe .rdata 0x4a2904–0x4a2980 as a stack array built
   at 0x415bf8; ids 6–9 are dud 'a'/uninitialized slots that never occur
   in the corpus): 0 har, 1 kaz, 2 set, 3 koh, 4 izu, 5 mar, 10 tak,
@@ -475,12 +489,16 @@ docs/QA.md verification log):
   `0x4555e0` and `0x455640`). The raw `4000` literal in the compound
   `1008_030` statement at `0x58fc` is followed by timer arithmetic. It
   does not establish a hide sentinel on the sprite opcode.
-- **Sprite wipe is arg2 on 0x4167e0, not the bak/grp format choice (arg3).**
-  arg2=0 on (4,146) and (4,148) reaches clear-all `0x402680`; (4,147) passes
-  arg2=1 and keeps standing sprites while updating the bak layer. arg3=0 on
-  146/147 → `B%04d%1d%1d.tga`; arg3=1 on 148 → `v%06d.tga` grp only.
-  decode_bnr.py emits `sprClear` on 146/148, not 147; resolveSprites applies
-  recs in statement order so same-event re-shows survive.
+- **Backdrop sprite wipe remains under review (SPR-4).** `0x4167e0` branches
+  through the value loaded into `edi` at `0x416805` and gates its call to
+  clear-all `0x402680` through `0x437db0()` (`ds:0xb34430`, `0x41689d–0x4168b4`).
+  The handler call sites for 146/147 differ in several pushed fields; the
+  current disassembly pass does not independently establish the proposed
+  single-argument 146/147 keep distinction. Keep the existing player mapping
+  (146/148 clear, 147 keeps) unchanged until the global state and all call
+  arguments are fully traced. Arg3 continues to identify bak/grp filename
+  formatting in the known handler calls. Same-event re-shows remain ordered.
+
 - The player renders this timeline (web/src/ui/reader.ts
   resolveSprites, test-pinned): char-keyed state, hide/sprClear clear,
   x from the 0x4be0bc table, hypothesis recs ignored.

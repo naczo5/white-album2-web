@@ -185,8 +185,14 @@ export interface BnrRec {
    * stem + screen position index (exe table 0x4be0bc; null = unknown
    * form, render centred). Slot records are keyed by character id. */
   spr?: { id: number; stem: string; pos?: number | null };
-  /** Sprite slot hide (same ops, face sentinel 4000). */
+  /** Optional style for newer decoded timelines; absent in legacy data. */
+  sprStyle?: { layer: number; alpha: number };
+  /** Optional show transition; duration is converted from LSCR's 60 Hz ticks. */
+  sprTransition?: { effect: number; durationMs: number };
+  /** Dedicated (4,156)/(4,157) sprite hide operation, keyed by character id. */
   sprHide?: number;
+  /** Optional (4,156) retirement transition; absent in legacy generated data. */
+  sprHideTransition?: { effect: number; durationMs: number };
   /** Backdrop show/clear wipes all standing sprites (exe 0x4167e0 -> 0x402680). */
   sprClear?: boolean;
   /** Backdrop/event-art cue: filename stems (prefix resolved at lookup). */
