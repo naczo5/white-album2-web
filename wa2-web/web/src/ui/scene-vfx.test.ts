@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import {
+  advanceSceneColour,
+  beginSceneColour,
+  chromaMatrix,
+  neutralSceneColour,
+  reconcileSceneVfx,
+  resolveChromaAt,
+  sceneColourMatrix,
+  type SceneVfxPlayback,
+  type SceneVfxRecord,
+} from "./scene-vfx";
+
+const flash: SceneVfxRecord = {
+  ev: 1, conf: "high",
+  colour: { frames: 2, returnFrames: 2, rgb: [0, 64, 255] },
+};
+
+describe("native scene colour state", () => {
+  it("plays the full 60 Hz fade, return and completion boundary", () => {
+    let state = beginSceneColour(neutralSceneColour(), flash.colour!);
+    const observed: number[][] = [];
+    for (let frame = 0; frame < 6; frame++) {
+      state = advanceSceneColour(state);
+      observed.push([...state.current]);
+    }
+    expect(observed).toEqual([
+      [64, 96, 191],
+      [0, 64, 255],
+      [0, 64, 255],
+      [64, 96, 191],
+      [128, 128, 128],
+      [128, 128, 128],
+    ]);
+    expect(state.active).toBe(false);
+  });
+
+  it("holds a (4,153) target until another command changes it", () => {
+    let state = beginSceneColour(neutralSceneColour(), {
+      frames: 1, returnFrames: null, rgb: [24, 80, 140],
+    });
+    state = advanceSceneColour(state);
+    expect(state.current).toEqual([24, 80, 140]);
+    expect(state.active).toBe(true);
+    state = advanceSceneColour(state);
+    expect(state.current).toEqual([24, 80, 140]);
+    expect(state.active).toBe(false);
+  });
+
+  it("preserves a fade over ordinary event and script advances", () => {
+    let state: SceneVfxPlayback = reconcileSceneVfx(null, "1001", 0, []);
+    state = reconcileSceneVfx(state, "1001", 1, [flash]);
+    state = { ...state, colour: advanceSceneColour(state.colour) };
+    expect(state.colour.current).toEqual([64, 96, 191]);
+    state = reconcileSceneVfx(state, "1001", 2, [flash]);
+    expect(state.colour.active).toBe(true);
+    expect(state.colour.current).toEqual([64, 96, 191]);
+    state = reconcileSceneVfx(state, "1002", 0, [flash]);
+    expect(state.colour.active).toBe(true);
+    expect(state.colour.current).toEqual([64, 96, 191]);
+  });
+
+  it("settles on skip and reconstructs settled state after a backward seek", () => {
+    const skipped = reconcileSceneVfx(null, "1001", 1, [flash], undefined, true);
+    expect(skipped.colour.active).toBe(false);
+    expect(skipped.colour.current).toEqual([128, 128, 128]);
+
+    const held: SceneVfxRecord = {
+      ev: 1, conf: "high",
+      colour: { frames: 1, returnFrames: null, rgb: [8, 32, 96] },
+    };
+    const started = reconcileSceneVfx(null, "1001", 0, []);
+    const later = reconcileSceneVfx(started, "1001", 1, [held]);
+    const rewound = reconcileSceneVfx(later, "1001", 0, [held]);
+    expect(rewound.colour.active).toBe(false);
+    expect(rewound.colour.current).toEqual([128, 128, 128]);
+  });
+
+  it("uses native RGB multiply and background additive tint matrices", () => {
+    expect(sceneColourMatrix([64, 128, 255], true)).toEqual([
+      128 / 255, 0, 0, 0, 0,
+      1, 0, 0, 0, 0,
+      1, 0, 0, 0, 254 / 255,
+      0, 0, 0, 1, 0,
+    ]);
+    expect(sceneColourMatrix([255, 255, 255], false)).toEqual([
+      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+      0, 0, 0, 1, 0,
+    ]);
+  });
+});
+
+describe("native chroma state", () => {
+  it("applies both/background/character selectors as persistent state", () => {
+    const records: SceneVfxRecord[] = [
+      { ev: 1, conf: "high", chroma: { value: 0, selector: 2 } },
+      { ev: 2, conf: "high", chroma: { value: 128, selector: 1 } },
+      { ev: 3, conf: "high", chroma: { value: 255, selector: 0 } },
+    ];
+    expect(reconcileSceneVfx(null, "1001", 1, records).chroma)
+      .toEqual({ background: 256, character: 0 });
+    expect(reconcileSceneVfx(null, "1001", 2, records).chroma)
+      .toEqual({ background: 128, character: 0 });
+    expect(reconcileSceneVfx(null, "1001", 3, records).chroma)
+      .toEqual({ background: 255, character: 255 });
+  });
+
+  it("keeps high-confidence gating and same-event image load order", () => {
+    const records: SceneVfxRecord[] = [
+      { ev: 4, conf: "high", chroma: { value: 0, selector: 1 } },
+      { ev: 4, conf: "hypothesis", chroma: { value: 90, selector: 1 } },
+      { ev: 4, conf: "high", chroma: { value: 192, selector: 1 } },
+    ];
+    expect(resolveChromaAt(records, 4, "background", undefined, undefined, 1)).toBe(0);
+    expect(resolveChromaAt(records, 4, "background")).toBe(192);
+  });
+
+  it("leaves older data with no records at the full-colour defaults", () => {
+    const state = reconcileSceneVfx(null, "1001", 99, undefined);
+    expect(state.chroma).toEqual({ background: 256, character: 256 });
+    expect(state.colour.current).toEqual([128, 128, 128]);
+    expect(state.colour.active).toBe(false);
+  });
+
+  it("uses the native weighted grayscale matrix at zero chroma", () => {
+    const matrix = chromaMatrix(0);
+    expect(matrix.slice(0, 5)).toEqual([77 / 256, 151 / 256, 28 / 256, 0, 0]);
+    expect(matrix.slice(15)).toEqual([0, 0, 0, 1, 0]);
+  });
+});

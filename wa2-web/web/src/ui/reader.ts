@@ -13,6 +13,17 @@ import { isFullscreenAvailable, syncWakeLock } from "../engine/pwa";
 import { movieCanSkip, moviePlaying, openMovie, preloadMovieAhead } from "./movie";
 import { calendarPopupAction, applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
 import { clearBmp, paintBmp, pauseBmp } from "./bmp";
+import {
+  advanceSceneColour,
+  chromaMatrix,
+  DEFAULT_CHROMA,
+  reconcileSceneVfx,
+  resolveChromaAt,
+  SCENE_FRAME_MS,
+  sceneColourMatrix,
+  settleSceneColour,
+  type SceneVfxPlayback,
+} from "./scene-vfx";
 
 export interface ReaderSettings {
   textSpeed: number; // chars per second, 0 = instant
@@ -51,6 +62,7 @@ export function setReaderLive(live: boolean): void {
   readerLive = live;
   setWeatherLive(live);
   if (!live) {
+    stopSceneColourTimer();
     // The reader DOM is about to be replaced: stop every presentation loop
     // and drop the (soon-detached) weather canvas.
     cancelTouchGesture();
@@ -115,12 +127,24 @@ let captionLineKey: string | null = null;
 let presentationCursor: { script: string; ev: number } | null = null;
 let stageSeekPending = true;
 let calendarCursor: { script: string; ev: number; seq: number } | null = null;
+let sceneVfxPlayback: SceneVfxPlayback | null = null;
+let sceneColourTimer: number | null = null;
+let sceneColourStage: HTMLElement | null = null;
+let sceneVfxDefs: {
+  svg: SVGSVGElement;
+  defs: SVGDefsElement;
+  backgroundColour: SVGFEColorMatrixElement;
+  environmentColour: SVGFEColorMatrixElement;
+  chroma: Map<number, SVGFEColorMatrixElement>;
+} | null = null;
 /** Latest high-confidence EroMode state (used by the voice filter). */
 let currentEro = false;
 
 /** Forget the painted line (new game, save load, screen jump): the next
  * render must type the line even if the position string repeats. */
 export function resetPaintState(): void {
+  stopSceneColourTimer();
+  sceneVfxPlayback = null;
   lastPainted = null;
   textHidden = false;
   warmCursor = null;
@@ -1077,6 +1101,15 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   const pos = save.position;
   const ev = router.at(pos);
   const sc = router.scripts.get(pos.script);
+  sceneVfxPlayback = reconcileSceneVfx(
+    sceneVfxPlayback,
+    pos.script,
+    pos.event,
+    bnrLookup?.(pos.script) ?? null,
+    activeExecutedRanges(save),
+    h.skip.active,
+  );
+  const sceneVfx = sceneVfxPlayback;
   // A new line/scene owns a new caption track. Re-rendering the same line
   // (settings, auto toggle, returning from an overlay) keeps the one that is
   // already running.
@@ -1315,7 +1348,9 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   }
 
   const seVol = h.settings.seVol ?? 0.765;
-  paintStage(el.querySelector("#stage") as HTMLElement, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, ev?.t === "movie");
+  const stage = el.querySelector("#stage") as HTMLElement;
+  paintStage(stage, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, ev?.t === "movie", sceneVfx);
+  syncSceneColourTimer(stage, ev?.t === "movie");
   paintPresentation(el.querySelector(".reader") as HTMLElement, save, ev);
   fireSe(save, seVol);
   updateAmbient(save, seVol, ev?.t === "movie", h.router.scripts.get(pos.script)?.events);
@@ -1931,12 +1966,12 @@ function paintStage(
   bgmVol: number,
   demo: boolean,
   dev: boolean,
-  /** The position being rendered IS a movie: never start a BGM cue for the
-   * one frame before `openMovie` silences the mix (back-to-back films such
-   * as mv08 -> mv09 flashed the previous scene's music). */
+  /** Clear bitmap overlays and suspend stage colour updates for movie cues. */
   movieNext = false,
+  vfx?: SceneVfxPlayback,
 ): void {
-  const st = stageImageState(save);
+  const chromaBase = vfx?.chromaBase;
+  const st = stageImageState(save, chromaBase);
   paintBackdrop(stage, st, stageTransitionMs(st.fadeMs, stageSeekPending));
   // The demo has no game assets; draw an original placeholder scene rather
   // than an empty stage. It is removed as soon as a real backdrop or an
@@ -1974,7 +2009,7 @@ function paintStage(
     tag?.remove();
   }
   stage.style.filter = stageFilter(save);
-  const overlay = paintOverlay(stage, save, stageSeekPending);
+  const overlay = paintOverlay(stage, save, stageSeekPending, chromaBase);
   stageSeekPending = false;
   // Gallery unlock: the overlay filename is the engine CG id (v%06d; h%06d
   // is Region B part 1 = 1_000_000 + id). Fire on every paint; the parent
@@ -1996,7 +2031,104 @@ function paintStage(
       activeExecutedRanges(save),
     );
   }
+  if (vfx) paintSceneVfx(stage, vfx, movieNext);
   paintBgm(save, bgmVol);
+}
+
+function addVfxMatrixFilter(defs: SVGDefsElement, id: string): SVGFEColorMatrixElement {
+  const filter = document.createElementNS("http://www.w3.org/2000/svg", "filter");
+  filter.setAttribute("id", id);
+  filter.setAttribute("color-interpolation-filters", "sRGB");
+  const matrix = document.createElementNS("http://www.w3.org/2000/svg", "feColorMatrix");
+  matrix.setAttribute("type", "matrix");
+  filter.appendChild(matrix);
+  defs.appendChild(filter);
+  return matrix;
+}
+
+function ensureSceneVfxDefs(): NonNullable<typeof sceneVfxDefs> {
+  if (sceneVfxDefs) return sceneVfxDefs;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("width", "0");
+  svg.setAttribute("height", "0");
+  svg.setAttribute("aria-hidden", "true");
+  svg.style.position = "absolute";
+  const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+  const backgroundColour = addVfxMatrixFilter(defs, "wa2-scene-colour-background");
+  const environmentColour = addVfxMatrixFilter(defs, "wa2-scene-colour-environment");
+  svg.appendChild(defs);
+  document.body.appendChild(svg);
+  sceneVfxDefs = { svg, defs, backgroundColour, environmentColour, chroma: new Map() };
+  return sceneVfxDefs;
+}
+
+function matrixValues(matrix: readonly number[]): string {
+  return matrix.map((value) => Number(value.toFixed(8)).toString()).join(" ");
+}
+
+function chromaFilterUrl(value: number, defs: NonNullable<typeof sceneVfxDefs>): string {
+  const chroma = Math.max(0, Math.min(256, Math.trunc(value)));
+  if (chroma === DEFAULT_CHROMA) return "";
+  let matrix = defs.chroma.get(chroma);
+  if (!matrix) {
+    matrix = addVfxMatrixFilter(defs.defs, `wa2-image-chroma-${chroma}`);
+    matrix.setAttribute("values", matrixValues(chromaMatrix(chroma)));
+    defs.chroma.set(chroma, matrix);
+  }
+  return `url(#wa2-image-chroma-${chroma})`;
+}
+
+function paintSceneVfx(stage: HTMLElement, state: SceneVfxPlayback, movieNext: boolean): void {
+  if (movieNext) return;
+  const defs = ensureSceneVfxDefs();
+  defs.backgroundColour.setAttribute("values", matrixValues(sceneColourMatrix(state.colour.current, true)));
+  defs.environmentColour.setAttribute("values", matrixValues(sceneColourMatrix(state.colour.current, false)));
+  const background = "url(#wa2-scene-colour-background)";
+  const environment = "url(#wa2-scene-colour-environment)";
+  stage.querySelectorAll<HTMLImageElement>(":scope > img.stage-bg, :scope > img.stage-ov").forEach((img) => {
+    const chroma = chromaFilterUrl(Number(img.dataset.chroma ?? DEFAULT_CHROMA), defs);
+    img.style.filter = [chroma, background].filter(Boolean).join(" ");
+  });
+  stage.querySelectorAll<HTMLImageElement>(":scope > img.stage-spr").forEach((img) => {
+    img.dataset.chroma = String(state.chroma.character);
+    const chroma = chromaFilterUrl(state.chroma.character, defs);
+    img.style.filter = [chroma, environment].filter(Boolean).join(" ");
+  });
+  const weather = stage.closest(".reader")?.querySelector(".weather-layer") as HTMLElement | null;
+  if (weather) weather.style.filter = environment;
+}
+
+function stopSceneColourTimer(): void {
+  if (sceneColourTimer !== null && typeof window !== "undefined") {
+    window.clearInterval(sceneColourTimer);
+  }
+  sceneColourTimer = null;
+  sceneColourStage = null;
+}
+
+function syncSceneColourTimer(stage: HTMLElement, movieNext: boolean): void {
+  sceneColourStage = stage;
+  if (movieNext || !readerLive || !sceneVfxPlayback?.colour.active || typeof window === "undefined") {
+    stopSceneColourTimer();
+    return;
+  }
+  if (sceneColourTimer !== null) return;
+  sceneColourTimer = window.setInterval(() => {
+    const target = sceneColourStage;
+    const state = sceneVfxPlayback;
+    if (!readerLive || !target?.isConnected || !state || moviePlaying()) {
+      stopSceneColourTimer();
+      return;
+    }
+    sceneVfxPlayback = {
+      ...state,
+      colour: curHooks?.skip.active
+        ? settleSceneColour(state.colour)
+        : advanceSceneColour(state.colour),
+    };
+    paintSceneVfx(target, sceneVfxPlayback, false);
+    if (!sceneVfxPlayback.colour.active) stopSceneColourTimer();
+  }, SCENE_FRAME_MS);
 }
 
 /** NovelMode/EroMode state at `event`: persistent script toggles. EroMode
@@ -2208,6 +2340,8 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
   }
   // A backdrop arriving after a clear: the old layers are already gone.
   if (active?.dataset.cur === st.url) {
+    active.dataset.chroma = String(st.backgroundChroma ?? DEFAULT_CHROMA);
+    active.dataset.cueEv = String(st.cueEv ?? "");
     if (active.complete && active.naturalWidth > 0) setStageBusy(stage, false);
     return;
   }
@@ -2221,6 +2355,8 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
   }
   cancelLayerRemoval(next);
   next.dataset.cur = st.url;
+  next.dataset.chroma = String(st.backgroundChroma ?? DEFAULT_CHROMA);
+  next.dataset.cueEv = String(st.cueEv ?? "");
   next.style.transitionDuration = `${duration}ms`;
   next.style.opacity = "0";
   next.style.zIndex = "1";
@@ -2295,15 +2431,26 @@ function indexedEventsBefore(save: SaveData): { e: ScenarioEvent; i: number }[] 
     .filter(({ i }) => !ranges || isEventInExecutedRanges(ranges, i));
 }
 
-function stageImageState(save: SaveData): StageImageState {
-  return resolveStageImageEx(
+function stageImageState(save: SaveData, chromaBase?: SceneVfxPlayback["chromaBase"]): StageImageState {
+  const recs = bnrLookup?.(save.position.script) ?? null;
+  const ranges = activeExecutedRanges(save);
+  const state = resolveStageImageEx(
     indexedEventsBefore(save),
-    bnrLookup?.(save.position.script) ?? null,
+    recs,
     save.position.event,
     chapterOfScript(save.position.script),
-    activeExecutedRanges(save),
+    ranges,
     bnrVersion,
   );
+  if (state.cueEv === undefined) return state;
+  return {
+    ...state,
+    backgroundChroma: resolveChromaAt(
+      recs, state.cueEv, "background", ranges,
+      chromaBase ?? { background: DEFAULT_CHROMA, character: DEFAULT_CHROMA },
+      state.cueRecordIndex,
+    ),
+  };
 }
 
 /** Pure merged stage resolver (DOM-free; test-pinned).
@@ -2321,6 +2468,10 @@ function stageImageState(save: SaveData): StageImageState {
 export type StageImageState = {
   url: string | null;
   cleared: boolean;
+  /** Source cue location, used to retain the chroma active when it loaded. */
+  cueEv?: number;
+  cueRecordIndex?: number;
+  backgroundChroma?: number;
   /** Last unresolvable cue's filename (install hint), if that's why. */
   missingFile?: string;
   fadeMs?: number;
@@ -2334,7 +2485,7 @@ export function resolveStageImageEx(
   executedRanges?: readonly [number, number][],
   version = 1,
 ): StageImageState {
-  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; fadeMs?: number; rank: number; seq: number };
+  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; fadeMs?: number; rank: number; seq: number; recordIndex?: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
@@ -2348,13 +2499,13 @@ export function resolveStageImageEx(
       cues.push({ ev: i, file: e.file, rank: 0, seq: seq++ });
     }
   }
-  for (const r of bnr ?? []) {
+  for (const [recordIndex, r] of (bnr ?? []).entries()) {
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
     if (r.layer !== "bak") continue;
     const fadeMs = imageFadeMs(r, version);
-    if (r.clear) cues.push({ ev: r.ev, clear: true, fadeMs, rank: 1, seq: seq++ });
-    else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs, rank: 1, seq: seq++ });
+    if (r.clear) cues.push({ ev: r.ev, clear: true, fadeMs, rank: 1, seq: seq++, recordIndex });
+    else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs, rank: 1, seq: seq++, recordIndex });
     // bgReuse (X=-2, WA2.exe 0x4168f1) reuses the active backdrop without
     // emitting stems or clear, so it intentionally leaves the stage floor.
   }
@@ -2367,7 +2518,7 @@ export function resolveStageImageEx(
     if (c.clear) return { url: null, cleared: true, ...(c.fadeMs !== undefined && { fadeMs: c.fadeMs }) };
     if (c.file) {
       const url = imageUrl(c.file, chapter);
-      if (url) return { url, cleared: false };
+      if (url) return { url, cleared: false, cueEv: c.ev, cueRecordIndex: c.recordIndex };
       missingFile = c.file;
     } else if (c.stems) {
       // Backdrop stems resolve to b* files ONLY: (4,146) and (4,147) both
@@ -2376,7 +2527,7 @@ export function resolveStageImageEx(
       // cross-prefix fall-through — grp uses (4,148) -> v%06d.tga.
       for (const stem of c.stems) {
         const url = imageUrl(`b${stem}.tga`, chapter);
-        if (url) return { url, cleared: false, ...(c.fadeMs !== undefined && { fadeMs: c.fadeMs }) };
+        if (url) return { url, cleared: false, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs };
       }
       missingFile = `b${c.stems[0]}.tga`;
     }
@@ -2397,15 +2548,31 @@ export function resolveStageImage(
 /** Latest grp-layer overlay at/before position (event CGs, spotlights).
  * Merged timeline like the background: txt grp images + .bnr grp records;
  * any bak cue (txt or .bnr) or clear resets the overlay slate. */
-function stageOverlayHint(save: SaveData): { url: string; fadeMs?: number } | null {
-  return resolveStageOverlayEx(
+export type StageOverlayState = { url: string; fadeMs?: number; cueEv?: number; cueRecordIndex?: number; backgroundChroma?: number };
+
+function stageOverlayHint(
+  save: SaveData,
+  chromaBase?: SceneVfxPlayback["chromaBase"],
+): StageOverlayState | null {
+  const recs = bnrLookup?.(save.position.script) ?? null;
+  const ranges = activeExecutedRanges(save);
+  const state = resolveStageOverlayEx(
     indexedEventsBefore(save),
-    bnrLookup?.(save.position.script) ?? null,
+    recs,
     save.position.event,
     chapterOfScript(save.position.script),
-    activeExecutedRanges(save),
+    ranges,
     bnrVersion,
   );
+  if (!state || state.cueEv === undefined) return state;
+  return {
+    ...state,
+    backgroundChroma: resolveChromaAt(
+      recs, state.cueEv, "background", ranges,
+      chromaBase ?? { background: DEFAULT_CHROMA, character: DEFAULT_CHROMA },
+      state.cueRecordIndex,
+    ),
+  };
 }
 
 export function resolveStageOverlay(
@@ -2423,8 +2590,8 @@ export function resolveStageOverlayEx(
   bnr: BnrData["recs"][string] | null | undefined,
   event: number, chapter: string,
   executedRanges?: readonly [number, number][], version = 1,
-): { url: string; fadeMs?: number } | null {
-  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; fadeMs?: number; rank: number; seq: number };
+): StageOverlayState | null {
+  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; fadeMs?: number; rank: number; seq: number; recordIndex?: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
@@ -2433,13 +2600,13 @@ export function resolveStageOverlayEx(
     if (e.layer === "bak") cues.push({ ev: i, reset: true, rank: 0, seq: seq++ });
     else if (e.layer === "grp") cues.push({ ev: i, file: e.file, rank: 0, seq: seq++ });
   }
-  for (const r of bnr ?? []) {
+  for (const [recordIndex, r] of (bnr ?? []).entries()) {
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.layer === "bak" && !r.bgReuse) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++ });
+    if (r.layer === "bak" && !r.bgReuse) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++, recordIndex });
     else if (r.layer === "grp") {
-      if (r.clear) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++ });
-      else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs: imageFadeMs(r, version), rank: 1, seq: seq++ });
+      if (r.clear) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++, recordIndex });
+      else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs: imageFadeMs(r, version), rank: 1, seq: seq++, recordIndex });
     }
   }
   // Same ordering as the backdrop resolver (newest ev; last statement
@@ -2456,27 +2623,38 @@ export function resolveStageOverlayEx(
       : (c.stems ?? []).flatMap((s) => [`v${s}.tga`, `tv${s}.tga`]);
     for (const f of files) {
       const url = imageUrl(f, chapter);
-      if (url) return { url, fadeMs: c.fadeMs };
+      if (url) return { url, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs };
     }
   }
   return null;
 }
 
-function paintOverlay(stage: HTMLElement, save: SaveData, seeking: boolean): string | null {
+function paintOverlay(
+  stage: HTMLElement,
+  save: SaveData,
+  seeking: boolean,
+  chromaBase?: SceneVfxPlayback["chromaBase"],
+): string | null {
   const prev = stage.querySelector(":scope > img.stage-ov");
-  const cue = stageOverlayHint(save);
-  const url = cue?.url;
-  if (!url) {
+  const hint = stageOverlayHint(save, chromaBase);
+  if (!hint) {
     prev?.remove();
     return null;
   }
-  if (prev instanceof HTMLImageElement && prev.dataset.cur === url) return url;
+  const { url } = hint;
+  if (prev instanceof HTMLImageElement && prev.dataset.cur === url) {
+    prev.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
+    prev.dataset.cueEv = String(hint.cueEv ?? "");
+    return url;
+  }
   prev?.remove();
   const img = document.createElement("img");
   img.className = "stage-ov";
   img.dataset.cur = url;
+  img.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
+  img.dataset.cueEv = String(hint.cueEv ?? "");
   img.alt = "";
-  const ms = stageTransitionMs(cue?.fadeMs, seeking);
+  const ms = stageTransitionMs(hint.fadeMs, seeking);
   if (ms > 0) {
     img.style.opacity = "0";
     img.style.transition = `opacity ${ms}ms`;

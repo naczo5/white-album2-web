@@ -598,6 +598,8 @@ describe("CFG executedRanges branch filtering", () => {
     ];
     expect(resolveStageOverlayEx([], recs, 2, "closing", undefined, 2)).toEqual({
       url: "assets/cg/v123457.png",
+      cueEv: 1,
+      cueRecordIndex: 0,
       fadeMs: 400,
     });
   });

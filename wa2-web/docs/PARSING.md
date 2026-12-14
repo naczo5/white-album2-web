@@ -723,29 +723,45 @@ newly emitted playback decodes. Other table entries need per-handler reading.
 
 Legacy generated calendar records omit `display`, so their dates remain available to labels and the flowchart but cannot trigger or cancel a popup. Rebuild with `tools/build.py` and deploy the fresh `OUT/data/` files. If the site serves `bundle.json`, regenerate it with `tools/pack_bundle.py --data OUT/data` after the build.
 
-### Scene colour and chroma: decoded reference records (not yet rendered)
+### Scene colour and chroma playback
 
 `(4,152)` takes `[outFrames, returnFrames, r, g, b]`; `(4,153)` takes
 `[frames, r, g, b]` and holds the target. RGB channels clamp to 0..255;
 128 is neutral. The executable handlers at `0x455350` and `0x4553a0`
-read five and four argument slots respectively and call `0x401de0`;
-`scene_colour.cpp` describes the two-stage interpolation. The English main
-corpus has 175 and 346 statements respectively, with one 153 statement
-not having four literal pushes.
+read five and four argument slots respectively and call `0x401de0`.
+`upstream/whitealbum2-Android/engine/scene_colour.cpp` confirms one update
+per native logic frame: each channel is interpolated with integer division,
+the flash reaches its target before the return phase starts, and the return
+target is `[128,128,128]`. Its total sequence includes a phase-boundary update
+after each timed leg. The English main corpus has 175 and 346 statements
+respectively, with one 153 statement not having four literal pushes.
 
 `(4,171)` takes `[value, selector]`; `0x455820` calls `0x401880`, which
 writes both modes for selector 0, background for 1, character for 2. Image
 styles accept chroma 0..256; the main corpus has 199 `[0,0]` and 203
-`[255,0]` statements. Chroma affects image loading and character style
-invalidation, not the dialogue UI.
+`[255,0]` statements. Android `image_colours.cpp` confirms the RGB-weighted
+grey `(77R + 151G + 28B) / 256`, its chroma blend, and that chroma precedes
+the optional AMP tables. `scene.cpp` confirms the background mode is used
+for bak/grp scene images and the character mode for standing sprites; a
+character-mode change invalidates their image style.
 
 These proven standalone literal forms emit `colour` and `chroma` records
 with `high` confidence. Of 521 raw colour calls in `en_main.pak`, 503 emit
 records after excluding tainted or ambiguous forms. All 402 chroma calls
-emit records. The web
-reader does not yet consume these records. Rendering, transient sequencing,
-layer scope, and cross-script state remain open; the records alone do not
-resolve VFX-1 or BG-6.
+emit records. The reader
+now consumes only those high-confidence records. Scene colour runs on a
+60 Hz timer and applies the native multiply/add channels to bak/grp art,
+standing sprites, and weather; dialogue and movie frames are excluded.
+Chroma uses the native selectors and load-time background/character scopes;
+existing backdrops retain the value used for their cue, while standing
+sprites follow character-style invalidation. The SVG color-matrix rendering
+uses the native coefficients; separate native integer truncation and browser
+filter quantization can differ by up to two channel levels. Non-independent
+BMP tinting and cross-script chroma reconstruction after a save load remain
+open: BMP records omit the native independent flag and saves do not store the
+mode state. When older data has no chroma records, the reader leaves art at
+full chroma. See `web/src/ui/scene-vfx.ts` and
+`web/src/ui/scene-vfx.test.ts`.
 
 Split-script EroMode statements after the final line label are reference-only (`hypothesis`): the generic tail clamp cannot establish a playback boundary. In `2504_2`, the last label is stmt 716 at `0x7a98` (token 1050), while the exit is stmt 721 at `0x7b68`; applying it at the clamped label would end the filter early.
 

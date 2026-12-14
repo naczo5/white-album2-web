@@ -173,9 +173,9 @@ export interface BnrRec {
   /** Ambient channel volume change (4,167) [ch, vol, fade]: scales an active
    * looping channel's volume (0-255) without restarting playback. */
   ambVol?: { ch: number; vol: number };
-  /** Native scene colour transition, in 60 Hz frames; null return means hold. */
+  /** Native scene colour transition in 60 Hz logic frames; null return means hold. */
   colour?: { frames: number; returnFrames: number | null; rgb: number[] };
-  /** Image chroma setting: selector 0 = both, 1 = background, 2 = character. */
+  /** Image chroma setting (0..256): selector 0 = both, 1 = background, 2 = character. */
   chroma?: { value: number; selector: number };
   cam?: { zoom: number; dur: number };
   fadeMs?: number;
