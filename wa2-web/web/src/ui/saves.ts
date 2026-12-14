@@ -354,10 +354,16 @@ export function profileGateLabels(gates: Record<string, number> | null | undefin
   return out;
 }
 
+function profileMovieLabel(profile: SysProfile): string {
+  // Old imports used 0 for an unrelated slot. A real movie 0 has GFlag 200.
+  const firstMovieSeen = (profile.gameFlags?.["200"] ?? 0) > 0;
+  const count = profile.movies.filter(id => id !== 0 || firstMovieSeen).length;
+  return `${count} movie${count === 1 ? "" : "s"}`;
+}
+
 export function profileCard(p: SysProfile, cgRows?: number[][]): string {
   const gallery = cgRows && cgRows.length > 0 ? countGalleryRows(new Set(p.cg), cgRows) : null;
   const imported = p.importedAt ? p.importedAt.slice(0, 16).replace("T", " ") : "unknown";
-  const films = p.movies.filter((id) => id !== 0);
   // Gate flags are easy to lose in a stat strip; give them their own line
   // so a cleared Coda / Chiaki True route is actually visible.
   const gates = profileGateLabels(p.gates);
@@ -367,10 +373,7 @@ export function profileCard(p: SysProfile, cgRows?: number[][]): string {
     `${p.endings.length} ending${p.endings.length === 1 ? "" : "s"}`,
     gallery ? `gallery ${gallery.unlocked}/${gallery.total} CGs` : `gallery ${p.cg.length} CGs`,
     `${p.music.length} music track${p.music.length === 1 ? "" : "s"}`,
-    // Movie id 0 is the "all movies unlocked" sentinel, not a film.
-    p.movies.includes(0)
-      ? `all movies${films.length > 0 ? ` (${films.length} flagged)` : ""}`
-      : `${films.length} movie${films.length === 1 ? "" : "s"}`,
+    profileMovieLabel(p),
   ];
   const origin = p.fileName
     ? `${escapeHtml(p.fileName)} · imported ${escapeHtml(imported)}`
@@ -888,7 +891,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
         `${sysImported.profile.endings.length} endings, ` +
         `${sysImported.profile.cg.length} gallery CGs, ` +
         `${sysImported.profile.music.length} music tracks, ` +
-        `${sysImported.profile.movies.includes(0) ? "all movies" : `${sysImported.profile.movies.length} movies`}; ` +
+        `${profileMovieLabel(sysImported.profile)}; ` +
         `reading position unchanged`
       : "";
     // Storage can reject the profile and/or the read set while the parse

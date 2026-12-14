@@ -252,6 +252,7 @@ describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
       { kind: "play", cue: { ch: 1, se: 42, vol: 80, loop: false } },
     ]);
     expect(resolveAmbientEvents([prep, start], 3, 4)).toEqual([]);
+    expect(resolveAmbientEvents([prep, start], 1, 2)).toEqual([]);
     expect(resolveAmbientTimeline([prep, start], 3).has(1)).toBe(false);
     expect(resolveAmbientEvents([prep, { ev: 2, ambStop: 1, conf: "high" }, start], 2, 3)).toEqual([]);
     expect(resolveAmbientEvents([prep, { ev: 2, amb: { ch: 1, se: 3, vol: 5, loop: false }, conf: "high" }, start], 2, 3)).toEqual([]);

@@ -3040,6 +3040,7 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?
   const prev = ambCursor;
   const sameEvent = prev !== null && prev.script === script && prev.ev === ev;
   if (!sameEvent) {
+    if (prev?.script === script && prev.ev > ev) stopAllOneShots();
     // Forward inside one script: fire the crossed range. First render /
     // save load / backward seek: fire only the current event.
     const from = prev && prev.script === script && ev > prev.ev ? prev.ev : ev - 1;

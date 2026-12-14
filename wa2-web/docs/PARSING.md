@@ -740,7 +740,9 @@ styles accept chroma 0..256; the main corpus has 199 `[0,0]` and 203
 invalidation, not the dialogue UI.
 
 These proven standalone literal forms emit `colour` and `chroma` records
-with `high` confidence; tainted and ambiguous forms are omitted. The web
+with `high` confidence. Of 521 raw colour calls in `en_main.pak`, 503 emit
+records after excluding tainted or ambiguous forms. All 402 chroma calls
+emit records. The web
 reader does not yet consume these records. Rendering, transient sequencing,
 layer scope, and cross-script state remain open; the records alone do not
 resolve VFX-1 or BG-6.

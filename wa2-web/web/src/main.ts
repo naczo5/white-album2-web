@@ -383,6 +383,9 @@ function recordGameFlag(id: number, val: number): void {
   if (endingId) {
     if (!p.endings.includes(endingId)) p.endings.push(endingId);
     recordRunEnding(endingId);
+    if (endingId === "coda-setsuna-true" && data.sysSlots?.endingSlotsConfidence?.[key] === "high") {
+      p.gates.codaSetsunaTrue = val;
+    }
   }
   if (data.sysSlots?.gateSlots) {
     for (const [slotKey, slotIdx] of Object.entries(data.sysSlots.gateSlots)) {
