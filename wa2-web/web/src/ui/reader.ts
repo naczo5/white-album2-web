@@ -3490,7 +3490,7 @@ const ambEls = new Map<number, HTMLAudioElement>();
 const ambSeq = new Map<number, number>();
 const oneShotEls = new Map<number, HTMLAudioElement>();
 const oneShotSeq = new Map<number, number>();
-const oneShotVolumes = new Map<number, number>();
+const pendingOneShotGains = new Map<number, { from: number; target: number; fadeMs: number }>();
 let ambScript: string | null = null;
 let seMixLevel = 0.765;
 
@@ -3512,6 +3512,21 @@ function setAmbientGain(audio: HTMLAudioElement, gain: number, fadeMs?: number):
   delete audio.dataset.stopAfterFade;
 }
 
+export function setOneShotChannelGain(ch: number, vol: number, fadeMs = 0): boolean {
+  const pending = pendingOneShotGains.get(ch);
+  const target = vol / 255;
+  if (pending) {
+    pending.target = target;
+    pending.fadeMs = fadeMs;
+    if (fadeMs <= 0) pending.from = target;
+    return true;
+  }
+  const audio = oneShotEls.get(ch);
+  if (!audio?.dataset.cur) return false;
+  setAmbientGain(audio, target, fadeMs);
+  return true;
+}
+
 function stopAmbChannel(ch: number): void {
   nextAudioSequence(ambSeq, ch);
   const a = ambEls.get(ch);
@@ -3529,7 +3544,7 @@ function stopAmbChannel(ch: number): void {
 
 function stopOneShotChannel(ch: number): void {
   nextAudioSequence(oneShotSeq, ch);
-  oneShotVolumes.delete(ch);
+  pendingOneShotGains.delete(ch);
   const a = oneShotEls.get(ch);
   if (a) {
     setAudioGain(a, 0, () => seMixLevel);
@@ -3582,13 +3597,17 @@ function stopAllOneShots(): void {
 /** Play a one-shot channel cue, replacing whatever the channel played.
  * The resolved blob may arrive after the story moved on; the per-channel
  * sequence makes that stale result a no-op. */
-function playChannelOneShot(cue: AmbCue, url: string): void {
+export function playChannelOneShot(cue: AmbCue, url: string): void {
   const ch = cue.ch;
   stopOneShotChannel(ch);
   const seq = nextAudioSequence(oneShotSeq, ch);
-  oneShotVolumes.set(ch, cue.vol);
+  const fadeMs = cue.fadeMs ?? 0;
+  const target = cue.vol / 255;
+  const gain = { from: fadeMs > 0 ? 0 : target, target, fadeMs };
+  pendingOneShotGains.set(ch, gain);
   const start = (src: string) => {
     if (!audioSequenceIsCurrent(oneShotSeq, ch, seq)) return;
+    pendingOneShotGains.delete(ch);
     let a = oneShotEls.get(ch);
     if (!a) {
       a = document.createElement("audio");
@@ -3597,16 +3616,14 @@ function playChannelOneShot(cue: AmbCue, url: string): void {
     }
     a.pause();
     a.loop = false;
-    const target = clamp01((oneShotVolumes.get(ch) ?? cue.vol) / 255);
-    const fadeMs = cue.fadeMs !== undefined && cue.fadeMs > 0 ? cue.fadeMs : undefined;
-    setAudioGain(a, fadeMs !== undefined ? 0 : target, () => seMixLevel);
+    setAudioGain(a, gain.from, () => seMixLevel);
     a.dataset.cur = url;
     a.src = src;
     const cues = seCaptionCues(currentCaptions, cue.se);
     if (cues) showCaption(a, cues);
     else clearCaptionForAudio(a);
     a.play().catch(() => undefined);
-    if (fadeMs !== undefined) fadeAudioGain(a, target, fadeMs, () => seMixLevel);
+    if (gain.fadeMs > 0) fadeAudioGain(a, gain.target, gain.fadeMs, () => seMixLevel);
   };
   if (!url.includes("#")) {
     start(url);
@@ -3614,6 +3631,7 @@ function playChannelOneShot(cue: AmbCue, url: string): void {
   }
   void resolveAudioUrl(url).then((resolved) => {
     if (resolved) start(resolved);
+    else if (audioSequenceIsCurrent(oneShotSeq, ch, seq)) pendingOneShotGains.delete(ch);
   });
 }
 
@@ -3696,11 +3714,7 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?
       if (item.kind === "volume") {
         const fadeMs = rewound ? undefined : item.fadeMs;
         startFadeByChannel.set(item.ch, fadeMs);
-        if (oneShotVolumes.has(item.ch)) {
-          oneShotVolumes.set(item.ch, item.vol);
-          const a = oneShotEls.get(item.ch);
-          if (a) setAmbientGain(a, item.vol / 255, fadeMs);
-        } else {
+        if (!setOneShotChannelGain(item.ch, item.vol, fadeMs)) {
           const a = ambEls.get(item.ch);
           if (a?.dataset.pendingGain !== undefined) {
             a.dataset.pendingGain = String(item.vol / 255);

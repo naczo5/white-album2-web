@@ -209,7 +209,7 @@ def test_committed_scene_slots_match_replay_dispatch_order():
             for r in rows] == expected
 
 
-def test_scene_slots_match_native_switch():
+def test_scene_slots_match_native_switch(monkeypatch):
     pak = os.environ.get("WA2_SCRIPT_PAK") or os.path.join(
         HERE, "..", "..", ".cache", "game", "script.pak")
     if not os.path.isfile(pak):
@@ -218,6 +218,15 @@ def test_scene_slots_match_native_switch():
         table = json.load(f)
     assert bst.extract_replay_targets(pak) == {
         row["replay"]: row["script"] for row in table["sceneSlots"]}
+    assert table["sceneReplayVersion"] == 1
+
+    skip_without_exe()
+    verified, _ = bst.build_table(WA2_EXE, pak_path=pak)
+    assert verified["sceneReplayVersion"] == table["sceneReplayVersion"]
+    monkeypatch.setattr(bst, "extract_replay_targets", lambda _: {})
+    unverified, problems = bst.build_table(WA2_EXE, pak_path=pak)
+    assert "sceneReplayVersion" not in unverified
+    assert "sceneSlots differs from the native replay switch" in problems
 
 
 # -------------------------------------------------------- real WA2.exe ---
@@ -226,6 +235,7 @@ def test_committed_sys_slots_matches_exe():
     skip_without_exe()
     table, problems = bst.build_table(WA2_EXE)
     assert problems == []
+    assert "sceneReplayVersion" not in table
     with open(os.path.join(DATA, "sys-slots.json"), encoding="utf-8") as f:
         committed = json.load(f)
     for key in ("scripts", "cgRows", "choiceTable", "endingSlots",

@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import { AudioGainRamp, audioCueCrossed, audioSequenceIsCurrent, bgmTrackVolume, effectsAfterMovie, logicFramesToAudioMs, nextAudioSequence, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageImageTransformCss, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSpriteFrame, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
-import { loadManifest } from "../engine/assets";
+import * as assets from "../engine/assets";
+import { playChannelOneShot, resetAudioCursors, setOneShotChannelGain } from "./reader";
 import type { BnrRec } from "../engine/types";
 
 describe("sprite timeline (bnr (4,154)/(4,155) shows + (4,156)/(4,157) hides)", () => {
@@ -244,6 +245,41 @@ describe("BGM timeline (bnr (4,158) cues)", () => {
     expect(ramp.sample(1100, replacement)).toBeNull();
     const afterSeek = ramp.start(0.35, 0, 1000, 1100);
     expect(ramp.sample(1600, afterSeek)).toEqual({ gain: 0.175, done: false });
+  });
+
+  it("applies a channel volume fade after a packed one-shot finishes loading", async () => {
+    let resolveUrl!: (url: string) => void;
+    const pending = new Promise<string>(resolve => { resolveUrl = resolve; });
+    const resolveMock = vi.spyOn(assets, "resolveAudioUrl").mockReturnValue(pending);
+    const audio = {
+      dataset: {} as DOMStringMap, volume: 0, pause: vi.fn(),
+      play: vi.fn().mockResolvedValue(undefined), removeAttribute: vi.fn(),
+    };
+    const createElement = vi.fn().mockReturnValue(audio);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("document", { createElement, getElementById: () => null });
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      playChannelOneShot({ se: 9775, ch: 2, vol: 30, loop: false }, "se.vpk#0-64:ogg");
+      expect(resolveMock).toHaveBeenCalledWith("se.vpk#0-64:ogg");
+      expect(setOneShotChannelGain(2, 120, 1000)).toBe(true);
+      expect(createElement).not.toHaveBeenCalled();
+
+      resolveUrl("blob:packed-effect");
+      await pending;
+      expect(audio.play).toHaveBeenCalledOnce();
+      expect(Number(audio.dataset.vol)).toBeCloseTo(30 / 255);
+      frames.shift()!(500);
+      expect(Number(audio.dataset.vol)).toBeCloseTo(75 / 255);
+      frames.shift()!(1000);
+      expect(Number(audio.dataset.vol)).toBeCloseTo(120 / 255);
+    } finally {
+      resetAudioCursors();
+      clock.mockRestore();
+      resolveMock.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("only starts a BGM transition when playback crosses its cue, not on seek/load", () => {
@@ -543,7 +579,7 @@ describe("merged stage timeline (txt images + bnr backdrops)", () => {
     globalThis.fetch = (async () => ({
       ok: true, json: async () => MANIFEST,
     })) as unknown as typeof fetch;
-    await loadManifest("assets/manifest.json");
+    await assets.loadManifest("assets/manifest.json");
     globalThis.fetch = origFetch;
   });
 
@@ -727,7 +763,7 @@ describe("CFG executedRanges branch filtering", () => {
     globalThis.fetch = (async () => ({
       ok: true, json: async () => MANIFEST,
     })) as unknown as typeof fetch;
-    await loadManifest("assets/manifest.json");
+    await assets.loadManifest("assets/manifest.json");
     globalThis.fetch = origFetch;
   });
 

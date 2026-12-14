@@ -441,7 +441,6 @@ def build_table(exe_path: str, flow_path: str | None = None,
                       "bit k (1<<k) = option k+1 taken at least once",
         },
         "cgRows": cg_rows,
-        "sceneReplayVersion": 1,
         "sceneSlots": SCENE_SLOTS,
         "endingSlots": {str(k): v[0] for k, v in sorted(ENDING_SLOTS.items())},
         "endingSlotsConfidence": {str(k): v[1]
@@ -481,6 +480,8 @@ def build_table(exe_path: str, flow_path: str | None = None,
         try:
             if extract_replay_targets(pak_path) != expected:
                 problems.append("sceneSlots differs from the native replay switch")
+            else:
+                table["sceneReplayVersion"] = 1
         except (KeyError, ValueError) as err:
             problems.append(f"Cannot verify native replay switch: {err}")
     return table, problems
@@ -498,7 +499,7 @@ def main() -> None:
         help="verify choiceTable order against flow.json")
     ap.add_argument("--gflag", nargs="?", const=os.path.join(
         REPO, "..", ".cache", "game", "script.pak"), default=None,
-        help="verify GFLAG.dat slot ids against script.pak")
+        help="verify flag slots and certify scene replay targets against script.pak")
     args = ap.parse_args()
 
     if not os.path.isfile(args.exe):
