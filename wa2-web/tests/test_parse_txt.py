@@ -173,11 +173,13 @@ def test_catch_never_swallows_unknown_name_tags():
     assert events[0]["targets"] == []
     assert events[1]["t"] == "narrate"  # plain ASCII ??? text, not a target
 
-    # a real voice-context name is still consumed as the jump arg
-    toks = P.split_tokens(enc('CATCH,かずさ,「………」'))
+    # a real voice-context name is consumed as the jump arg AND latches the
+    # immediately following dialogue line (without shifting event indices).
+    toks = P.split_tokens(enc('春希,「前の台詞」,CATCH,かずさ,「………」'))
     events, _ = P.parse_tokens(toks)
-    assert events[0]["targets"] == ["かずさ"]
-    assert events[1]["t"] == "say" and events[1]["text"] == "………"
+    assert events[2]["t"] == "jump" and events[2]["targets"] == ["かずさ"]
+    assert events[3]["t"] == "say" and events[3]["speaker"] == "かずさ" \
+        and events[3]["text"] == "………"
 
 
 def test_jp_brackets_dialogue():

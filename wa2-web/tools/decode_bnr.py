@@ -247,8 +247,8 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
                 if arg not in (5, 131, 144, 150, 152, 153, 154, 155, 156, 157,
-                               165, 166, 167, 171, 173, 174, 175, 203,
-                               225, 226, 227, 229, 230):
+                               158, 159, 161, 165, 166, 167, 168, 171, 173,
+                               174, 175, 203, 225, 226, 227, 229, 230):
                     tainted = True
         else:
             i += 1
@@ -444,20 +444,21 @@ def bmp_records(body: list[int], tokens: list[str] | None,
 
 def mode_records(body: list[int], ev: int,
                  include_wait: bool = True) -> list[dict]:
-    """NovelMode (220) / EroMode (221) and the Wait (194) clock.
-
-    Wait records are only consumed by the BMP sequencer; scripts without a
-    BMP op do not need them in bnr.json at all.
-    """
+    """NovelMode (220) / EroMode (221) and the Wait (194) clock."""
     args, target, tainted = _eval_bmp_args(body, None)
     if tainted or not args:
         return []
     if target == 194:
         if not include_wait:
             return []
+        if len(args) >= 2 and args[1] != 0:
+            return []
         frames = args[0]
         if isinstance(frames, int) and 0 <= frames <= 60_000:
-            return [{"ev": ev, "wait": frames, "conf": "high"}]
+            row: dict = {"ev": ev, "wait": frames, "conf": "high"}
+            if len(args) >= 3 and isinstance(args[2], int) and args[2] != 0:
+                row["waitUninterruptible"] = True
+            return [row]
         return []
     if target not in (220, 221):
         return []
@@ -716,10 +717,15 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
     # The script uses 60 Hz ticks; generated timing fields are milliseconds.
     # Only use the effect where the argument position is unambiguous.
     effect = None
+    async_fields: dict = {}
     if is_ext and body is not None:
         stack, _ops, tainted = _eval_stmt_body(body)
         if not tainted and stack and isinstance(stack[0], int):
             effect = stack[0]
+        # Extended (4,225..227) arg 10 == 0 runs asynchronously (only yields
+        # until the image finishes loading; SceneBackground::dispatch).
+        if not tainted and len(stack) == 11 and isinstance(stack[10], int) and stack[10] == 0:
+            async_fields["bgAsync"] = True
     elif len(ops) == 1 and len(s) in (7, 9, 11):
         effect = s[0]
     fade = 0 if effect == -1 else round(max(0, fade or 0) * 1000 / 60)
@@ -733,17 +739,17 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
         if not is_grp and (y == 0 or y is None):
             out.append({"ev": ev, "layer": "bak", "clear": True,
                         "fadeMs": fade or 0, "sprClear": spr_clear,
-                        **transform_fields, "conf": "high"})
+                        **transform_fields, **async_fields, "conf": "high"})
         elif fade or spr_clear:
             out.append({"ev": ev, "fadeMs": fade or 0,
                         "sprClear": spr_clear, **transform_fields,
-                        "conf": "high"})
+                        **async_fields, "conf": "high"})
     elif x == -2 and (y == 0 or y is None):
         # 0x4168f1 (cmp ebx, 0xffffffec) copies the previous BG texture slot
         # into the active slot — backdrop is reused, never cleared to black.
         out.append({"ev": ev, "layer": layer, "bgReuse": True,
                     "fadeMs": fade or 0, "sprClear": spr_clear,
-                    **transform_fields, "conf": "high"})
+                    **transform_fields, **async_fields, "conf": "high"})
     elif x > 0:
         stems = (stem_candidates(x, y) if is_grp
                  else [bak_stem(x, y, tod)])
@@ -752,7 +758,7 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
                     "stems": stems,
                     "fadeMs": fade or 0,
                     "sprClear": spr_clear,
-                    **transform_fields, "conf": "high"})
+                    **transform_fields, **async_fields, "conf": "high"})
     return out
 
 
@@ -761,9 +767,10 @@ def dedupe_recs(recs: list[dict]) -> list[dict]:
     prev_key: str | None = None
     out: list[dict] = []
     for r in recs:
-        # Waits are a clock, not state: two identical waits at one event
-        # mean "twice as long" and must not be collapsed.
-        if "wait" in r:
+        # Waits and SE-wait barriers are a clock, not idempotent state: two
+        # identical waits at one event mean "twice as long" and must not be
+        # collapsed.
+        if "wait" in r or "ambWait" in r:
             out.append(r)
             prev_key = None
             continue
@@ -804,12 +811,56 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
         tod = _update_tod(s, ops, tod)
         body = bodies[idx] if idx < len(bodies) else None
         out.extend(image_records(s, ops, ev, tod, body))
-        for r in mode_records(body, ev, False):
-            if "ero" in r:
+        for r in mode_records(body, ev, True):
+            if "ero" in r or "wait" in r:
                 if idx > last_label:
                     r["conf"] = "hypothesis"
                 out.append(r)
     return out
+
+
+def inline_bgm_records(body: list[int], ev: int) -> list[dict]:
+    """Decode untainted (4,158)/(4,159)/(4,161) statements for inline sequencing.
+
+    Evaluates the statement stack through `_eval_stmt_body` so unary minus
+    (e.g. `1003` `-2`) folds cleanly and variable/compound operands
+    (e.g. `3008:66` track from a local variable) stay gated instead of
+    promoting unresolved literals to high-confidence stops or plays.
+    """
+    args, fn_ops, tainted = _eval_stmt_body(body)
+    if tainted or not all(isinstance(a, int) for a in args):
+        return []
+    calls = [arg for op, arg in fn_ops if op == 4]
+    if calls == [159] and len(args) == 1:
+        cue: dict = {"stop": True, "fade": args[0]}
+        if (fade_ms := frames_to_ms(args[0])) is not None:
+            cue["fadeMs"] = fade_ms
+        return [{"ev": ev, "bgm": cue, "conf": "high"}]
+    if calls == [161] and len(args) == 2:
+        vol = max(0, min(255, args[0]))
+        cue = {"vol": vol, "fade": args[1]}
+        if (fade_ms := frames_to_ms(args[1])) is not None:
+            cue["fadeMs"] = fade_ms
+        return [{"ev": ev, "bgm": cue, "conf": "high"}]
+    if calls == [5, 158] and len(fn_ops) == 3 and fn_ops[1][0] == 3 and len(args) == 3:
+        cue = {"stop": True, "fade": args[0]}
+        if (fade_ms := frames_to_ms(args[0])) is not None:
+            cue["fadeMs"] = fade_ms
+        return [{"ev": ev, "bgm": cue, "conf": "high"}]
+    if calls == [158] and len(args) == 4:
+        track, fade, _mode, vol = args
+        cue = {"fade": fade}
+        if (fade_ms := frames_to_ms(fade)) is not None:
+            cue["fadeMs"] = fade_ms
+        if track == 0 or track < 0 or track > 199:
+            cue["stop"] = True
+        else:
+            cue["track"] = track
+            clamped_vol = max(0, min(255, vol))
+            if clamped_vol != 255:
+                cue["vol"] = clamped_vol
+        return [{"ev": ev, "bgm": cue, "conf": "high"}]
+    return []
 
 
 def decode_script(data: bytes, script: str) -> list[dict]:
@@ -854,16 +905,12 @@ def decode_script(data: bytes, script: str) -> list[dict]:
     m = len(events)
     recs: list[dict] = []
     tod = 0
-    n = 0
     last_ev = 0
-    has_bmp = False
-    for idx, _off, _pushes, _ops, _raw, _floats in iter_statements(payload):
-        n = idx + 1
-        if any(o == 4 and a in BMP_TARGETS for o, a in _ops):
-            has_bmp = True
-    # SE plays (opcode (4,164), conf high) mapped like BGM.
+    # SE plays (opcode (4,164), conf high) mapped by statement index.
     se_by_stmt = {r["stmt"]: r["se"] for r in find_se(payload)}
-    for idx, off, pushes, ops, _raw, fl in iter_statements(payload):
+    stmts = list(iter_statements(payload))
+    n = len(stmts)
+    for idx, off, pushes, ops, _raw, fl in stmts:
         op_set = set(ops)
         if anchors is not None:
             ev = anchors[idx]
@@ -882,7 +929,9 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         body = bodies[idx] if idx < len(bodies) else []
         recs.extend(presentation_records(body, ev))
         recs.extend(bmp_records(body, txt_tokens, ev))
-        recs.extend(mode_records(body, ev, has_bmp))
+        recs.extend(mode_records(body, ev, True))
+        if any(o == 4 and a in (158, 159, 161) for o, a in ops):
+            recs.extend(inline_bgm_records(body, ev))
         if idx in se_by_stmt:
             recs.append({"ev": ev, "se": [se_by_stmt[idx]],
                          "conf": "high"})
@@ -902,6 +951,7 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         has165 = any(o == 4 and a == 165 for o, a in ops)
         has166 = any(o == 4 and a == 166 for o, a in ops)
         has167 = any(o == 4 and a == 167 for o, a in ops)
+        has168 = any(o == 4 and a == 168 for o, a in ops)
         # Mode 1 prepares silently; mode 2 starts the prepared handle.
         # Out-of-range channels are rejected.
         #
@@ -909,7 +959,11 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         # ramps channel ch volume to clamp(vol, 0, 255) over fade frames
         # (162 uses across 50 scripts; e.g. 1002 ev 181 fades in Kazusa's
         # piano on ch 2 from vol 0 to 150).
-        if has165 or has166 or has167:
+        #
+        # (4,168) [ch, uninterruptible] is SEW (WaitSE): blocks until SE
+        # channel ch finishes (or stops it on skip when uninterruptible==0;
+        # verified via whitealbum2-Android SceneEffects::dispatch).
+        if has165 or has166 or has167 or has168:
             args, fn_ops, tainted = _eval_stmt_body(body)
             calls = [arg for op, arg in fn_ops if op == 4]
             if not tainted and args and all(isinstance(arg, int) for arg in args) and 0 <= args[0] <= 15:
@@ -938,6 +992,11 @@ def decode_script(data: bytes, script: str) -> list[dict]:
                     if (fade_ms := frames_to_ms({-1: 15, -2: 30}.get(frames, frames))) is not None:
                         cue["fadeMs"] = fade_ms
                     recs.append({"ev": ev, "ambVol": cue, "conf": "high"})
+                elif calls == [168] and len(args) == 2:
+                    row = {"ev": ev, "ambWait": ch, "conf": "high"}
+                    if args[1] != 0:
+                        row["ambWaitUninterruptible"] = True
+                    recs.append(row)
         # Standing sprites (4,154)/(4,155): [pid, number, pos, ...].
         # WA2.exe: handlers 0x4553f0/0x455590 -> 0x4160e0 -> filename
         # sprintf("%s%06d.tga", table[prefix_id], file) under char\ ;

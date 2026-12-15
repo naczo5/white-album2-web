@@ -1,0 +1,293 @@
+// Pure, DOM-free planner for sequenced inter-event transitions.
+//
+// In the native engine (WA2.exe / whitealbum2-Android), commands between two
+// dialogue lines execute sequentially at 60 Hz: background transitions
+// (4,146..148) block for their fade duration (extended 4,225..227 with arg10=0
+// yield only until image load), scene colour commands (4,152)/(4,153) block
+// until their colour ramp finishes, Wait (4,194) pauses for N frames, and
+// WaitSE (4,168) blocks until an ambient/SE channel finishes playing.
+//
+// `wa2-web` anchors all inter-line statements to the next dialogue/latch/movie
+// event. On a forward step, this module splits the crossed BNR slice into
+// ordered phases separated by those blocking boundaries so the reader can play
+// multi-beat transitions (e.g. 1002 ev 184, 201, 215, 229, 678, 822) in order
+// instead of flattening them to t=0 where the last cue overwrites earlier work.
+
+import type { BnrRec } from "../engine/types";
+import { isEventInExecutedRanges } from "../engine/cfg-vm";
+
+export const TRANSITION_FRAME_MS = 1000 / 60;
+export const MAX_WAIT_MS = 15_000;
+
+export interface IndexedBnrRec {
+  /** Original index in the script's `bnr.recs[script]` array. */
+  recordIndex: number;
+  rec: BnrRec;
+}
+
+export interface TransitionPhase {
+  /** Inclusive index into `bnr.recs[script]` up to which state resolvers
+   * (backdrop, overlay, sprites, weather, chroma) should be evaluated. */
+  cutoffIndex: number;
+  /** Records executed when this phase begins, in exact BNR statement order. */
+  recs: BnrRec[];
+  /** Fixed delay (ms) after executing `recs` (and after image load when
+   * `waitsForImage` is set) before advancing to the next phase. */
+  waitMs: number;
+  /** Whether a `(4,194)` Wait barrier in this phase was marked uninterruptible (`arg2 != 0`). */
+  waitUninterruptible?: boolean;
+  /** Optional ambient/SE channel to wait on (`(4,168)` SEW) before advancing. */
+  waitAmbCh?: number;
+  /** Whether the bytecode flagged this SE wait as uninterruptible. */
+  waitAmbUninterruptible?: boolean;
+  /** True when `recs` itself starts a non-looping sound on `waitAmbCh` (so
+   * the phase must run before testing whether the channel is active). */
+  startsWaitedAmb?: boolean;
+  /** True when the phase ends on a backdrop/CG load whose `onload` must settle
+   * before starting `waitMs` (or proceeding for `bgAsync` commands). */
+  waitsForImage?: boolean;
+  /** True when the phase ends on a blocking scene colour transition (`(4,152)`/`(4,153)`). */
+  waitsForColour?: boolean;
+}
+
+function recordExecuted(
+  ranges: readonly [number, number][] | undefined,
+  ev: number,
+  current: number,
+): boolean {
+  if (!ranges) return true;
+  const idx = Math.floor(ev);
+  return idx === current || isEventInExecutedRanges(ranges, idx);
+}
+
+/** Resolve an image record's transition duration in ms (matches reader.ts). */
+export function transitionImageFadeMs(r: BnrRec, bnrVersion = 2): number {
+  if (bnrVersion >= 2) {
+    if (r.fadeMs !== undefined && Number.isFinite(r.fadeMs) && r.fadeMs > 0) {
+      return Math.min(MAX_WAIT_MS, Math.round(r.fadeMs));
+    }
+    return 0;
+  }
+  if (r.fade !== undefined && r.fade !== null && Number.isFinite(r.fade) && r.fade > 0) {
+    return Math.min(MAX_WAIT_MS, Math.round(r.fade * TRANSITION_FRAME_MS));
+  }
+  if (r.fadeMs !== undefined && Number.isFinite(r.fadeMs) && r.fadeMs > 0) {
+    return Math.min(MAX_WAIT_MS, Math.round(r.fadeMs * TRANSITION_FRAME_MS));
+  }
+  return 0;
+}
+
+function colourFrames(frames: number): number {
+  return frames === -1 ? 15 : frames === -2 ? 30 : Math.max(0, Math.trunc(frames));
+}
+
+/** Total native frames for a scene colour command (`(4,152)`/`(4,153)`). */
+export function transitionColourFrames(c: NonNullable<BnrRec["colour"]>): number {
+  return colourFrames(c.frames) + (c.returnFrames === null ? 0 : colourFrames(c.returnFrames));
+}
+
+/** True when a trailing record after a blocking backdrop/CG/colour op
+ * represents a staged follow-up action rather than passive metadata. */
+function isStagedFollowUp(r: BnrRec): boolean {
+  return (
+    r.layer !== undefined ||
+    r.wait !== undefined ||
+    r.ambWait !== undefined ||
+    r.amb !== undefined ||
+    r.ambPrepare !== undefined ||
+    r.ambStart !== undefined ||
+    r.ambStop !== undefined ||
+    r.ambVol !== undefined ||
+    r.bgm !== undefined ||
+    r.se !== undefined ||
+    r.spr !== undefined ||
+    r.sprHide !== undefined ||
+    r.bmp !== undefined ||
+    r.bmpAlpha !== undefined ||
+    r.bmpRelease !== undefined ||
+    r.colour !== undefined ||
+    r.chroma !== undefined ||
+    r.weather !== undefined ||
+    r.weatherStop !== undefined ||
+    r.shake !== undefined ||
+    r.cal !== undefined
+  );
+}
+
+/** Collect high-confidence records crossed when stepping from `fromEv`
+ * (exclusive; use `-1` on fresh script entry) to `toEv` (inclusive), dropping
+ * any record at/before `afterMovieEv`. Preserves original BNR array indices. */
+export function collectTransitionSlice(
+  recs: readonly BnrRec[] | null | undefined,
+  fromEv: number,
+  toEv: number,
+  executedRanges?: readonly [number, number][],
+  afterMovieEv = -1,
+): IndexedBnrRec[] {
+  if (!recs?.length || toEv < 0 || fromEv >= toEv) return [];
+  const out: IndexedBnrRec[] = [];
+  for (let i = 0; i < recs.length; i++) {
+    const rec = recs[i]!;
+    if (rec.conf !== "high") continue;
+    if (rec.ev <= fromEv || rec.ev > toEv) continue;
+    if (rec.ev <= afterMovieEv) continue;
+    if (!recordExecuted(executedRanges, rec.ev, toEv)) continue;
+    out.push({ recordIndex: i, rec });
+  }
+  out.sort((a, b) => a.rec.ev - b.rec.ev || a.recordIndex - b.recordIndex);
+  return out;
+}
+
+/** Split a crossed BNR record slice into ordered phases separated by blocking
+ * barriers (`wait`, `ambWait`, blocking `colour`, or a fading/loading `bak`/`grp`
+ * followed by staged work). */
+export function planTransitionPhases(
+  entries: readonly IndexedBnrRec[],
+  bnrVersion = 2,
+): TransitionPhase[] {
+  if (entries.length === 0) return [];
+  const phases: TransitionPhase[] = [];
+  let curRecs: BnrRec[] = [];
+  let curCutoff = entries[0]!.recordIndex;
+
+  const hasFollowUpAfter = (idx: number): boolean => {
+    for (let j = idx + 1; j < entries.length; j++) {
+      if (isStagedFollowUp(entries[j]!.rec)) return true;
+    }
+    return false;
+  };
+
+  const flush = (
+    waitMs: number,
+    opts?: {
+      waitUninterruptible?: boolean;
+      waitAmbCh?: number;
+      waitAmbUninterruptible?: boolean;
+      waitsForImage?: boolean;
+      waitsForColour?: boolean;
+    },
+  ): void => {
+    const waitAmbCh = opts?.waitAmbCh;
+    const startsWaitedAmb = waitAmbCh !== undefined && curRecs.some((r) =>
+      (r.amb && !r.amb.loop && r.amb.ch === waitAmbCh) ||
+      (r.ambStart && !r.ambStart.loop && r.ambStart.ch === waitAmbCh),
+    );
+    phases.push({
+      cutoffIndex: curCutoff,
+      recs: curRecs,
+      waitMs,
+      ...(opts?.waitUninterruptible ? { waitUninterruptible: true } : {}),
+      ...(waitAmbCh !== undefined ? { waitAmbCh } : {}),
+      ...(opts?.waitAmbUninterruptible ? { waitAmbUninterruptible: true } : {}),
+      ...(startsWaitedAmb ? { startsWaitedAmb: true } : {}),
+      ...(opts?.waitsForImage ? { waitsForImage: true } : {}),
+      ...(opts?.waitsForColour ? { waitsForColour: true } : {}),
+    });
+    curRecs = [];
+  };
+
+  for (let i = 0; i < entries.length; i++) {
+    const { recordIndex, rec } = entries[i]!;
+    curRecs.push(rec);
+    curCutoff = Math.max(curCutoff, recordIndex);
+
+    if (rec.wait !== undefined && rec.wait > 0) {
+      const ms = Math.min(MAX_WAIT_MS, Math.round(rec.wait * TRANSITION_FRAME_MS));
+      flush(ms, { waitUninterruptible: !!rec.waitUninterruptible });
+      continue;
+    }
+
+    if (rec.ambWait !== undefined) {
+      flush(0, {
+        waitAmbCh: rec.ambWait,
+        waitAmbUninterruptible: !!rec.ambWaitUninterruptible,
+      });
+      continue;
+    }
+
+    if (rec.colour && transitionColourFrames(rec.colour) > 0 && hasFollowUpAfter(i)) {
+      flush(0, { waitsForColour: true });
+      continue;
+    }
+
+    if (rec.layer === "bak" || rec.layer === "grp") {
+      if (hasFollowUpAfter(i)) {
+        const loadsImage = !rec.clear && !rec.bgReuse && !!rec.stems?.length;
+        if (rec.bgAsync) {
+          // Extended (4,225..227) arg10==0 yields only until the image loads;
+          // its fade runs concurrently with any subsequent Wait.
+          if (loadsImage) {
+            flush(0, { waitsForImage: true });
+            continue;
+          }
+        } else {
+          const fadeMs = transitionImageFadeMs(rec, bnrVersion);
+          if (fadeMs > 0) {
+            flush(fadeMs, { waitsForImage: loadsImage });
+            continue;
+          }
+        }
+      }
+    }
+  }
+
+  if (curRecs.length > 0) {
+    flush(0);
+  }
+  return phases;
+}
+
+/** True when a planned phase list actually contains a blocking barrier or
+ * multi-step sequence and should run through the inter-event sequencer rather
+ * than settling synchronously. */
+export function needsTransitionSequence(phases: readonly TransitionPhase[]): boolean {
+  if (phases.length === 0) return false;
+  if (phases.length > 1) return true;
+  const only = phases[0]!;
+  return (
+    only.waitMs > 0 ||
+    only.waitAmbCh !== undefined ||
+    !!only.waitsForImage ||
+    !!only.waitsForColour
+  );
+}
+
+/** True when Skip may not bypass this phase (`(4,194)` arg2!=0 or `(4,168)` arg1!=0). */
+export function isPhaseUninterruptible(phase: TransitionPhase): boolean {
+  return !!phase.waitUninterruptible || !!phase.waitAmbUninterruptible;
+}
+
+/** True when any remaining phase carries an uninterruptible wait flag. */
+export function hasUninterruptiblePhase(phases: readonly TransitionPhase[], fromIndex = 0): boolean {
+  for (let i = Math.max(0, fromIndex); i < phases.length; i++) {
+    if (isPhaseUninterruptible(phases[i]!)) return true;
+  }
+  return false;
+}
+
+/** Return the fade duration (ms) of the backdrop/clear cue that cleared an
+ * active CG overlay at/before `event`, or `0` for an instant clear / no clear. */
+export function resolveOverlayClearFadeMs(
+  recs: readonly BnrRec[] | null | undefined,
+  event: number,
+  executedRanges?: readonly [number, number][],
+  bnrVersion = 2,
+): number {
+  if (!recs?.length) return 0;
+  let bestEv = -1;
+  let bestIdx = -1;
+  let bestFade = 0;
+  for (let i = 0; i < recs.length; i++) {
+    const r = recs[i]!;
+    if (r.conf !== "high" || r.ev > event) continue;
+    if (!recordExecuted(executedRanges, r.ev, event)) continue;
+    const isClear = (r.layer === "bak" && !r.bgReuse) || (r.layer === "grp" && !!r.clear);
+    if (!isClear) continue;
+    if (r.ev > bestEv || (r.ev === bestEv && i > bestIdx)) {
+      bestEv = r.ev;
+      bestIdx = i;
+      bestFade = transitionImageFadeMs(r, bnrVersion);
+    }
+  }
+  return bestFade;
+}

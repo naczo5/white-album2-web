@@ -311,6 +311,107 @@ function watchStage(stage: HTMLElement): void {
   ro.observe(stage);
 }
 
+/** Apply a sequenced transition slice of BMP records synchronously (without
+ * starting an independent BMP wait timer — the inter-event sequencer drives
+ * the clock). Existing unchanged layers keep their live CSS opacity/fade
+ * transitions instead of snapping to target on every phase. */
+export function paintBmpPhase(
+  stage: HTMLElement,
+  recsUpToPhase: BmpLookup,
+  phaseRecs: readonly BmpRec[],
+  event: number,
+  chapter: string,
+  ranges?: readonly [number, number][],
+  transitionMs: (record: BmpRec) => number = () => 0,
+): void {
+  stopTimers();
+  watchStage(stage);
+  cursor = null;
+  const phaseSet = new Set(phaseRecs);
+  const state = new Map<number, BmpLayer>();
+  for (const r of recsUpToPhase ?? []) {
+    if (r.conf !== "high" || r.ev > event) continue;
+    if (!executed(ranges, r.ev, event)) continue;
+    if (phaseSet.has(r)) continue;
+    applyBmpRecord(state, r);
+  }
+  // Sync prior base without clobbering in-flight opacity transitions on
+  // layers already mounted by an earlier phase.
+  const space = spaceFor(stage);
+  const baseKeep = new Set<number>();
+  for (const layer of state.values()) {
+    const url = imageUrl(layer.file, chapter);
+    if (!url) continue;
+    baseKeep.add(layer.id);
+    let img = imgFor(stage, layer.id);
+    const created = !img;
+    if (!img) {
+      img = document.createElement("img");
+      img.className = "stage-bmp";
+      img.dataset.id = String(layer.id);
+      img.alt = "";
+      space.appendChild(img);
+    }
+    if (img.getAttribute("src") !== url) img.src = url;
+    styleLayer(img, layer, 0, created);
+  }
+  for (const img of [...space.querySelectorAll<HTMLImageElement>(
+    "img.stage-bmp:not(.stage-bmp-retiring)",
+  )]) {
+    if (!baseKeep.has(Number(img.dataset.id))) img.remove();
+  }
+  for (const r of phaseRecs) {
+    const fade = r.bmpAlpha ? bmpFadeMs(r.bmpAlpha.frames) : 0;
+    if (r.layer !== undefined) {
+      stage.querySelectorAll(".stage-bmp-retiring").forEach(img => img.remove());
+      const duration = transitionMs(r);
+      if (duration > 0) {
+        for (const layer of state.values()) {
+          if (layer.independent !== false) continue;
+          const image = imgFor(stage, layer.id);
+          if (!image) continue;
+          const outgoing = image.cloneNode(false) as HTMLImageElement;
+          outgoing.classList.add("stage-bmp-retiring");
+          outgoing.removeAttribute("data-id");
+          outgoing.style.opacity = window.getComputedStyle(image).opacity;
+          outgoing.style.transition = `opacity ${duration}ms linear`;
+          image.after(outgoing);
+          void outgoing.offsetWidth;
+          outgoing.style.opacity = "0";
+          window.setTimeout(() => outgoing.remove(), duration + 50);
+        }
+      }
+    }
+    const touchedId = r.bmp?.id ?? r.bmpAlpha?.id ?? r.bmpMove?.id ?? r.bmpRect?.id ?? r.bmpScale?.id;
+    applyBmpRecord(state, r);
+    const alpha = !!r.bmp || !!r.bmpAlpha;
+    const sp = spaceFor(stage);
+    const keep = new Set<number>();
+    for (const layer of state.values()) {
+      const url = imageUrl(layer.file, chapter);
+      if (!url) continue;
+      keep.add(layer.id);
+      let img = imgFor(stage, layer.id);
+      const created = !img;
+      if (!img) {
+        img = document.createElement("img");
+        img.className = "stage-bmp";
+        img.dataset.id = String(layer.id);
+        img.alt = "";
+        sp.appendChild(img);
+      }
+      if (img.getAttribute("src") !== url) img.src = url;
+      const updateThisAlpha = created || (alpha && layer.id === touchedId);
+      styleLayer(img, layer, r.bmpAlpha && layer.id === touchedId ? fade : 0, updateThisAlpha);
+    }
+    for (const img of [...sp.querySelectorAll<HTMLImageElement>(
+      "img.stage-bmp:not(.stage-bmp-retiring)",
+    )]) {
+      if (!keep.has(Number(img.dataset.id))) img.remove();
+    }
+  }
+}
+
 /** Render the BMP timeline for the current event. Re-renders of the same
  * event keep the live DOM (and do not restart fades); a new event/script
  * settles earlier records and replays the new event's short sequence. */
@@ -322,18 +423,47 @@ export function paintBmp(
   chapter: string,
   ranges?: readonly [number, number][],
   transitionMs: (record: BmpRec) => number = () => 0,
+  settled = false,
 ): void {
   if (cursor?.stage === stage && cursor.script === script &&
     cursor.event === event) return;
-  if (!cursor || cursor.stage !== stage || cursor.script !== script || event < cursor.event) {
+  if (!settled && (!cursor || cursor.stage !== stage || cursor.script !== script || event < cursor.event)) {
     stage.querySelectorAll(".stage-bmp-retiring").forEach(img => img.remove());
   }
   stopTimers();
   watchStage(stage);
   cursor = { script, event, stage };
   const base = resolveBmpBase(recs, event, ranges);
-  syncStage(stage, base, chapter);
   const actions = bmpActionsAt(recs, event, ranges);
+  if (settled) {
+    for (const r of actions) applyBmpRecord(base, r);
+    const space = spaceFor(stage);
+    const keep = new Set<number>();
+    for (const layer of base.values()) {
+      const url = imageUrl(layer.file, chapter);
+      if (!url) continue;
+      keep.add(layer.id);
+      let img = imgFor(stage, layer.id);
+      const created = !img;
+      if (!img) {
+        img = document.createElement("img");
+        img.className = "stage-bmp";
+        img.dataset.id = String(layer.id);
+        img.alt = "";
+        space.appendChild(img);
+      }
+      if (img.getAttribute("src") !== url) img.src = url;
+      // Preserve any still-running CSS opacity transition from the final phase.
+      styleLayer(img, layer, 0, created);
+    }
+    for (const img of [...space.querySelectorAll<HTMLImageElement>(
+      "img.stage-bmp:not(.stage-bmp-retiring)",
+    )]) {
+      if (!keep.has(Number(img.dataset.id))) img.remove();
+    }
+    return;
+  }
+  syncStage(stage, base, chapter);
   if (actions.length === 0) return;
 
   let index = 0;

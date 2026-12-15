@@ -1923,6 +1923,12 @@ h3::after {
   display: none;
 }
 
+.textbox.transition-hidden {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
 .speaker {
   margin-bottom: 0.18rem;
   font-family: var(--font-display);

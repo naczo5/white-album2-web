@@ -236,6 +236,42 @@ export function reconcileSceneVfx(
   return { cursor: { script, event }, chromaBase, chroma, colourBase, colour };
 }
 
+/** Apply a single inter-event transition phase's chroma and colour cues
+ * without advancing past later phases at the same event. */
+export function applySceneVfxPhase(
+  previous: SceneVfxPlayback | null,
+  script: string,
+  event: number,
+  phaseRecs: readonly SceneVfxRecord[],
+  skip = false,
+): SceneVfxPlayback {
+  const sameScript = previous?.cursor.script === script;
+  const chromaBase = sameScript && previous
+    ? { ...previous.chromaBase }
+    : previous
+      ? { ...previous.chroma }
+      : { background: DEFAULT_CHROMA, character: DEFAULT_CHROMA };
+  const colourBase = sameScript && previous
+    ? copySceneColour(previous.colourBase)
+    : previous
+      ? copySceneColour(previous.colour)
+      : neutralSceneColour();
+  let chroma = sameScript && previous ? { ...previous.chroma } : { ...chromaBase };
+  let colour = previous ? copySceneColour(previous.colour) : copySceneColour(colourBase);
+  for (const record of phaseRecs) {
+    if (record.conf !== "high") continue;
+    if (record.chroma) chroma = applyChroma(chroma, record.chroma);
+    if (record.colour) {
+      colour = colour.active
+        ? { ...colour, pending: [...colour.pending, { ...record.colour, rgb: [...record.colour.rgb] }] }
+        : beginSceneColour(colour, record.colour);
+      if (skip) colour = settleSceneColour(colour);
+    }
+  }
+  if (skip && colour.active) colour = settleSceneColour(colour);
+  return { cursor: { script, event }, chromaBase, chroma, colourBase, colour };
+}
+
 /** SVG matrix matching native image chroma's RGB-weighted grayscale blend.
  * Browser filter quantization can differ by one level from integer raster math. */
 export function chromaMatrix(value: number): number[] {
