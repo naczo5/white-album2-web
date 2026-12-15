@@ -1,40 +1,74 @@
 ---
 name: parity-gate
-description: Verify gameplay/path parity after any parser, router, flow-data, or decoder change. Use before committing anything that touches scenarios, choices, flags, or timelines.
+description: Verify gameplay/path parity and runtime playback integrity after any parser, router, flow-data, decoder, or reader change. Use before committing or merging anything that touches scenarios, choices, flags, timelines, or reader.ts.
 ---
 
 # Parity gate skill
 
-Parity is priority #1. Run the full table (`wa2-web/docs/QA.md`) — every
-row must stay green:
+Parity is priority #1. Run the full gate set before merging — every row must
+stay green:
 
 ```sh
-cd wa2-web && python3 -m pytest tests/ -q          # tools unit
-cd wa2-web/web && npx tsc --noEmit && npx vitest run  # web unit + types
-python3 tools/check_flow.py IR_DIR wa2-web/data/flow.json      # 32/32 choices
-python3 tools/check_bnr_choices.py IR_DIR script.pak           # 31/31 markers
-python3 tools/simulate.py --all                                # 0 stalls
-python3 tools/fetch_mao.py --check                             # v2.1.0 pin
+# 1. Python tools + corpus tests (set WA2_EN_PAK when available)
+cd wa2-web && WA2_EN_PAK=/path/to/en_main.pak python3 -m pytest tests/ -q
+
+# 2. Fresh BYOA build + flow/choice/simulation parity gates
+python3 tools/build.py MAIN_EN_PAK [SPECIAL_EN_PAK] OUT --game GAMEDIR [--mao MAO_SCRIPT_DATA]
+python3 tools/check_flow.py OUT/ir OUT/data/flow.json                    # 32/32 choices
+python3 tools/check_bnr_choices.py OUT/ir GAMEDIR/script.pak             # 32/32 markers
+python3 tools/simulate.py OUT/ir OUT/data/flow.json OUT/data/links.json data/terminals.json routers
+python3 tools/simulate.py OUT/ir OUT/data/flow.json OUT/data/links.json data/terminals.json first
+python3 tools/simulate.py OUT/ir OUT/data/flow.json OUT/data/links.json data/terminals.json special
+
+# 3. TypeScript + Vite shell build + full BYOA Vitest (saves + playthrough + reader)
+cd wa2-web/web && npx tsc --noEmit
+WA2_DATA_DIR=OUT/data WA2_NATIVE_SAVES=/path/to/saves WA2_SYS_SAVES=/path/to/saves npx vitest run
+
+# 4. Golden rule: zero game content tracked
+git ls-files | grep -E "public/data|public/assets|\.pak$|\.ogg$"
 ```
+
+## Runtime integration checklist (do NOT stop at pure helper tests!)
+
+Pure resolver tests (`bgm.test.ts`) miss state-machine and async bugs in
+`reader.ts`. Whenever a change touches `reader.ts`, transitions, audio, VFX,
+overlays, movies, or saves, add **reader-level fake-clock tests** (following
+`web/src/ui/transition.test.ts`) covering every applicable cell:
+
+- [ ] **Async `.vpk#start-end` audio:** resolution delay, completion, and
+  cancellation (late blob arrival after settlement/Q.Load must be a no-op).
+- [ ] **Slow image `onload` / `onerror`:** fade timers wait for image load;
+  retiring overlays/sprites never resurrect opacity on late `onload`.
+- [ ] **Player controls mid-transition/fade:** Click, Skip (including
+  `waitUninterruptible` / `ambWaitUninterruptible`), Auto, Hide/Reveal text,
+  and Menu (`pauseReader`) do not abandon transitions, skip lines, or leak
+  inherited/pending audio.
+- [ ] **Same-line re-renders:** settings change, Auto toggle, or backlog return
+  preserves active BGM/SE/colour ramps instead of snapping or releasing audio.
+- [ ] **Seeks, save loads, and storage compatibility:** zero event-index shifts
+  across all 221 scripts, backward seeks leave no stale timers/channels, and
+  `web/src/engine/save.test.ts` round-trip/legacy/quota tests stay green.
+- [ ] **Legacy pack fallback:** packs without newly emitted BNR fields (e.g.
+  v1/v2 packs without inline `bgm`) continue to work cleanly.
 
 ## Adding a gate (the pattern)
 
-1. Find engine ground truth first (a `.bnr` opcode, a flag table, an exe
-   string) — never gate on translation text alone.
+1. Verify engine ground truth first (`WA2.exe` disassembly +
+   `upstream/whitealbum2-Android` + real corpus counts) — never gate on
+   translation text or 1–2 examples alone.
 2. Put the extractor in `wa2-web/tools/` reading explicit paths, offline.
-3. Add synthetic unit tests (`wa2-web/tests/`, no assets) plus a corpus
-   case if it needs `WA2_EN_PAK` (skip gracefully without it).
-4. Wire into `tools/build.py` where inputs exist; document the row in
-   `docs/QA.md` with current numbers.
-5. Player-side: pure DOM-free resolvers in `web/src/ui/reader.ts` with
-   tests following `web/src/ui/bgm.test.ts` (stub `fetch` for manifest).
+3. Add synthetic unit tests AND a real-corpus test in `wa2-web/tests/`
+   confirming non-zero real emissions (skipping gracefully without `WA2_EN_PAK`).
+4. Wire into `tools/build.py` where inputs exist; update `docs/PARSING.md`,
+   `docs/REVIEW_TRACKER.md`, and local `docs/QA.md`.
+5. On the player side, add BOTH pure resolver tests AND reader-level fake-clock
+   integration tests for stateful/async behavior.
 
 ## Choices checklist (the usual breakage)
 
 - `check_flow.py`: coverage of all 32 nodes, exact option wording, goto
   targets, `play`-override deliberateness, endings/terminal refs.
-- `check_bnr_choices.py`: count-based (≥2×(4,208), ≥1×(4,209) per choice)
-  — fractional proximity is drift-prone, report it, don't gate on it.
-- Mega-token resplits must preserve CATCH voice targets
-  (`parse_txt.resplit_mega` + latch census); router `pick()` effects must
-  match `flow.json` node effects.
+- `check_bnr_choices.py`: count-based (≥2×(4,208), ≥1×(4,209) per choice),
+  including `_N` split `.bnr` files (`3904_2.bnr`).
+- Mega-token resplits and `CATCH,<speaker>` latching must preserve exact event
+  indices and voice targets (`parse_txt.py` + `tests/test_parse_txt.py`).
