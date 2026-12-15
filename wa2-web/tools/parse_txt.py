@@ -330,6 +330,10 @@ def parse_tokens(toks: list[str]) -> tuple[list[dict], list[str]]:
                     and valid_name(toks[j])
                     and j + 1 < n and is_spoken(toks[j + 1])):
                 targets.append(toks[j])
+                # A voice-context speaker name also latches the immediately
+                # following dialogue line (e.g. 1002 tok 184-186 CATCH,親志,"...").
+                # Keeping it on the jump event preserves event indices.
+                latch = toks[j]
                 j += 1
             events.append({"t": "jump", "kind": tok, "targets": targets,
                            "tok": i})

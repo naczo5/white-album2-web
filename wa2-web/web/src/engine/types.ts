@@ -177,6 +177,18 @@ export interface BnrRec {
   ambStopFadeMs?: number;
   /** Ambient channel volume change (4,167) [ch, vol, fadeFrames]. */
   ambVol?: { ch: number; vol: number; fadeMs?: number };
+  /** Ambient channel wait (4,168) [ch, uninterruptible]: block until channel finishes. */
+  ambWait?: number;
+  ambWaitUninterruptible?: boolean;
+  /** Inline BGM cue ((4,158)/(4,159)/(4,161)) in BNR statement order for
+   * sequenced inter-event transitions. */
+  bgm?: {
+    track?: number;
+    stop?: boolean;
+    fade?: number | null;
+    fadeMs?: number;
+    vol?: number;
+  };
   /** Native scene colour transition in 60 Hz logic frames; null return means hold. */
   colour?: { frames: number; returnFrames: number | null; rgb: number[] };
   /** Image chroma setting (0..256): selector 0 = both, 1 = background, 2 = character. */

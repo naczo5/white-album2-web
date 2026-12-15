@@ -311,6 +311,59 @@ function watchStage(stage: HTMLElement): void {
   ro.observe(stage);
 }
 
+/** Apply a sequenced transition slice of BMP records synchronously (without
+ * starting an independent BMP wait timer — the inter-event sequencer drives
+ * the clock). Applies all records in `recs` in order and renders the live
+ * phase's fade duration on any `bmpAlpha` / `layer` records in `phaseRecs`. */
+export function paintBmpPhase(
+  stage: HTMLElement,
+  recsUpToPhase: BmpLookup,
+  phaseRecs: readonly BmpRec[],
+  event: number,
+  chapter: string,
+  ranges?: readonly [number, number][],
+  transitionMs: (record: BmpRec) => number = () => 0,
+): void {
+  stopTimers();
+  watchStage(stage);
+  cursor = null;
+  const phaseSet = new Set(phaseRecs);
+  const state = new Map<number, BmpLayer>();
+  for (const r of recsUpToPhase ?? []) {
+    if (r.conf !== "high" || r.ev > event) continue;
+    if (!executed(ranges, r.ev, event)) continue;
+    if (phaseSet.has(r)) continue;
+    applyBmpRecord(state, r);
+  }
+  syncStage(stage, state, chapter);
+  for (const r of phaseRecs) {
+    const fade = r.bmpAlpha ? bmpFadeMs(r.bmpAlpha.frames) : 0;
+    if (r.layer !== undefined) {
+      stage.querySelectorAll(".stage-bmp-retiring").forEach(img => img.remove());
+      const duration = transitionMs(r);
+      if (duration > 0) {
+        for (const layer of state.values()) {
+          if (layer.independent !== false) continue;
+          const image = imgFor(stage, layer.id);
+          if (!image) continue;
+          const outgoing = image.cloneNode(false) as HTMLImageElement;
+          outgoing.classList.add("stage-bmp-retiring");
+          outgoing.removeAttribute("data-id");
+          outgoing.style.opacity = window.getComputedStyle(image).opacity;
+          outgoing.style.transition = `opacity ${duration}ms linear`;
+          image.after(outgoing);
+          void outgoing.offsetWidth;
+          outgoing.style.opacity = "0";
+          window.setTimeout(() => outgoing.remove(), duration + 50);
+        }
+      }
+    }
+    applyBmpRecord(state, r);
+    const alpha = !!r.bmp || !!r.bmpAlpha;
+    syncStage(stage, state, chapter, r.bmpAlpha ? () => fade : undefined, alpha);
+  }
+}
+
 /** Render the BMP timeline for the current event. Re-renders of the same
  * event keep the live DOM (and do not restart fades); a new event/script
  * settles earlier records and replays the new event's short sequence. */
@@ -322,6 +375,7 @@ export function paintBmp(
   chapter: string,
   ranges?: readonly [number, number][],
   transitionMs: (record: BmpRec) => number = () => 0,
+  settled = false,
 ): void {
   if (cursor?.stage === stage && cursor.script === script &&
     cursor.event === event) return;
@@ -332,8 +386,13 @@ export function paintBmp(
   watchStage(stage);
   cursor = { script, event, stage };
   const base = resolveBmpBase(recs, event, ranges);
-  syncStage(stage, base, chapter);
   const actions = bmpActionsAt(recs, event, ranges);
+  if (settled) {
+    for (const r of actions) applyBmpRecord(base, r);
+    syncStage(stage, base, chapter);
+    return;
+  }
+  syncStage(stage, base, chapter);
   if (actions.length === 0) return;
 
   let index = 0;

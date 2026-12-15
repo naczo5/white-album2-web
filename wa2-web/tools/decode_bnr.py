@@ -66,6 +66,8 @@ import parse_txt  # noqa: E402
 import bnr_anchor  # noqa: E402
 from proto_bgm import (  # noqa: E402
     code_off,
+    find_bgm,
+    find_bgm_vol,
     find_se,
     frames_to_ms,
     iter_statements,
@@ -247,7 +249,7 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
                 if arg not in (5, 131, 144, 150, 152, 153, 154, 155, 156, 157,
-                               165, 166, 167, 171, 173, 174, 175, 203,
+                               165, 166, 167, 168, 171, 173, 174, 175, 203,
                                225, 226, 227, 229, 230):
                     tainted = True
         else:
@@ -444,16 +446,14 @@ def bmp_records(body: list[int], tokens: list[str] | None,
 
 def mode_records(body: list[int], ev: int,
                  include_wait: bool = True) -> list[dict]:
-    """NovelMode (220) / EroMode (221) and the Wait (194) clock.
-
-    Wait records are only consumed by the BMP sequencer; scripts without a
-    BMP op do not need them in bnr.json at all.
-    """
+    """NovelMode (220) / EroMode (221) and the Wait (194) clock."""
     args, target, tainted = _eval_bmp_args(body, None)
     if tainted or not args:
         return []
     if target == 194:
         if not include_wait:
+            return []
+        if len(args) >= 2 and args[1] != 0:
             return []
         frames = args[0]
         if isinstance(frames, int) and 0 <= frames <= 60_000:
@@ -761,9 +761,10 @@ def dedupe_recs(recs: list[dict]) -> list[dict]:
     prev_key: str | None = None
     out: list[dict] = []
     for r in recs:
-        # Waits are a clock, not state: two identical waits at one event
-        # mean "twice as long" and must not be collapsed.
-        if "wait" in r:
+        # Waits and SE-wait barriers are a clock, not idempotent state: two
+        # identical waits at one event mean "twice as long" and must not be
+        # collapsed.
+        if "wait" in r or "ambWait" in r:
             out.append(r)
             prev_key = None
             continue
@@ -854,15 +855,41 @@ def decode_script(data: bytes, script: str) -> list[dict]:
     m = len(events)
     recs: list[dict] = []
     tod = 0
-    n = 0
     last_ev = 0
-    has_bmp = False
-    for idx, _off, _pushes, _ops, _raw, _floats in iter_statements(payload):
-        n = idx + 1
-        if any(o == 4 and a in BMP_TARGETS for o, a in _ops):
-            has_bmp = True
-    # SE plays (opcode (4,164), conf high) mapped like BGM.
+    # SE plays (opcode (4,164), conf high) and inline BGM ops ((4,158)/(4,159)/
+    # (4,161), conf high) mapped by statement index so the inter-event
+    # transition sequencer preserves exact order relative to waits/fades/SEs.
     se_by_stmt = {r["stmt"]: r["se"] for r in find_se(payload)}
+    bgm_by_stmt: dict[int, list[dict]] = {}
+    bgm_plays, bgm_stops, n = find_bgm(payload)
+    for p in bgm_plays:
+        cue: dict = {}
+        if p.get("fade") is not None:
+            cue["fade"] = p["fade"]
+        fade_ms = frames_to_ms(p["fade"] if p.get("fade") is not None else 0)
+        if fade_ms is not None:
+            cue["fadeMs"] = fade_ms
+        if p["track"] == 0:
+            cue["stop"] = True
+        else:
+            cue["track"] = p["track"]
+            if p.get("vol", 255) != 255:
+                cue["vol"] = p["vol"]
+        bgm_by_stmt.setdefault(p["stmt"], []).append(cue)
+    for stp in bgm_stops:
+        cue = {"stop": True}
+        if stp.get("fade") is not None:
+            cue["fade"] = stp["fade"]
+            fade_ms = frames_to_ms(stp["fade"])
+            if fade_ms is not None:
+                cue["fadeMs"] = fade_ms
+        bgm_by_stmt.setdefault(stp["stmt"], []).append(cue)
+    for v in find_bgm_vol(payload):
+        cue = {"vol": v["vol"], "fade": v["fade"]}
+        fade_ms = frames_to_ms(v["fade"])
+        if fade_ms is not None:
+            cue["fadeMs"] = fade_ms
+        bgm_by_stmt.setdefault(v["stmt"], []).append(cue)
     for idx, off, pushes, ops, _raw, fl in iter_statements(payload):
         op_set = set(ops)
         if anchors is not None:
@@ -882,7 +909,10 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         body = bodies[idx] if idx < len(bodies) else []
         recs.extend(presentation_records(body, ev))
         recs.extend(bmp_records(body, txt_tokens, ev))
-        recs.extend(mode_records(body, ev, has_bmp))
+        recs.extend(mode_records(body, ev, True))
+        if idx in bgm_by_stmt:
+            for cue in bgm_by_stmt[idx]:
+                recs.append({"ev": ev, "bgm": cue, "conf": "high"})
         if idx in se_by_stmt:
             recs.append({"ev": ev, "se": [se_by_stmt[idx]],
                          "conf": "high"})
@@ -902,6 +932,7 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         has165 = any(o == 4 and a == 165 for o, a in ops)
         has166 = any(o == 4 and a == 166 for o, a in ops)
         has167 = any(o == 4 and a == 167 for o, a in ops)
+        has168 = any(o == 4 and a == 168 for o, a in ops)
         # Mode 1 prepares silently; mode 2 starts the prepared handle.
         # Out-of-range channels are rejected.
         #
@@ -909,7 +940,11 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         # ramps channel ch volume to clamp(vol, 0, 255) over fade frames
         # (162 uses across 50 scripts; e.g. 1002 ev 181 fades in Kazusa's
         # piano on ch 2 from vol 0 to 150).
-        if has165 or has166 or has167:
+        #
+        # (4,168) [ch, uninterruptible] is SEW (WaitSE): blocks until SE
+        # channel ch finishes (or stops it on skip when uninterruptible==0;
+        # verified via whitealbum2-Android SceneEffects::dispatch).
+        if has165 or has166 or has167 or has168:
             args, fn_ops, tainted = _eval_stmt_body(body)
             calls = [arg for op, arg in fn_ops if op == 4]
             if not tainted and args and all(isinstance(arg, int) for arg in args) and 0 <= args[0] <= 15:
@@ -938,6 +973,11 @@ def decode_script(data: bytes, script: str) -> list[dict]:
                     if (fade_ms := frames_to_ms({-1: 15, -2: 30}.get(frames, frames))) is not None:
                         cue["fadeMs"] = fade_ms
                     recs.append({"ev": ev, "ambVol": cue, "conf": "high"})
+                elif calls == [168] and len(args) == 2:
+                    row = {"ev": ev, "ambWait": ch, "conf": "high"}
+                    if args[1] != 0:
+                        row["ambWaitUninterruptible"] = True
+                    recs.append(row)
         # Standing sprites (4,154)/(4,155): [pid, number, pos, ...].
         # WA2.exe: handlers 0x4553f0/0x455590 -> 0x4160e0 -> filename
         # sprintf("%s%06d.tga", table[prefix_id], file) under char\ ;
