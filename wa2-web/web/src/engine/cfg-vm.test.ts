@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ENDING_SLOTS,
   applyAssign,
+  choiceHistoryFlag,
   choiceOptionsAt,
   evalExpr,
   getGameFlag,
@@ -28,7 +29,7 @@ describe("CFG VM primitives", () => {
       l: [4, 9, 0],
       gflags: { "1": 1, "21": 1 },
       profileGameFlags: { "0": 1, "5": 1 },
-      replay: 1,
+      replay: 15,
     };
     expect(evalExpr(42, ctx)).toBe(42);
     expect(evalExpr({ t: "G", idx: 5 }, ctx)).toBe(10);
@@ -36,7 +37,7 @@ describe("CFG VM primitives", () => {
     expect(evalExpr({ t: "L", idx: 0, off: { t: "un", op: "-", x: 0 } }, ctx)).toBe(4);
     expect(evalExpr({ t: "gflag", id: 0 }, ctx)).toBe(1);
     expect(evalExpr({ t: "gflag", id: 99 }, ctx)).toBe(0);
-    expect(evalExpr({ t: "replay" }, ctx)).toBe(1);
+    expect(evalExpr({ t: "replay" }, ctx)).toBe(15);
     expect(evalExpr({ t: "un", op: "!", x: 0 }, ctx)).toBe(1);
     expect(evalExpr({ t: "bin", op: "&&", l: { t: "G", idx: 5 }, r: { t: "bin", op: ">", l: { t: "G", idx: 7 }, r: 5 } }, ctx)).toBe(1);
     expect(evalExpr({ t: "bin", op: "||", l: 0, r: { t: "gflag", id: 1 } }, ctx)).toBe(1);
@@ -63,6 +64,56 @@ describe("CFG VM primitives", () => {
     setGameFlag(1, 1, flags);
     expect(getGameFlag(1, flags.gflags, { "1": 0 })).toBe(1);
     expect(getGameFlag(5, flags.gflags, { "5": 1 })).toBe(1);
+  });
+
+  it("maps choice history to native GFlags and ORs the selected option bit", () => {
+    const table = { scriptIds: ["2001", "2019"], base: 900, stride: 4 };
+    expect(choiceHistoryFlag("2019", 3, table)).toBe(907);
+    expect(choiceHistoryFlag("missing", 0, table)).toBeNull();
+    expect(choiceHistoryFlag("2001", 4, table)).toBeNull();
+
+    const cfg: CfgData = { version: 1, vars: [], scripts: { "2001": { "0": [
+      { t: "choice", ev: 0, nodeIdx: 2, into: { t: "L", idx: 0 }, options: [
+        { n: 1, flagId: 99, cmp: 0, showWhenLocked: true },
+        { n: 2, flagId: 99, cmp: 0, showWhenLocked: true },
+      ] },
+      { t: "gotitle" },
+    ] } } };
+    const flags: Flags = { aff: {}, set: {}, gflags: { "902": 1 } };
+    const history: [string, number, number, number | null, number][] = [];
+    const opts = {
+      replay: 17,
+      choiceTable: { scriptIds: ["2001"], base: 900, stride: 4 },
+      profileChoiceHistory: { "2001-0": [1, 2] },
+      onChoiceHistory: (script: string, event: number, option: number, flag: number | null, value: number) => {
+        history.push([script, event, option, flag, value]);
+      },
+    };
+    seekCfg(cfg, { script: "2001", event: 0 }, flags, opts);
+    expect(choiceOptionsAt(cfg, { script: "2001", event: 0 }, flags, { ...opts, profileChoiceHistory: { "2001-0": [1] } }))
+      .toEqual([
+        { n: 1, unlocked: true, visible: true, rawUnlocked: true },
+        { n: 2, unlocked: false, visible: true, rawUnlocked: true },
+      ]);
+    // unlockAll does not bypass replay's native previously-selected filter.
+    expect(choiceOptionsAt(cfg, { script: "2001", event: 0 }, flags, { ...opts, unlockAll: true, profileChoiceHistory: { "2001-0": [1] } })[1]?.unlocked)
+      .toBe(false);
+
+    const lockedCfg: CfgData = { version: 1, vars: [], scripts: { "2001": { "0": [
+      { t: "choice", ev: 0, nodeIdx: 2, into: { t: "L", idx: 0 }, options: [
+        { n: 1, flagId: 12, cmp: 1, showWhenLocked: true },
+        { n: 2, flagId: 12, cmp: 1, showWhenLocked: true },
+      ] },
+    ] } } };
+    seekCfg(lockedCfg, { script: "2001", event: 0 }, flags, opts);
+    expect(choiceOptionsAt(lockedCfg, { script: "2001", event: 0 }, flags, {
+      ...opts,
+      unlockAll: true,
+      profileChoiceHistory: { "2001-0": [2] },
+    })[1]).toEqual({ n: 2, unlocked: false, visible: true, rawUnlocked: false });
+    expect(pickCfg(cfg, { script: "2001", event: 0 }, 2, flags, opts).ended).toBe(true);
+    expect(flags.gflags?.["902"]).toBe(3);
+    expect(history).toEqual([["2001", 0, 2, 902, 3]]);
   });
 
   it("syncs G[5..10] <-> flags.aff", () => {
@@ -109,6 +160,19 @@ describe("CFG VM primitives", () => {
     expect(seedCfgLocals({ aff: {}, set: {} }, locals)).toBe(false);
     expect(seedCfgLocals(flags, [])).toBe(false);
     expect(seedCfgLocals(flags, undefined)).toBe(false);
+  });
+});
+
+describe("deep CFG seeking", () => {
+  it("reaches the target after more than 4,000 instructions", () => {
+    const cfg: CfgData = { version: 1, vars: [], scripts: { "2001": { "0": [
+      ...Array.from({ length: 5000 }, () => ({ t: "setL" as const, idx: 0, op: "+=" as const, val: 1 })),
+      { t: "play" as const, from: 50, to: 52 },
+    ] } } };
+    const flags: Flags = { aff: {}, set: {} };
+    expect(seekCfg(cfg, { script: "2001", event: 50 }, flags)).toEqual({ script: "2001", event: 50 });
+    expect(flags.cfg?.l[0]).toBe(5000);
+    expect(stepCfg(cfg, { script: "2001", event: 50 }, flags).pos.event).toBe(51);
   });
 });
 
@@ -220,6 +284,24 @@ describe("CFG VM execution, choices, SCall/ret and Router integration", () => {
       { n: 2, unlocked: true, visible: true, rawUnlocked: true },
       { n: 3, unlocked: false, visible: false, rawUnlocked: false },
     ]);
+  });
+
+  it("emits entry unlocks during live replay without firing them during a seek", () => {
+    const unlocked: number[] = [];
+    const replayCfg: CfgData = {
+      ...cfg,
+      scripts: {
+        ...cfg.scripts,
+        "2002": { "0": [{ t: "setGFlag", id: 310, val: 1 }, { t: "play", from: 0, to: 1 }] },
+      },
+    };
+    const r = new Router(scenarios, flow, undefined, { version: 1, terminals: {} }, {
+      cfg: replayCfg, onGameFlag: id => unlocked.push(id),
+    });
+    r.seek({ script: "2002", event: 0 }, { aff: {}, set: {} });
+    expect(unlocked).toEqual([]);
+    expect(r.startReplay("2002", 12, { aff: {}, set: {} })).toEqual({ script: "2002", event: 0 });
+    expect(unlocked).toEqual([310]);
   });
 
   it("tracks executedRanges, SCall/ret stack, SetGameFlag callback and endings through Router", () => {

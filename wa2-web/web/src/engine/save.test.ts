@@ -62,6 +62,20 @@ describe("saves", () => {
     expect(() => deserialize(JSON.stringify({ ...s, bgm: { track: "x" } }))).toThrow();
   });
 
+  it("preserves ducked BGM in saves and handles legacy and invalid volumes", () => {
+    const s = newSave("x", { script: "2019", event: 1 });
+    s.bgm = { track: 41, vol: 40 };
+    expect(deserialize(serialize(s)).bgm).toEqual({ track: 41, vol: 40 });
+    expect(deserialize(JSON.stringify({ ...s, bgm: { track: 41 } })).bgm).toEqual({ track: 41 });
+    expect(deserialize(JSON.stringify({ ...s, bgm: { track: 41, vol: 255 } })).bgm).toEqual({ track: 41, vol: 255 });
+    for (const vol of [-1, 256, "40", null]) {
+      expect(() => deserialize(JSON.stringify({ ...s, bgm: { track: 41, vol } }))).toThrow();
+    }
+    const quota = { setItem: () => { throw new Error("QuotaExceededError"); } } as unknown as Storage;
+    expect(writeAutosave(quota, s)).toBe(false);
+    expect(s.bgm).toEqual({ track: 41, vol: 40 });
+  });
+
   it("repairs a missing updatedAt from an imported file", () => {
     const s = newSave("x", { script: "2019", event: 1 });
     const raw = JSON.stringify({ ...s, updatedAt: undefined });
@@ -111,6 +125,7 @@ describe("saves", () => {
     );
     const res = r.pick({ script: "2019", event: 0 }, 1, { aff: {}, set: {} });
     expect(res.ending).toBe("test-end");
+    expect(res.unlockedEndings).toEqual(["test-end"]);
     expect(res.next).toEqual({ script: "2019", event: 1 });
   });
 
@@ -156,6 +171,13 @@ describe("saves", () => {
     expect(readAutosave(storage)?.name).toBe("auto");
     expect(store.has("wa2web.quicksave")).toBe(true);
     expect(store.has("wa2web.autosave")).toBe(true);
+    writeSlot(storage, 0, auto);
+    const savedBytes = [...store];
+    const preview = newSave("replay preview", { script: "2031", event: 10 });
+    expect(writeQuicksave(storage, preview, { replay: 2 })).toBe(false);
+    expect(writeAutosave(storage, preview, { replay: 2 })).toBe(false);
+    expect(writeSlot(storage, 0, preview, { replay: 2 })).toBe(false);
+    expect([...store]).toEqual(savedBytes);
   });
 
   it("namespaces demo and pack saves away from the local build", async () => {    const { setSaveNamespace, readAutosave, readQuicksave, writeAutosave, writeQuicksave } = await import("./save");
@@ -218,6 +240,29 @@ describe("saves", () => {
     clearProfile(storage);
     expect(readProfile(storage)).toBeNull();
     expect(store.has("wa2web.profile")).toBe(false);
+  });
+
+  it("preserves legacy profile data when movie progress is added, including quota errors", () => {
+    setSaveNamespace("");
+    const entries = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => entries.get(k) ?? null,
+      setItem: (k: string, v: string) => { entries.set(k, v); },
+    } as Storage;
+    entries.set("wa2web.profile", JSON.stringify({
+      version: 1, importedAt: "old", readKeys: ["1:2"], visited: [],
+      endings: [], seenPicks: {}, cg: [], music: [], movies: [2], ero: [], gates: {},
+    }));
+    const p = readProfile(storage)!;
+    p.movies.push(13);
+    p.gameFlags = { "213": 1 };
+    expect(writeProfile(storage, p)).toBe(true);
+    expect(readProfile(storage)?.movies).toEqual([2, 13]);
+    expect(readProfile(storage)?.gameFlags?.["213"]).toBe(1);
+    expect(readProfile(storage)?.readKeys).toEqual(["1:2"]);
+    const full = { ...storage, setItem: () => { throw new Error("quota"); } } as Storage;
+    expect(writeProfile(full, p)).toBe(false);
+    expect(readProfile(storage)?.movies).toEqual([2, 13]);
   });
 
   it("sanitizes a malformed stored profile instead of throwing", async () => {
@@ -289,7 +334,7 @@ describe("saves", () => {
   it("round-trips flags.g, flags.gflags, and flags.cfg with callStack cleanly", () => {
     const s = newSave("Haruki", { script: "1012_030_2", event: 4 });
     s.flags.g = [0, 0, 0, 0, 0, 7, 1, 5];
-    s.flags.gflags = { "0": 1, "21": 1 };
+    s.flags.gflags = { "0": 1, "21": 1, "902": 3 };
     s.flags.cfg = {
       script: "1012_030_2",
       entry: "10",
@@ -311,7 +356,7 @@ describe("saves", () => {
     };
     const back = deserialize(serialize(s));
     expect(back.flags.g).toEqual([0, 0, 0, 0, 0, 7, 1, 5]);
-    expect(back.flags.gflags).toEqual({ "0": 1, "21": 1 });
+    expect(back.flags.gflags).toEqual({ "0": 1, "21": 1, "902": 3 });
     expect(back.flags.cfg).toEqual(s.flags.cfg);
   });
 
@@ -349,6 +394,45 @@ describe("saves", () => {
       gameFlags: { "0": 1, "bad": "nope", "2": 3.5 },
     }));
     expect(readProfile(storage)?.gameFlags).toEqual({ "0": 1 });
+  });
+
+  it("round-trips choice history under the existing profile key and tolerates quota errors", async () => {
+    const { readProfile, setSaveNamespace, writeProfile } = await import("./save");
+    setSaveNamespace("");
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() { return store.size; },
+    } as Storage;
+    const p: SysProfile = {
+      version: 1,
+      importedAt: "2026-12-14T00:00:00.000Z",
+      readKeys: [], visited: [], endings: [],
+      seenPicks: { "2019-1484": [1, 3] },
+      cg: [], music: [], movies: [], ero: [], gates: {},
+    };
+    expect(writeProfile(storage, p)).toBe(true);
+    expect(store.has("wa2web.profile")).toBe(true);
+    expect(readProfile(storage)?.seenPicks).toEqual({ "2019-1484": [1, 3] });
+
+    // Older v1 profiles without choice history still load with an empty map.
+    store.set("wa2web.profile", JSON.stringify({ version: 1, importedAt: "legacy" }));
+    expect(readProfile(storage)?.seenPicks).toEqual({});
+
+    const denied = {
+      getItem: () => null,
+      setItem: () => { throw new Error("QuotaExceededError"); },
+      removeItem: () => undefined,
+      clear: () => undefined,
+      key: () => null,
+      get length() { return 0; },
+    } as unknown as Storage;
+    expect(writeProfile(denied, p)).toBe(false);
+    expect(readProfile(denied)).toBeNull();
   });
 
   it("hardens deserialize against malformed non-object payloads while preserving legacy saves", () => {
@@ -422,7 +506,7 @@ describe("saves", () => {
     const quick = { ...newSave("QuickRun", { script: "2020", event: 10 }), updatedAt: "2026-10-02T11:22:33.000Z" };
     const slot0 = { ...newSave("SlotZero", { script: "1001", event: 3 }), updatedAt: "2026-09-15T08:00:00.000Z" };
     const slot4 = { ...newSave("SlotFour", { script: "3016", event: 500 }), updatedAt: "2026-10-05T19:30:00.000Z" };
-    slot4.bgm = { track: 17 };
+    slot4.bgm = { track: 17, vol: 40 };
     slot4.flags.g = [0, 1, 2];
     slot4.flags.gflags = { "21": 1 };
     writeAutosave(srcStorage, auto, { preserveUpdatedAt: true });
@@ -530,7 +614,7 @@ describe("saves", () => {
     expect(readQuicksave(dstStorage)?.updatedAt).toBe("2026-10-02T11:22:33.000Z");
     expect(readSlot(dstStorage, 0)?.updatedAt).toBe("2026-09-15T08:00:00.000Z");
     expect(readSlot(dstStorage, 4)?.updatedAt).toBe("2026-10-05T19:30:00.000Z");
-    expect(readSlot(dstStorage, 4)?.bgm).toEqual({ track: 17 });
+    expect(readSlot(dstStorage, 4)?.bgm).toEqual({ track: 17, vol: 40 });
     expect(readSlot(dstStorage, 4)?.flags.g).toEqual([0, 1, 2]);
     expect(readProfile(dstStorage)).toEqual(prof);
     expect(readReadKeysFromStorage(dstStorage).sort()).toEqual(["1001:0", "1001:1", "2019:10", "2019:11"]);

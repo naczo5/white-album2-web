@@ -144,13 +144,13 @@ describe("presentation forward steps", () => {
     expect(resolveModes(recs, 4)).toEqual({ novel: true, ero: false });
   });
 
-  it("applies the original ero_voice rule: female-only mutes non-heroines", () => {
+  it("applies the original ero_voice rule: the adult setting mutes the protagonist", () => {
     // Slots 1..5 are kazusa/setsuna/koharu/izumi/mari; 0 is Haruki.
     for (const chr of [1, 2, 3, 4, 5]) {
       expect(eroVoiceAllowed(chr, true, false)).toBe(true);
     }
     expect(eroVoiceAllowed(0, true, false)).toBe(false);
-    expect(eroVoiceAllowed(10, true, false)).toBe(false);
+    expect(eroVoiceAllowed(10, true, false)).toBe(true);
     // Normal playback and non-EroMode keep every voice; unknown ids are safe.
     expect(eroVoiceAllowed(0, true, true)).toBe(true);
     expect(eroVoiceAllowed(0, false, false)).toBe(true);

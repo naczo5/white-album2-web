@@ -18,7 +18,8 @@ describe("text projection", () => {
 
   it("strips non-F16 wrappers, keeps text", () => {
     const html = renderText('<F14"Then why">');
-    expect(html).toContain("Then why");
+    expect(html).toBe("<span>Then why</span>");
+    expect(plainText('<F14"Then why">')).toBe("Then why");
     expect(html).not.toContain("F14");
     expect(html).not.toContain("whisper");
   });
@@ -42,10 +43,36 @@ describe("text projection", () => {
   it("renders both ruby forms", () => {
     expect(renderText("[R空港^ここ]")).toContain("<ruby>空港<rt>ここ</rt></ruby>");
     expect(renderText("[R年下の男|おまえ]")).toContain("<ruby>年下の男<rt>おまえ</rt></ruby>");
+    expect(renderText("<R漢字|かんじ>")).toContain("<ruby>漢字<rt>かんじ</rt></ruby>");
+    expect(plainText("<F16<R漢字|かんじ>>")).toBe("漢字");
+  });
+
+  it("handles escaped ruby delimiters and nested scopes in both projections", () => {
+    expect(renderText(String.raw`<Rfoo\|bar|reading>`)).toContain("<ruby>foo|bar<rt>reading</rt></ruby>");
+    expect(plainText(String.raw`<Rfoo\|bar|reading>`)).toBe("foo|bar");
+    expect(renderText("<R<F16base>|reading>")).toContain('<span class="whisper"><ruby>base<rt>reading</rt></ruby></span>');
+    expect(plainText("<R<F16base>|reading>")).toBe("base");
+    expect(renderText(String.raw`<R\<x\>&|r&>`)).toContain("&lt;x&gt;&amp;<rt>r&amp;</rt>");
+    expect(plainText(String.raw`[Rfoo\|bar^reading]`)).toBe("foo|bar");
+  });
+
+  it("gives a mixed-style ruby base one reading and preserves lowercase tags", () => {
+    const raw = "<rA<F16B>C|read>";
+    expect(renderText(raw)).toBe('<span><ruby>A<span class="whisper">B</span>C<rt>read</rt></ruby></span>');
+    expect(plainText(raw)).toBe("ABC");
+    expect(renderText("<rbase|>")).toBe("<span>base</span>");
   });
 
   it("escapes HTML in dialogue", () => {
     expect(renderText("<F16a&b>")).toContain("a&amp;b");
+  });
+
+  it("preserves literal placeholder characters in and around ruby", () => {
+    const text = "\ue000word\ue001\ue006e002";
+    const ruby = `<R${text}|${text}>`;
+    expect(renderText(ruby)).toBe(`<span><ruby>${text}<rt>${text}</rt></ruby></span>`);
+    expect(plainText(ruby)).toBe(text);
+    expect(spanize(text)).toEqual([{ text }]);
   });
 
   it("plainText strips markup for backlog", () => {

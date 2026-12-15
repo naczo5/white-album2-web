@@ -84,9 +84,6 @@ export interface SaveHooks {
   loadNativePos?: () => Promise<NativePosData | null>;
   /** Called after an import/removal so callers can repaint and re-sync. */
   onProfileChange?(p: SysProfile | null): void;
-  /** Optional autosave override for full-backup export (used during detached
-   * scene replays so the pre-replay autosave is backed up instead). */
-  getAutosaveForBackup?: () => SaveData | null | undefined;
   /** Called after a full backup is written to storage so callers can sync
    * live profile, read set, settings, and in-memory autosave without leaving
    * the Save / Load screen. */
@@ -354,10 +351,16 @@ export function profileGateLabels(gates: Record<string, number> | null | undefin
   return out;
 }
 
+function profileMovieLabel(profile: SysProfile): string {
+  // Old imports used 0 for an unrelated slot. A real movie 0 has GFlag 200.
+  const firstMovieSeen = (profile.gameFlags?.["200"] ?? 0) > 0;
+  const count = profile.movies.filter(id => id !== 0 || firstMovieSeen).length;
+  return `${count} movie${count === 1 ? "" : "s"}`;
+}
+
 export function profileCard(p: SysProfile, cgRows?: number[][]): string {
   const gallery = cgRows && cgRows.length > 0 ? countGalleryRows(new Set(p.cg), cgRows) : null;
   const imported = p.importedAt ? p.importedAt.slice(0, 16).replace("T", " ") : "unknown";
-  const films = p.movies.filter((id) => id !== 0);
   // Gate flags are easy to lose in a stat strip; give them their own line
   // so a cleared Coda / Chiaki True route is actually visible.
   const gates = profileGateLabels(p.gates);
@@ -367,10 +370,7 @@ export function profileCard(p: SysProfile, cgRows?: number[][]): string {
     `${p.endings.length} ending${p.endings.length === 1 ? "" : "s"}`,
     gallery ? `gallery ${gallery.unlocked}/${gallery.total} CGs` : `gallery ${p.cg.length} CGs`,
     `${p.music.length} music track${p.music.length === 1 ? "" : "s"}`,
-    // Movie id 0 is the "all movies unlocked" sentinel, not a film.
-    p.movies.includes(0)
-      ? `all movies${films.length > 0 ? ` (${films.length} flagged)` : ""}`
-      : `${films.length} movie${films.length === 1 ? "" : "s"}`,
+    profileMovieLabel(p),
   ];
   const origin = p.fileName
     ? `${escapeHtml(p.fileName)} · imported ${escapeHtml(imported)}`
@@ -722,7 +722,6 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     exportFullBackupAction({
       demo: h.demo,
       profile,
-      autosaveOverride: h.getAutosaveForBackup?.(),
       notify: h.notify,
     });
     renderSaves(el, { ...h, profile });
@@ -737,7 +736,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   );
   el.querySelectorAll("[data-save]").forEach((b) =>
     b.addEventListener("click", () => {
-      const ok = writeSlot(storage, Number((b as HTMLElement).dataset.save), h.save);
+      const ok = writeSlot(storage, Number((b as HTMLElement).dataset.save), h.save, { replay: h.router.replay });
       h.notify(ok ? "Saved to slot." : "Browser storage is full or unavailable; slot was not saved.");
       renderSaves(el, h);
     }),
@@ -770,7 +769,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   );
 
   el.querySelector("[data-quick-save]")?.addEventListener("click", () => {
-    const ok = writeQuicksave(storage, h.save);
+    const ok = writeQuicksave(storage, h.save, { replay: h.router.replay });
     h.notify(ok ? "Quick saved." : "Browser storage is full or unavailable; quick save failed.");
     renderSaves(el, h);
   });
@@ -888,7 +887,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
         `${sysImported.profile.endings.length} endings, ` +
         `${sysImported.profile.cg.length} gallery CGs, ` +
         `${sysImported.profile.music.length} music tracks, ` +
-        `${sysImported.profile.movies.includes(0) ? "all movies" : `${sysImported.profile.movies.length} movies`}; ` +
+        `${profileMovieLabel(sysImported.profile)}; ` +
         `reading position unchanged`
       : "";
     // Storage can reject the profile and/or the read set while the parse

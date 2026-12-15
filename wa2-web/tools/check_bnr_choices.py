@@ -6,8 +6,9 @@ sit exactly on choice token positions, and every choice is followed by the
 files (1001, 2001, 3001) contain neither opcode. So a parsed choice with no
 nearby (4,208) is either a parser false positive or a missed engine choice.
 
-Also reports (4,137) script-load head keys: base files open [0,SCRIPT],
-variant files [N,SCRIPT] (N = entry/replay key, e.g. 1008_020 -> 199).
+Also reports (4,137) voice-chapter head keys: base files open [0,SCRIPT],
+variant files [N,SCRIPT] (e.g. 1008_020 -> 199); these select voice
+chapters, not control-flow entry points.
 
 Usage:
   python3 check_bnr_choices.py IR_DIR SCRIPT_PAK [--report]
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +45,8 @@ def main() -> None:
     with open(script_pak, "rb") as f:
         pak_data = f.read()
 
+    members = {e.name[:-4] for e in kcap.read_index(pak_data)
+               if not e.is_folder and e.name.lower().endswith(".bnr")}
     gaps: list[str] = []
     n_choice = n_marked = 0
     entry_keys: dict[str, int | None] = {}
@@ -58,20 +62,26 @@ def main() -> None:
                       if isinstance(e, dict) and e.get("t") == "choice"]
         if not choice_evs:
             continue
-        try:
-            stmts = bnr_ops(pak_data, script)
-        except KeyError:
-            print(f"  {script}: no .bnr in script.pak")
+        # Split scripts contain one logical scenario across numbered members.
+        # Count their markers together, but retain the base head for reporting.
+        parts = sorted((name for name in members if name == script or
+                        re.fullmatch(re.escape(script) + r"_\d+", name)),
+                       key=lambda name: (name != script, name))
+        n_choice += len(choice_evs)
+        if not parts:
+            gaps.append(f"{script}: no .bnr in script.pak")
             continue
+        try:
+            stmts = [stmt for part in parts for stmt in bnr_ops(pak_data, part)]
         except Exception as e:
-            print(f"  {script}: .bnr unreadable ({e})")
+            gaps.append(f"{script}: .bnr unreadable ({e})")
             continue
         n = len(stmts)
         marked = [i for i, (_ix, _off, pushes, ops, _r, _f) in enumerate(stmts)
                   if any(o == 4 and a == 208 for o, a in ops)]
         commits = sum(1 for (_ix, _off, _p, ops, _r, _f) in stmts
                       if any(o == 4 and a == 209 for o, a in ops))
-        # (4,137) head key: first statement carrying a (4,137) op
+        # (4,137) voice-chapter head key: first statement carrying a (4,137) op
         key = None
         for (_ix, _off, pushes, ops, _r, _f) in stmts[:5]:
             if any(o == 4 and a == 137 for o, a in ops):
@@ -82,7 +92,6 @@ def main() -> None:
         # Fractional proximity is reported, not gated (JP counters drift
         # non-linearly vs EN events; verified offsets: 2004 off-by-9).
         m = len(events)
-        n_choice += len(choice_evs)
         ok = len(marked) >= 2 * len(choice_evs) and commits >= len(choice_evs)
         if ok:
             n_marked += len(choice_evs)

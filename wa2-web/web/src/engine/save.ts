@@ -291,7 +291,11 @@ export function validateSave(raw: unknown): SaveData {
     if (!isPlainObject(data.bgm) || !Number.isInteger((data.bgm as { track?: unknown }).track)) {
       throw new Error("bad bgm state");
     }
-    data.bgm = { track: (data.bgm as { track: number }).track };
+    const bgm = data.bgm as { track: number; vol?: unknown };
+    if (bgm.vol !== undefined && (typeof bgm.vol !== "number" || !Number.isFinite(bgm.vol) || bgm.vol < 0 || bgm.vol > 255)) {
+      throw new Error("bad bgm volume");
+    }
+    data.bgm = { track: bgm.track, ...(bgm.vol !== undefined ? { vol: bgm.vol as number } : {}) };
   }
   if (data.translation !== undefined && typeof data.translation !== "string") {
     delete data.translation;
@@ -366,9 +370,9 @@ export function writeSlot(
   storage: Storage | null,
   i: number,
   save: SaveData,
-  opts?: { preserveUpdatedAt?: boolean },
+  opts?: { preserveUpdatedAt?: boolean; replay?: number },
 ): boolean {
-  if (!storage) return false;
+  if (!storage || opts?.replay) return false;
   try {
     storage.setItem(SLOT_KEY(i), serialize(save, opts));
     return true;
@@ -407,9 +411,9 @@ export function findFirstEmptySlot(storage: Storage | null): number {
 export function writeAutosave(
   storage: Storage | null,
   save: SaveData,
-  opts?: { preserveUpdatedAt?: boolean },
+  opts?: { preserveUpdatedAt?: boolean; replay?: number },
 ): boolean {
-  if (!storage) return false;
+  if (!storage || opts?.replay) return false;
   try {
     storage.setItem(storageKey("autosave"), serialize(save, opts));
     return true;
@@ -421,9 +425,9 @@ export function writeAutosave(
 export function writeQuicksave(
   storage: Storage | null,
   save: SaveData,
-  opts?: { preserveUpdatedAt?: boolean },
+  opts?: { preserveUpdatedAt?: boolean; replay?: number },
 ): boolean {
-  if (!storage) return false;
+  if (!storage || opts?.replay) return false;
   try {
     storage.setItem(storageKey("quicksave"), serialize(save, opts));
     return true;

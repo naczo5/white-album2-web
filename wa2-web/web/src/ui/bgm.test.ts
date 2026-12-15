@@ -1,10 +1,43 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
-import { resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, resolveFade, resolveSeIds, resolveSeRec, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageOverlay, skipBlocked, spriteLeftPct } from "./reader";
-import { loadManifest } from "../engine/assets";
+import { AudioGainRamp, audioCueCrossed, audioSequenceIsCurrent, bgmTrackVolume, effectsAfterMovie, logicFramesToAudioMs, nextAudioSequence, resolveAmbCue, resolveAmbientEvents, resolveAmbientTimeline, resolveAmbStop, resolveBgmCue, resolveBgmTimeline, imageFadeMs, installLutFilters, stageImageTransformCss, stageTransitionMs, resolveSeIds, resolveSeRec, resolveSpriteFrame, resolveSprites, resolveVoiceRef, renderSpanPartial, resolveStageImage, resolveStageImageEx, resolveStageOverlay, resolveStageOverlayEx, skipBlocked, skipSuppressesVoice, spriteLeftPct } from "./reader";
+import * as assets from "../engine/assets";
+import { playChannelOneShot, resetAudioCursors, setOneShotChannelGain } from "./reader";
 import type { BnrRec } from "../engine/types";
 
 describe("sprite timeline (bnr (4,154)/(4,155) shows + (4,156)/(4,157) hides)", () => {
+  it("preserves decoded sprite alpha and orders layers, including legacy cues", () => {
+    const rs: BnrRec[] = [
+      { ev: 1, spr: { id: 1, stem: "a", pos: 1 }, sprStyle: { layer: 5, alpha: 96 }, conf: "high" },
+      { ev: 2, spr: { id: 2, stem: "b", pos: 1 }, conf: "high" },
+      { ev: 3, spr: { id: 3, stem: "c", pos: 1 }, sprStyle: { layer: 2, alpha: 255 }, conf: "high" },
+    ];
+    expect(resolveSprites(rs, 3).map(s => [s.id, s.style?.alpha])).toEqual([[2, undefined], [3, 255], [1, 96]]);
+  });
+  it("keeps show timing and only returns retirements at the live cue event", () => {
+    const rs: BnrRec[] = [
+      { ev: 1, spr: { id: 1, stem: "kaz001101", pos: 1 }, sprStyle: { layer: 0, alpha: 255 }, sprTransition: { effect: 0, durationMs: 250 }, conf: "high" },
+      { ev: 3, sprHide: 1, sprHideTransition: { effect: 2, durationMs: 250 }, conf: "high" },
+    ];
+    expect(resolveSprites(rs, 1)[0]?.transition).toEqual({ effect: 0, durationMs: 250 });
+    expect(resolveSpriteFrame(rs, 3).retiring).toEqual([
+      { id: 1, stem: "kaz001101", pos: 1, style: { layer: 0, alpha: 255 }, transition: { effect: 2, durationMs: 250 } },
+    ]);
+    expect(resolveSpriteFrame(rs, 4).retiring).toEqual([]);
+    // Legacy generated records retain their immediate-hide behavior.
+    expect(resolveSpriteFrame([
+      { ev: 1, spr: { id: 1, stem: "kaz001101" }, conf: "high" },
+      { ev: 3, sprHide: 1, conf: "high" },
+    ], 3)).toEqual({ sprites: [], retiring: [] });
+  });
+  it("uses the backdrop duration for sprite retirement in both BNR versions", () => {
+    const show = { ev: 1, spr: { id: 1, stem: "kaz001101" }, conf: "high" } as const;
+    const wipe = { ev: 2, layer: "bak", sprClear: true, conf: "high" } as const;
+    const v1 = resolveSpriteFrame([show, { ...wipe, fade: 30 }], 2);
+    const v2 = resolveSpriteFrame([show, { ...wipe, fadeMs: 500 }], 2, undefined, 2);
+    expect(v1.retiring[0]?.transition.durationMs).toBe(500);
+    expect(v2.retiring[0]?.transition.durationMs).toBe(500);
+  });
   const recs: BnrRec[] = [
     { ev: 3, spr: { id: 1, stem: "kaz001101", pos: 1 }, conf: "high" },
     { ev: 7, spr: { id: 2, stem: "set001101", pos: 0 }, conf: "high" },
@@ -146,6 +179,15 @@ describe("BGM timeline (bnr (4,158) cues)", () => {
     expect(resolveBgmCue(cues, 3, () => null)).toEqual({ kind: "sustain" });
   });
 
+  it("inherits saved ducking across scripts and distinguishes an explicit reset", () => {
+    const saved = { track: 3, vol: 40 };
+    expect(bgmTrackVolume(resolveBgmTimeline([], 0, RESOLVE), saved)).toBe(40);
+    expect(bgmTrackVolume(resolveBgmTimeline([{ ev: 0, vol: 255 }], 0, RESOLVE), saved)).toBe(255);
+    expect(bgmTrackVolume(resolveBgmTimeline([{ ev: 0, track: 3 }], 0, RESOLVE), saved)).toBe(255);
+    expect(bgmTrackVolume({ kind: "sustain" }, { track: 3 })).toBe(255);
+    expect(bgmTrackVolume({ kind: "stop" }, saved)).toBe(255);
+  });
+
   it("applies (4,161) BGM volume ducking and resets on a new play or stop", () => {
     const cues = [
       { ev: 0, track: 3 },
@@ -164,10 +206,108 @@ describe("BGM timeline (bnr (4,158) cues)", () => {
     expect(resolveBgmTimeline(cues, 168, RESOLVE)).toEqual({ kind: "play", url: "bgm/BGM_009_B.OGG", vol: 128 });
     // volume-only cue on inherited BGM (before any play in the script)
     expect(resolveBgmTimeline([{ ev: 5, vol: 40 }], 5, RESOLVE)).toEqual({ kind: "sustain", vol: 40 });
+    expect(resolveBgmTimeline([], 5, RESOLVE)).toEqual({ kind: "sustain" });
+    expect(resolveBgmTimeline([{ ev: 5, vol: 255 }], 5, RESOLVE)).toEqual({ kind: "sustain", vol: 255 });
     // volume-only cue after an explicit stop stays stopped
     expect(resolveBgmTimeline([{ ev: 1, track: 3 }, { ev: 5, stop: true }, { ev: 6, vol: 40 }], 6, RESOLVE)).toEqual({
       kind: "stop",
     });
+  });
+
+  it("projects positive native fade frames and leaves sentinels unresolved", () => {
+    expect(logicFramesToAudioMs(60)).toBe(1000);
+    expect(logicFramesToAudioMs(120)).toBe(2000);
+    expect(logicFramesToAudioMs(0)).toBeUndefined();
+    expect(logicFramesToAudioMs(-2)).toBeUndefined();
+    const resolve = (track: number) => ({ url: `bgm/${track}.ogg` });
+    expect(resolveBgmCue([
+      { ev: 2, track: 7, fade: 120 },
+      { ev: 3, vol: 40, fade: 60 },
+    ], 2, resolve)).toMatchObject({ kind: "play", cueEv: 2, fadeMs: 2000 });
+    expect(resolveBgmCue([{ ev: 1, track: 7, fade: -2 }], 1, resolve)).toEqual({
+      kind: "play", url: "bgm/7.ogg", cueEv: 1, outgoingFadeMs: 250,
+    });
+    expect(resolveBgmCue([
+      { ev: 2, track: 7, fade: 120 },
+      { ev: 3, vol: 40, fade: 60 },
+    ], 3, resolve)).toMatchObject({ kind: "play", cueEv: 3, fadeMs: 1000, vol: 40 });
+    expect(resolveBgmCue([{ ev: 4, stop: true, fade: 180 }], 4, resolve))
+      .toMatchObject({ kind: "stop", cueEv: 4, fadeMs: 3000 });
+    expect(resolveBgmCue([{ ev: 5, stop: true, fade: -2 }], 5, resolve))
+      .toEqual({ kind: "stop" });
+  });
+
+  it("cancels stale ramps on replacement or seek", () => {
+    const ramp = new AudioGainRamp();
+    const first = ramp.start(0, 1, 1000, 0);
+    expect(ramp.sample(500, first)).toEqual({ gain: 0.5, done: false });
+    const replacement = ramp.start(0.5, 0.2, 600, 500);
+    expect(ramp.sample(750, first)).toBeNull();
+    expect(ramp.sample(800, replacement)).toEqual({ gain: 0.35, done: false });
+    ramp.cancel(0.35); // seeking reconstructs settled audio state
+    expect(ramp.sample(1100, replacement)).toBeNull();
+    const afterSeek = ramp.start(0.35, 0, 1000, 1100);
+    expect(ramp.sample(1600, afterSeek)).toEqual({ gain: 0.175, done: false });
+  });
+
+  it("applies a channel volume fade after a packed one-shot finishes loading", async () => {
+    let resolveUrl!: (url: string) => void;
+    const pending = new Promise<string>(resolve => { resolveUrl = resolve; });
+    const resolveMock = vi.spyOn(assets, "resolveAudioUrl").mockReturnValue(pending);
+    const audio = {
+      dataset: {} as DOMStringMap, volume: 0, pause: vi.fn(),
+      play: vi.fn().mockResolvedValue(undefined), removeAttribute: vi.fn(),
+    };
+    const createElement = vi.fn().mockReturnValue(audio);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("document", { createElement, getElementById: () => null });
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      playChannelOneShot({ se: 9775, ch: 2, vol: 30, loop: false }, "se.vpk#0-64:ogg");
+      expect(resolveMock).toHaveBeenCalledWith("se.vpk#0-64:ogg");
+      expect(setOneShotChannelGain(2, 120, 1000)).toBe(true);
+      expect(createElement).not.toHaveBeenCalled();
+
+      resolveUrl("blob:packed-effect");
+      await pending;
+      expect(audio.play).toHaveBeenCalledOnce();
+      expect(Number(audio.dataset.vol)).toBeCloseTo(30 / 255);
+      frames.shift()!(500);
+      expect(Number(audio.dataset.vol)).toBeCloseTo(75 / 255);
+      frames.shift()!(1000);
+      expect(Number(audio.dataset.vol)).toBeCloseTo(120 / 255);
+    } finally {
+      resetAudioCursors();
+      clock.mockRestore();
+      resolveMock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("only starts a BGM transition when playback crosses its cue, not on seek/load", () => {
+    expect(audioCueCrossed(null, { script: "1002", ev: 5 }, 5)).toBe(false);
+    expect(audioCueCrossed({ script: "1002", ev: 4 }, { script: "1002", ev: 5 }, 5)).toBe(true);
+    expect(audioCueCrossed({ script: "1002", ev: 8 }, { script: "1002", ev: 5 }, 5)).toBe(false);
+    expect(audioCueCrossed({ script: "1002", ev: 8 }, { script: "2001", ev: 0 }, 0)).toBe(true);
+  });
+
+  it("ignores an async audio result after channel replacement or stop", async () => {
+    const sequences = new Map<number, number>();
+    let resolveOld!: (value: string) => void;
+    const pending = new Promise<string>((resolve) => { resolveOld = resolve; });
+    let started: string | null = null;
+    const oldSeq = nextAudioSequence(sequences, 2);
+    const oldStart = pending.then((url) => {
+      if (audioSequenceIsCurrent(sequences, 2, oldSeq)) started = url;
+    });
+    const replacementSeq = nextAudioSequence(sequences, 2);
+    expect(audioSequenceIsCurrent(sequences, 2, oldSeq)).toBe(false);
+    expect(audioSequenceIsCurrent(sequences, 2, replacementSeq)).toBe(true);
+    nextAudioSequence(sequences, 2); // stop invalidates the replacement too
+    resolveOld("stale.ogg");
+    await oldStart;
+    expect(started).toBeNull();
   });
 });
 
@@ -218,6 +358,47 @@ describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
     expect(resolveAmbientTimeline(recs, 100).size).toBe(1);
   });
 
+  it("prepares silently and starts the prepared sound, including after a seek", () => {
+    const recs = [
+      { ev: 1, amb: { ch: 2, se: 1, vol: 255, loop: true }, conf: "high" },
+      { ev: 2, ambPrepare: { ch: 2, se: 17, vol: 12, loop: true }, conf: "high" },
+      { ev: 4, ambStart: { ch: 2, vol: 150, loop: true, fadeMs: 1000 }, conf: "high" },
+    ];
+    expect(resolveAmbientTimeline(recs, 2).has(2)).toBe(false);
+    expect(resolveAmbientEvents(recs, 1, 2)).toEqual([{ kind: "stop", ch: 2 }]);
+    expect(resolveAmbientEvents(recs, 3, 4)).toEqual([
+      { kind: "play", cue: { ch: 2, se: 17, vol: 150, loop: true, fadeMs: 1000 } },
+    ]);
+    expect(resolveAmbientTimeline(recs, 5).get(2)?.cue.se).toBe(17);
+    expect(resolveAmbientEvents(recs, 3, 4, [[3, 4]])).toEqual([]);
+    expect(resolveAmbientEvents([{ ...recs[2], ambStart: { ch: 2, vol: 1, loop: false } }], 3, 4)).toEqual([]);
+  });
+
+  it("starts prepared one-shots once and cancels replaced preparations", () => {
+    const prep = { ev: 1, ambPrepare: { ch: 1, se: 42, vol: 9, loop: false }, conf: "high" };
+    const start = { ev: 3, ambStart: { ch: 1, vol: 80, loop: false }, conf: "high" };
+    expect(resolveAmbientEvents([prep, start], 2, 3)).toEqual([
+      { kind: "play", cue: { ch: 1, se: 42, vol: 80, loop: false } },
+    ]);
+    expect(resolveAmbientEvents([prep, start], 3, 4)).toEqual([]);
+    expect(resolveAmbientEvents([prep, start], 1, 2)).toEqual([]);
+    expect(resolveAmbientTimeline([prep, start], 3).has(1)).toBe(false);
+    expect(resolveAmbientEvents([prep, { ev: 2, ambStop: 1, conf: "high" }, start], 2, 3)).toEqual([]);
+    expect(resolveAmbientEvents([prep, { ev: 2, amb: { ch: 1, se: 3, vol: 5, loop: false }, conf: "high" }, start], 2, 3)).toEqual([]);
+  });
+
+  it("emits volume changes in channel order for active one-shots", () => {
+    const recs = [
+      { ev: 1, amb: { ch: 2, se: 17, vol: 255, loop: false }, conf: "high" },
+      { ev: 2, ambVol: { ch: 2, vol: 64 }, conf: "high" },
+      { ev: 3, ambVol: { ch: 2, vol: 9 }, conf: "hypothesis" },
+    ];
+    expect(resolveAmbientEvents(recs, 0, 3)).toEqual([
+      { kind: "play", cue: recs[0].amb },
+      { kind: "volume", ch: 2, vol: 64 },
+    ]);
+  });
+
   it("applies (4,167) ambVol updates to active looping channels without dropping them", () => {
     const recs = [
       { ev: 170, amb: { se: 9700, ch: 2, vol: 0, loop: true }, conf: "high" },
@@ -234,6 +415,23 @@ describe("ambient channel resolvers (4,165 cue / 4,166 stop)", () => {
     });
     expect(at181.has(5)).toBe(false);
     expect(resolveAmbientTimeline(recs, 182).has(2)).toBe(false);
+  });
+
+  it("keeps positive channel stop/volume durations and settles reconstructed timelines", () => {
+    const recs = [
+      { ev: 1, amb: { se: 3, ch: 2, vol: 255, loop: true, fadeMs: 500 }, conf: "high" },
+      { ev: 2, ambVol: { ch: 2, vol: 150, fadeMs: 1000 }, conf: "high" },
+      { ev: 3, ambStop: 2, ambStopFadeMs: 2000, conf: "high" },
+    ];
+    expect(resolveAmbientEvents(recs, 1, 2)).toEqual([
+      { kind: "volume", ch: 2, vol: 150, fadeMs: 1000 },
+    ]);
+    expect(resolveAmbientTimeline(recs, 2).get(2)).toEqual({
+      kind: "play", cue: { se: 3, ch: 2, vol: 150, loop: true },
+    });
+    expect(resolveAmbientEvents(recs, 2, 3)).toEqual([
+      { kind: "stop", ch: 2, fadeMs: 2000 },
+    ]);
   });
 
   it("fires only the one-shots crossed by a step, in order, high confidence only", () => {
@@ -322,6 +520,10 @@ describe("read-only skip gate", () => {
     expect(skipBlocked(true, true, true)).toBe(false);
     expect(skipBlocked(false, true, false)).toBe(false); // not skipping
     expect(skipBlocked(true, false, false)).toBe(false); // skip-all setting
+    expect(skipSuppressesVoice(false, false, false)).toBe(false); // ordinary playback
+    expect(skipSuppressesVoice(true, true, false)).toBe(false); // unread line halts read-skip
+    expect(skipSuppressesVoice(true, true, true)).toBe(true); // advancing read line
+    expect(skipSuppressesVoice(true, false, false)).toBe(true); // skip all
   });
 });
 
@@ -368,6 +570,7 @@ describe("merged stage timeline (txt images + bnr backdrops)", () => {
       "ic/b100400.tga": "ic/bg/b100400.png",
       "b200101.tga": "bg/b200101.png",
       "g.tga": "cg/g.png",
+      "v200200.tga": "cg/v200200.png",
     },
     bgm: {},
     sfx: {},
@@ -379,7 +582,7 @@ describe("merged stage timeline (txt images + bnr backdrops)", () => {
     globalThis.fetch = (async () => ({
       ok: true, json: async () => MANIFEST,
     })) as unknown as typeof fetch;
-    await loadManifest("assets/manifest.json");
+    await assets.loadManifest("assets/manifest.json");
     globalThis.fetch = origFetch;
   });
 
@@ -410,6 +613,54 @@ describe("merged stage timeline (txt images + bnr backdrops)", () => {
       { ev: 0, layer: "bak" as const, stems: ["100400"], fade: 60, conf: "high" as const },
     ];
     expect(resolveStageImage([], bnr, 8, "intro")).toBe("assets/ic/bg/b100400.png");
+  });
+
+  it("keeps extended transforms on the selected resolvable v2 image cue", () => {
+    const first = { x: -80, y: 10, scaleX: 1.25, scaleY: 1.5, angle: 12.5 };
+    const laterMissing = { x: 120, y: -30, scaleX: 2, scaleY: 2, angle: 0 };
+    const bnr: BnrRec[] = [
+      { ev: 1, layer: "bak", stems: ["100400"], fadeMs: 500, bgTransform: first, conf: "high" },
+      { ev: 2, layer: "bak", stems: ["999999"], fadeMs: 900, bgTransform: laterMissing, conf: "high" },
+    ];
+    expect(resolveStageImageEx([], bnr, 2, "intro", undefined, 2)).toEqual({
+      url: "assets/ic/bg/b100400.png", cleared: false, cueEv: 1,
+      cueRecordIndex: 0, fadeMs: 500, bgTransform: first,
+    });
+
+    const overlay: BnrRec[] = [
+      { ev: 3, layer: "grp", stems: ["200200"], bgTransform: first, conf: "high" },
+    ];
+    expect(resolveStageOverlayEx([], overlay, 3, "intro", undefined, 2)).toEqual({
+      url: "assets/cg/v200200.png", cueEv: 3, cueRecordIndex: 0,
+      fadeMs: undefined, bgTransform: first,
+    });
+  });
+
+  it("gates camera values on v2 and leaves legacy and hypothesis cues unchanged", () => {
+    const transform = { x: 0, y: 0, scaleX: 1.5, scaleY: 1.5, angle: 0 };
+    const cue: BnrRec = {
+      ev: 1, layer: "bak", stems: ["100400"], fade: 30,
+      bgTransform: transform, conf: "high",
+    };
+    expect(resolveStageImageEx([], [cue], 1, "intro", undefined, 1)).toEqual({
+      url: "assets/ic/bg/b100400.png", cleared: false, cueEv: 1,
+      cueRecordIndex: 0, fadeMs: 500,
+    });
+    expect(resolveStageImageEx([], [{ ...cue, conf: "hypothesis" }], 1, "intro", undefined, 2)).toEqual({
+      url: null, cleared: false, missingFile: undefined,
+    });
+  });
+
+  it("maps native source pan, scale, and angle into CSS and rejects retain sentinels", () => {
+    expect(stageImageTransformCss({
+      x: 160, y: -72, scaleX: 1.5, scaleY: 2, angle: 90,
+    })).toBe("scale(1.5, 2) rotate(-90deg) translate(-12.5%, 10%)");
+    expect(stageImageTransformCss({
+      x: 10000, y: 0, scaleX: 1, scaleY: 1, angle: 0,
+    })).toBe("");
+    expect(stageImageTransformCss({
+      x: 0, y: 0, scaleX: Number.NaN, scaleY: 1, angle: 0,
+    })).toBe("");
   });
 
   it("bak stems never fall through to v* CGs (op 146 = B%04d%1d%1d.tga)", () => {
@@ -485,30 +736,14 @@ describe("SE trigger gate (bnr confidence)", () => {
   });
 });
 
-describe("fade resolver (bnr fadeMs)", () => {
-  it("returns the latest high-confidence fade, capped", () => {
-    const recs = [
-      { ev: 2, fadeMs: 1000, conf: "high" },
-      { ev: 5, fadeMs: 99999, conf: "high" },
-      { ev: 9, stems: ["100400"], conf: "high" },
-    ];
-    expect(resolveFade(recs, 1)).toBeNull();
-    expect(resolveFade(recs, 2)).toBe(1000);
-    expect(resolveFade(recs, 6)).toBe(2000);
-    // image change without fade value: default timing
-    expect(resolveFade(recs, 10)).toBeNull();
-  });
-
-  it("ignores non-visual records without resetting", () => {
-    const recs = [
-      { ev: 2, fadeMs: 1000, conf: "high" },
-      { ev: 5, se: [447], conf: "high" },
-    ];
-    expect(resolveFade(recs, 6)).toBe(1000);
-  });
-
-  it("ignores hypothesis records", () => {
-    expect(resolveFade([{ ev: 1, fadeMs: 500, conf: "hypothesis" }], 5)).toBeNull();
+describe("image timing compatibility", () => {
+  it("converts version 1 frames and reads version 2 milliseconds", () => {
+    expect(imageFadeMs({ fade: 30 }, 1)).toBe(500);
+    expect(imageFadeMs({ fadeMs: 60 }, 1)).toBe(1000);
+    expect(imageFadeMs({ fadeMs: 500 }, 2)).toBe(500);
+    expect(imageFadeMs({ fadeMs: 0 }, 2)).toBe(0);
+    expect(stageTransitionMs(500, true)).toBe(0);
+    expect(stageTransitionMs(500, false)).toBe(500);
   });
 });
 
@@ -519,6 +754,7 @@ describe("CFG executedRanges branch filtering", () => {
       "ic/b100400.tga": "ic/bg/b100400.png",
       "b200101.tga": "bg/b200101.png",
       "g.tga": "cg/g.png",
+      "v123457.tga": "cg/v123457.png",
     },
     bgm: {},
     sfx: {},
@@ -530,7 +766,7 @@ describe("CFG executedRanges branch filtering", () => {
     globalThis.fetch = (async () => ({
       ok: true, json: async () => MANIFEST,
     })) as unknown as typeof fetch;
-    await loadManifest("assets/manifest.json");
+    await assets.loadManifest("assets/manifest.json");
     globalThis.fetch = origFetch;
   });
 
@@ -547,7 +783,20 @@ describe("CFG executedRanges branch filtering", () => {
     // Event 15/20 were never executed, so b100400 and fade 400 stay active at event 40
     expect(resolveStageImage(txt, bnr, 40, "intro", ranges)).toBe("assets/ic/bg/b100400.png");
     expect(resolveStageOverlay(txt, bnr, 40, "closing", ranges)).toBeNull();
-    expect(resolveFade(bnr, 40, ranges)).toBe(400);
+    expect(resolveStageImageEx(txt, bnr, 40, "intro", ranges, 2).fadeMs).toBe(400);
+  });
+
+  it("keeps the active overlay timing when a newer overlay asset is missing", () => {
+    const recs: BnrRec[] = [
+      { ev: 1, layer: "grp", stems: ["123457"], fadeMs: 400, conf: "high" },
+      { ev: 2, layer: "grp", stems: ["999999"], fadeMs: 1200, conf: "high" },
+    ];
+    expect(resolveStageOverlayEx([], recs, 2, "closing", undefined, 2)).toEqual({
+      url: "assets/cg/v123457.png",
+      cueEv: 1,
+      cueRecordIndex: 0,
+      fadeMs: 400,
+    });
   });
 
   it("excludes skipped-branch BGM, SE, ambient, and standing sprite cues", () => {
@@ -587,3 +836,47 @@ describe("CFG executedRanges branch filtering", () => {
   });
 });
 
+
+
+it("uses timing from the selected resolvable image and ignores standalone and grp cues", () => {
+  const recs: BnrRec[] = [
+    { ev: 1, layer: "bak", stems: ["100400"], fade: 30, conf: "high" },
+    { ev: 2, layer: "bak", stems: ["999999"], fade: 90, conf: "high" },
+    { ev: 3, fadeMs: 1000, conf: "high" },
+    { ev: 4, layer: "grp", stems: ["123456"], fade: 180, conf: "high" },
+  ];
+  expect(resolveStageImageEx([], recs, 4, "intro").fadeMs).toBe(500);
+  expect(resolveStageImageEx([], [...recs, { ev: 5, layer: "bak", clear: true, fadeMs: 0, conf: "high" }], 5, "intro")).toEqual({ url: null, cleared: true, fadeMs: 0 });
+  expect(resolveStageOverlayEx([], recs, 4, "intro")).toBeNull();
+});
+
+
+it("installs LUT component transfer in sRGB", () => {
+  const nodes: { tag: string; attrs: Record<string, string>; style: Record<string, string>; children: unknown[]; setAttribute: (k: string, v: string) => void; appendChild: (child: unknown) => void }[] = [];
+  const makeNode = (_ns: string, tag: string) => {
+    const node = { tag, attrs: {} as Record<string, string>, style: {} as Record<string, string>, children: [] as unknown[],
+      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+      appendChild(child: unknown) { this.children.push(child); } };
+    nodes.push(node);
+    return node;
+  };
+  vi.stubGlobal("document", { createElementNS: makeNode, body: { appendChild: () => {} } });
+  try {
+    installLutFilters({ test: { r: [0, 255], g: [0, 255], b: [0, 255] } });
+    expect(nodes.find((node) => node.tag === "filter")?.attrs["color-interpolation-filters"]).toBe("sRGB");
+  } finally { vi.unstubAllGlobals(); }
+});
+
+
+describe("movie effect reset", () => {
+  it("drops effects before a crossed movie but keeps later cues and ignores unexecuted branches", () => {
+    const events = [
+      { t: "narrate", text: "" },
+      { t: "movie", id: "mv01" },
+      { t: "narrate", text: "" },
+    ] as const;
+    const recs = [{ ev: 0 }, { ev: 2 }];
+    expect(effectsAfterMovie(recs, [...events], 2)).toEqual([{ ev: 2 }]);
+    expect(effectsAfterMovie(recs, [...events], 2, [[0, 0], [2, 2]])).toEqual(recs);
+  });
+});

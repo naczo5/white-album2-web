@@ -46,6 +46,13 @@
 }
 
 /* ------------------------------------------------------------------ */
+/* Native SceneColour multiplies world sprites, including world BMPs and
+ * weather, while the foreground pass remains ungraded. */
+.reader > .weather-environment,
+.reader .stage-bmp-environment {
+  filter: var(--scene-environment-filter, none);
+}
+
 /* Novel mode (4,220)                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -192,15 +199,8 @@
 
 @keyframes wa2-shake-x {
   0%, 100% { translate: 0 0; }
-  10% { translate: calc(var(--shake-amp, 4px) * -1) 0; }
-  20% { translate: var(--shake-amp, 4px) 0; }
-  30% { translate: calc(var(--shake-amp, 4px) * -1) 0; }
-  40% { translate: var(--shake-amp, 4px) 0; }
-  50% { translate: calc(var(--shake-amp, 4px) * -0.7) 0; }
-  60% { translate: calc(var(--shake-amp, 4px) * 0.7) 0; }
-  70% { translate: calc(var(--shake-amp, 4px) * -0.4) 0; }
-  80% { translate: calc(var(--shake-amp, 4px) * 0.4) 0; }
-  90% { translate: calc(var(--shake-amp, 4px) * -0.15) 0; }
+  10%, 30%, 50%, 70%, 90% { translate: calc(var(--shake-x) * -1) calc(var(--shake-y) * -1); }
+  20%, 40%, 60%, 80% { translate: var(--shake-x) var(--shake-y); }
 }
 
 /* Type 9 (4,150): two axes. */

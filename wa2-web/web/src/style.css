@@ -1401,6 +1401,7 @@ h3::after {
 
 .stage {
   position: absolute;
+  isolation: isolate;
   inset: 0;
   /* Black, always. A backdrop <img> supplies the art; when the engine has
    * no active cue (or clears the stage) this is the frame — never a label
@@ -1426,7 +1427,7 @@ h3::after {
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 60;
+  z-index: 43000;
   pointer-events: none;
   transition: opacity 400ms ease;
   background:
@@ -1440,7 +1441,7 @@ h3::after {
   position: absolute;
   left: calc(var(--safe-l) + 0.55rem);
   bottom: calc(var(--safe-b) + 0.5rem);
-  z-index: 5;
+  z-index: 43001;
   padding: 0.16rem 0.45rem;
   border: 1px solid rgb(240 220 154 / 0.28);
   background: rgb(2 12 16 / 0.55);
@@ -1458,7 +1459,7 @@ h3::after {
   position: absolute;
   left: 50%;
   top: 50%;
-  z-index: 55;
+  z-index: 43001;
   transform: translate(-50%, -50%);
   display: flex;
   align-items: center;
@@ -1512,24 +1513,21 @@ h3::after {
   }
 }
 
-.stage-bg {
+.stage-bg,
+.stage-ov {
+  transition-property: opacity;
   position: absolute;
-  inset: 0;
+  top: 50%;
+  left: 50%;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  translate: -50% -50%;
   pointer-events: none;
   z-index: 1;
 }
 
 .stage-ov {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  pointer-events: none;
-  z-index: 50;
+  z-index: 2;
 }
 
 /* Standing sprites are exactly stage-height (720 px) and designed to sit
@@ -1537,7 +1535,8 @@ h3::after {
  * crown, so shrinking it (the old max-width) exposed that cut as a visible
  * flat edge. Draw engine-true: full height, bottom-anchored, horizontal
  * overflow clipped by the stage. */
-.stage-spr {
+.stage-spr,
+.stage-spr-outgoing {
   position: absolute;
   bottom: 0;
   height: 100%;

@@ -85,37 +85,38 @@ GATE_SLOTS = {
     "choiceBandBase": CHOICE_BASE,
 }
 
-# Scene replay slots (gallery scene select): {cg, chapter, script, flag}.
-# Reproduced from galhack/WhiteAlbum2_iOS (Apache-2.0), the 24-row
-# Wa2Def.SceneSlots table at commit d2dec8f, which
-# maps gallery CG ids to a chapter group, source script id and the Region C
-# ero-scene flag (300..322). Numeric ids only; no game text copied. The
-# table is verified functional metadata from that port, not a PE read.
+# Scene replay rows keep the 24-row CG/chapter/flag table from the local
+# upstream port. `replay` is the 1-based GetReplayMode() selector, and
+# `script` is the exact SLoad target for that case in script.pak 9999.bnr
+# entry 0 (SWITCH at byte offset 0x7b0; cases 1..24 load entry 0). The script
+# column is therefore derived from the installed corpus, not inferred from
+# the CG filename or a numeric route fallback. Numeric ids only; no game
+# text is copied.
 SCENE_SLOTS = [
-    {"cg": 101700, "chapter": 0, "script": "2031", "flag": 80},
-    {"cg": 200800, "chapter": 1, "script": "2031", "flag": 300},
-    {"cg": 201200, "chapter": 1, "script": "2031", "flag": 301},
-    {"cg": 201700, "chapter": 1, "script": "2312", "flag": 302},
-    {"cg": 202200, "chapter": 1, "script": "2314", "flag": 303},
-    {"cg": 202400, "chapter": 1, "script": "2314", "flag": 304},
-    {"cg": 202700, "chapter": 1, "script": "2401", "flag": 305},
-    {"cg": 203400, "chapter": 1, "script": "2402", "flag": 306},
-    {"cg": 203500, "chapter": 1, "script": "2402", "flag": 307},
-    {"cg": 203800, "chapter": 1, "script": "2504", "flag": 308},
-    {"cg": 204900, "chapter": 1, "script": "2507", "flag": 309},
-    {"cg": 205100, "chapter": 1, "script": "2511", "flag": 310},
-    {"cg": 205300, "chapter": 1, "script": "2513", "flag": 311},
-    {"cg": 205500, "chapter": 1, "script": "3002", "flag": 312},
-    {"cg": 205900, "chapter": 2, "script": "3016", "flag": 313},
-    {"cg": 206500, "chapter": 2, "script": "2031", "flag": 314},
-    {"cg": 208400, "chapter": 2, "script": "3211", "flag": 315},
-    {"cg": 207003, "chapter": 2, "script": "3902", "flag": 316},
-    {"cg": 209800, "chapter": 2, "script": "3902", "flag": 317},
-    {"cg": 209900, "chapter": 2, "script": "3902", "flag": 318},
-    {"cg": 210200, "chapter": 2, "script": "3904", "flag": 319},
-    {"cg": 210500, "chapter": 2, "script": "3906", "flag": 320},
-    {"cg": 210600, "chapter": 2, "script": "3908", "flag": 321},
-    {"cg": 210800, "chapter": 2, "script": "3908", "flag": 322},
+    {"replay": 1, "cg": 101700, "chapter": 0, "script": "1012_030_2", "flag": 80},
+    {"replay": 2, "cg": 200800, "chapter": 1, "script": "2031", "flag": 300},
+    {"replay": 3, "cg": 201200, "chapter": 1, "script": "2031", "flag": 301},
+    {"replay": 4, "cg": 201700, "chapter": 1, "script": "2031", "flag": 302},
+    {"replay": 5, "cg": 202200, "chapter": 1, "script": "2312", "flag": 303},
+    {"replay": 6, "cg": 202400, "chapter": 1, "script": "2313", "flag": 304},
+    {"replay": 7, "cg": 202700, "chapter": 1, "script": "2313", "flag": 305},
+    {"replay": 8, "cg": 203400, "chapter": 1, "script": "2401", "flag": 306},
+    {"replay": 9, "cg": 203500, "chapter": 1, "script": "2402", "flag": 307},
+    {"replay": 10, "cg": 203800, "chapter": 1, "script": "2402", "flag": 308},
+    {"replay": 11, "cg": 204900, "chapter": 1, "script": "2504", "flag": 309},
+    {"replay": 12, "cg": 205100, "chapter": 1, "script": "2507", "flag": 310},
+    {"replay": 13, "cg": 205300, "chapter": 1, "script": "2511", "flag": 311},
+    {"replay": 14, "cg": 205500, "chapter": 1, "script": "2513", "flag": 312},
+    {"replay": 15, "cg": 205900, "chapter": 2, "script": "3001", "flag": 313},
+    {"replay": 16, "cg": 206500, "chapter": 2, "script": "3015", "flag": 314},
+    {"replay": 17, "cg": 208400, "chapter": 2, "script": "3210", "flag": 315},
+    {"replay": 18, "cg": 207003, "chapter": 2, "script": "3901", "flag": 316},
+    {"replay": 19, "cg": 209800, "chapter": 2, "script": "3902", "flag": 317},
+    {"replay": 20, "cg": 209900, "chapter": 2, "script": "3902", "flag": 318},
+    {"replay": 21, "cg": 210200, "chapter": 2, "script": "3904", "flag": 319},
+    {"replay": 22, "cg": 210500, "chapter": 2, "script": "3906", "flag": 320},
+    {"replay": 23, "cg": 210600, "chapter": 2, "script": "3907", "flag": 321},
+    {"replay": 24, "cg": 210800, "chapter": 2, "script": "3907", "flag": 322},
 ]
 
 # GFLAG.dat slot -> endings.json id. The 11 story endings are verified 1:1
@@ -154,8 +155,8 @@ OPEN_ITEMS = [
     "bitmasks share base 900 named in GFLAG.dat record 61. Read "
     "the 23x4 band from choiceTable first, then treat any remaining "
     "900..991 bits as unclassified.",
-    "Movie and music band ids overlap in the low 200s (movie sentinel 80, "
-    "music 100 + trackId); treat 201..224 as movies and 101..199 as music.",
+    "Movie flags occupy 200..224; slot 80 is the prologue scene flag. "
+    "Music flags occupy 101..199.",
     "Slot 99 is system-reserved and force-zeroed: the guarded flag setter at "
     "0x405320 compares the index with 99, substitutes 0 and reports the "
     "rejection; SetSelectMess compares GetGameFlag(99) (always 0) against "
@@ -337,6 +338,38 @@ def check_gflag(pak_path: str) -> tuple[list[str], list[int]]:
 
 
 # ----------------------------------------------------------------- main ---
+def extract_replay_targets(pak_path: str) -> dict[int, str]:
+    import kcap
+    import parse_txt
+    from build_cfg import _read_pak_entry, decode_entry_insns, parse_bnr_header
+
+    with open(pak_path, "rb") as f:
+        pak = f.read()
+    entries = {entry.name: entry for entry in kcap.read_index(pak)
+               if not entry.is_folder}
+    code = _read_pak_entry(pak, entries["9999.bnr"])
+    tokens = parse_txt.split_tokens(_read_pak_entry(pak, entries["9999.txt"]))
+    sections, _ = parse_bnr_header(code)
+    start = dict(sections)[0]
+    end = min((offset for _, offset in sections if offset > start), default=len(code))
+    statements = dict(decode_entry_insns(code, start, end))
+    switch = statements.get(0x7B0)
+    if not switch or switch[0] != "SWITCH":
+        raise ValueError("Missing replay switch in 9999.bnr entry 0")
+    targets = {}
+    for offset, selector in switch[1]:
+        if not selector:
+            continue
+        token = statements.get(offset + 8)
+        if (selector in targets or statements.get(offset) != (6, 30)
+                or not token or token[0] != 3 or token[1] >= len(tokens)
+                or statements.get(offset + 16) != ("PUSH", 3, 0)
+                or statements.get(offset + 28) != (4, 0)):
+            raise ValueError(f"Unsupported replay case {selector} at {offset:#x}")
+        targets[selector] = tokens[token[1]]
+    return targets
+
+
 def build_table(exe_path: str, flow_path: str | None = None,
                 pak_path: str | None = None) -> tuple[dict, list[str]]:
     with open(exe_path, "rb") as f:
@@ -443,6 +476,14 @@ def build_table(exe_path: str, flow_path: str | None = None,
         gflag_problems, alias_slots = check_gflag(pak_path)
         problems += gflag_problems
         table["gflagAliasSlots"] = alias_slots
+        expected = {row["replay"]: row["script"] for row in SCENE_SLOTS}
+        try:
+            if extract_replay_targets(pak_path) != expected:
+                problems.append("sceneSlots differs from the native replay switch")
+            else:
+                table["sceneReplayVersion"] = 1
+        except (KeyError, ValueError) as err:
+            problems.append(f"Cannot verify native replay switch: {err}")
     return table, problems
 
 
@@ -458,7 +499,7 @@ def main() -> None:
         help="verify choiceTable order against flow.json")
     ap.add_argument("--gflag", nargs="?", const=os.path.join(
         REPO, "..", ".cache", "game", "script.pak"), default=None,
-        help="verify GFLAG.dat slot ids against script.pak")
+        help="verify flag slots and certify scene replay targets against script.pak")
     args = ap.parse_args()
 
     if not os.path.isfile(args.exe):

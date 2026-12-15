@@ -4,6 +4,7 @@ import {
   bmpActionDelayMs,
   bmpActionsAt,
   bmpFadeMs,
+  bmpGeometry,
   bmpStylePlan,
   resolveBmpBase,
   SCRIPT_FRAME_MS,
@@ -51,8 +52,23 @@ describe("BMP overlay timeline", () => {
     expect(state.has(0)).toBe(false);
     const one = state.get(1)!;
     expect(one).toMatchObject({ x: 10, y: 20, w: 300, h: 200, z: 3 });
+    expect(one).toMatchObject({ pivotX: 640, pivotY: 360, scale: 2 });
     // id 2 only exists as a hypothesis row.
     expect(state.has(2)).toBe(false);
+  });
+
+  it("keeps bitmap position when zoom changes its pivot", () => {
+    const state = new Map<number, BmpLayer>();
+    applyBmpRecord(state, rec({ ev: 0, bmp: { id: 1, file: "a.tga", z: 0 } }));
+    applyBmpRecord(state, rec({ ev: 0, bmpMove: { id: 1, x: 20, y: 30 } }));
+    applyBmpRecord(state, rec({ ev: 0, bmpScale: { id: 1, x: 640, y: 360, scale: 2 } }));
+    expect(state.get(1)).toMatchObject({ x: 20, y: 30, pivotX: 640, pivotY: 360, scale: 2 });
+    expect(bmpGeometry(state.get(1)!)).toMatchObject({
+      left: "20px", top: "30px", transformOrigin: "620px 330px", transform: "scale(2)",
+    });
+    expect(bmpGeometry({ id: 2, file: "b", z: 0, alpha: 255 })).toMatchObject({
+      left: "0px", top: "0px", width: "auto", height: "auto", transformOrigin: "0px 0px",
+    });
   });
 
   it("ignores hypothesis records and non-BMP rows", () => {
@@ -62,12 +78,30 @@ describe("BMP overlay timeline", () => {
       .toEqual([]);
   });
 
+  it("retires world bitmaps on backdrop reuse while preserving other slots and later loads", () => {
+    const records = [
+      rec({ ev: 1, bmp: { id: 0, file: "a.tga", z: 1, independent: false } }),
+      rec({ ev: 1, bmp: { id: 1, file: "b.tga", z: 1, independent: true } }),
+      rec({ ev: 1, bmp: { id: 2, file: "old.tga", z: 1 } }),
+      rec({ ev: 2, layer: "bak", bgReuse: true }),
+      rec({ ev: 2, bmp: { id: 0, file: "new.tga", z: 1, independent: false } }),
+    ];
+    const state = resolveBmpBase(records, 2);
+    const [reuse, load] = bmpActionsAt(records, 2);
+    applyBmpRecord(state, reuse!);
+    expect([...state.keys()]).toEqual([1, 2]);
+    applyBmpRecord(state, load!);
+    expect(state.get(0)?.file).toBe("new.tga");
+    expect(resolveBmpBase(records, 3)).toEqual(state);
+  });
+
   it("plans a sticky fade: non-alpha actions leave transition/opacity alone", () => {
     const layer: BmpLayer = {
       id: 0, file: "a.tga", z: 14, alpha: 128, mode: 3,
     };
     const fade = bmpStylePlan(layer, 1000, true);
-    expect(fade.zIndex).toBe("74");
+    expect(Number(fade.zIndex)).toBeGreaterThan(Number(bmpStylePlan({ ...layer, independent: false }).zIndex));
+    expect(Number(bmpStylePlan({ ...layer, z: 0, independent: false }).zIndex)).toBeGreaterThan(2);
     expect(fade.mixBlendMode).toBe("plus-lighter");
     expect(fade.transition).toBe("opacity 1000ms linear");
     expect(Number(fade.opacity)).toBeCloseTo(128 / 255, 5);
@@ -76,6 +110,8 @@ describe("BMP overlay timeline", () => {
     expect(hold.transition).toBeUndefined();
     expect(hold.opacity).toBeUndefined();
     expect(hold.mixBlendMode).toBe("plus-lighter");
+    expect(bmpStylePlan({ ...layer, mode: 4 }).mixBlendMode).toBe("screen");
+    expect(bmpStylePlan({ ...layer, mode: 6 }).mixBlendMode).toBe("multiply");
     // A rect layer fills its box; the default is contain.
     expect(bmpStylePlan({ ...layer, w: 10, h: 20 }).objectFit).toBe("fill");
     expect(bmpStylePlan(layer).objectFit).toBe("contain");

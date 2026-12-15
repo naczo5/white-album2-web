@@ -75,12 +75,11 @@ export function countCgRows(
   return { unlocked, total: cgRows.length };
 }
 
-/** Scene entry unlock: its CG is in the imported gallery, or its explicit
- * H-scene flag is set (either the `Region C - 300` ero band or the raw
- * GetGameFlag slot). */
-export function sceneUnlocked(scene: SceneSlot, profile: SysProfile | null): boolean {
-  if (!profile) return false;
-  if (cgIdUnlocked(profile.cg ?? [], scene.cg)) return true;
+/** Native replay access depends on its scene flag and installed content. */
+export function sceneUnlocked(
+  scene: SceneSlot, profile: SysProfile | null, introAvailable = true,
+): boolean {
+  if (!profile || (scene.chapter === 0 && !introAvailable)) return false;
   const ero = profile.ero ?? [];
   if (ero.includes(scene.flag - 300) || ero.includes(scene.flag)) return true;
   const gameFlag = profile.gameFlags?.[String(scene.flag)];
@@ -197,8 +196,10 @@ export interface ExtrasHooks {
   cgRows: readonly (readonly number[])[];
   /** Optional H-scene replay table; absent hides the Scenes tab. */
   sceneSlots?: readonly SceneSlot[];
+  replayAvailable?(scene: SceneSlot): boolean;
+  introAvailable?: boolean;
   settings: { dev: boolean; bgmVol: number };
-  onReplay(scene: SceneSlot): void;
+  onReplay(scene: SceneSlot, replayMode: number): void;
 }
 
 export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
@@ -213,7 +214,7 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
   let musicCount = 0;
   for (const band of musicBandIds()) if (musicUnlocked(music, band)) musicCount++;
   let sceneCount = 0;
-  for (const scene of scenes) if (sceneUnlocked(scene, h.profile)) sceneCount++;
+  for (const scene of scenes) if (sceneUnlocked(scene, h.profile, h.introAvailable)) sceneCount++;
 
   el.innerHTML = `<div class="extras-tabs" role="tablist" aria-label="Extras">
     <button type="button" class="extras-tab" role="tab" data-tab="cg" aria-controls="extras-panel"
@@ -345,9 +346,13 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
   const renderScenes = (): void => {
     const rows = scenes.map((scene, i) => {
       const n = String(i + 1).padStart(2, "0");
-      if (!sceneUnlocked(scene, h.profile)) {
+      if (!sceneUnlocked(scene, h.profile, h.introAvailable)) {
         return `<li class="scene-row locked"><span class="scene-no">${n}</span>
           <span class="scene-name">Locked</span></li>`;
+      }
+      if (!h.replayAvailable?.(scene)) {
+        return `<li class="scene-row"><span class="scene-no">${n}</span>
+          <span class="scene-name">Replay unavailable in this pack. Rebuild the pack to enable it.</span></li>`;
       }
       const dev = h.settings.dev ? ` · <code>${escapeHtml(scene.script)}</code>` : "";
       return `<li class="scene-row"><span class="scene-no">${n}</span>
@@ -360,9 +365,10 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
     panel.querySelectorAll<HTMLButtonElement>("[data-scene]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const scene = scenes[Number(btn.dataset.scene)];
-        if (!scene || !sceneUnlocked(scene, h.profile)) return;
+        if (!scene || !sceneUnlocked(scene, h.profile, h.introAvailable) || !h.replayAvailable?.(scene)) return;
+        if (!Number.isInteger(scene.replay) || scene.replay < 1 || scene.replay > 24) return;
         stopPreviewAudio();
-        h.onReplay(scene);
+        h.onReplay(scene, scene.replay);
       });
     });
   };

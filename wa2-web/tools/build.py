@@ -309,6 +309,29 @@ def main() -> None:
             txt_dirs.append(txt_dir)
         print("[1/4] parsing scenario IR (two-pass)")
         parse_corpus(txt_dirs, ir_dir)
+        # Decode only scripts containing a movie, preserving exact token matches.
+        from build_ir import annotate_movie_flags
+        from proto_bgm import load_bnr
+        import kcap
+        sources = {}
+        for pak in paks:
+            with open(pak, "rb") as f:
+                payload = f.read()
+            for entry in kcap.read_index(payload):
+                if not entry.is_folder and entry.name.endswith(".bnr"):
+                    sources[entry.name[:-4]] = payload
+        for script, payload in sources.items():
+            path = os.path.join(ir_dir, script + ".json")
+            if not os.path.isfile(path):
+                continue
+            with open(path, encoding="utf-8") as f:
+                ir = json.load(f)
+            if not any(e.get("t") == "movie" for e in ir["events"]):
+                continue
+            bnr, _ = load_bnr(payload, script)
+            annotate_movie_flags(ir["events"], bnr)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(ir, f, ensure_ascii=False, indent=1)
 
     print("[2/4] deriving flow + links (into build/data; data/ keeps only"
           " hand-authored sources + annotation rules)")

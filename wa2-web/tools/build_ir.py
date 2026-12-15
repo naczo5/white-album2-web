@@ -537,6 +537,34 @@ def merge_split_tokens(
     return merged, filled
 
 
+def annotate_movie_flags(
+    events: list[dict],
+    bnr: bytes | None,
+    split_sources: list[tuple[bytes, dict[int, int]]] | None = None,
+) -> None:
+    """Attach literal movie flags at exact base or verified split token anchors."""
+    sources = ([(bnr, None)] if bnr else []) + (split_sources or [])
+    by_token: dict[int, set[int]] = {}
+    for payload, remap in sources:
+        for _idx, _off, pushes, ops, raw, floats in iter_statements(payload):
+            if len(pushes) != 1 or len(ops) != 2 or ops[0][0] != 3 or ops[1] != (4, 193) or raw or floats:
+                continue
+            token = ops[0][1]
+            if remap is not None:
+                if token not in remap:
+                    continue
+                token = remap[token]
+            flag = pushes[0] if pushes[0] < 0x80000000 else pushes[0] - 0x100000000
+            by_token.setdefault(token, set()).add(flag)
+    for event in events:
+        flags = by_token.get(event.get("tok"), set())
+        if event.get("t") == "movie" and len(flags) == 1:
+            flag = next(iter(flags))
+            if -0x80000000 <= flag < 1024:
+                event["movieFlag"] = flag
+                event["movieFlagConf"] = "high"
+
+
 def build_script_ir(jp_txt: bytes | None, en_txt: bytes | None,
                     mao_lines: list[dict] | None,
                     mao_parts: list[list[dict]] | None = None,
@@ -602,6 +630,7 @@ def _build_hybrid(jp_txt: bytes, en_txt: bytes,
     if en_bnr is not None:
         en_toks, n_fold, _ = rejoin_tail_fragments(en_toks, en_bnr, warnings)
         stats["rejoined"] = n_fold
+    split_movie_sources: list[tuple[bytes, dict[int, int]]] = []
     if en_splits:
         split_toks: list[tuple[list[str], list[str] | None]] = []
         n = len(jp_toks)
@@ -616,6 +645,21 @@ def _build_hybrid(jp_txt: bytes, en_txt: bytes,
                 st, sn_fold, _ = rejoin_tail_fragments(st, s_bnr, warnings)
                 stats["rejoined"] = stats.get("rejoined", 0) + sn_fold
             split_toks.append((st, s_jp_toks))
+            if s_bnr is not None:
+                # A JP-present split has a proven suffix offset. For the
+                # same-index EN-only form, require the exact movie token
+                # at the corresponding JP-spine position.
+                offset = n - len(s_jp_toks) if s_jp_toks is not None else 0
+                split_events, _ = parse_txt.parse_tokens(st)
+                movie_tokens = {
+                    token: token + offset
+                    for event in split_events if event.get("t") == "movie"
+                    for token in [event["tok"]]
+                    if (s_jp_toks is None or token > 0) and
+                    0 <= token + offset < n and st[token] == jp_toks[token + offset]
+                }
+                if movie_tokens:
+                    split_movie_sources.append((s_bnr, movie_tokens))
         if split_toks:
             en_toks, n_merged = merge_split_tokens(jp_toks, en_toks, split_toks)
             if n_merged:
@@ -665,6 +709,7 @@ def _build_hybrid(jp_txt: bytes, en_txt: bytes,
     else:
         stats["fallback"] = sum(1 for e in events
                                 if e.get("t") in ("say", "narrate"))
+    annotate_movie_flags(events, en_bnr, split_movie_sources)
     return ({"script": "", "tokens": len(jp_toks), "events": events,
              "warnings": warnings}, stats)
 

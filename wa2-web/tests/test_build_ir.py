@@ -158,3 +158,38 @@ def test_manuscript_pass_shared_identical_row_keeps_manuscript_text():
     rows = [("えっ", "“Huh?”")]
     _ms(events, texts, rows)
     assert events[0]["text"] == "Huh?" and events[1]["text"] == "Huh?"
+
+
+def test_movie_flag_requires_exact_unambiguous_command_anchor():
+    import struct
+    # LSCR header followed by literal flag and token-reference SetMovie.
+    def stmt(token, flag):
+        return struct.pack('<9I', 5, 3, flag, 3, token, 4, 193, 6, 30)
+    payload = bytes(28) + stmt(4, 213) + stmt(7, 201) + stmt(7, 202)
+    events = [{'t': 'movie', 'tok': 4, 'id': 'mv12'},
+              {'t': 'movie', 'tok': 7, 'id': 'mv01'},
+              {'t': 'movie', 'tok': 9, 'id': 'mv02'}]
+    build_ir.annotate_movie_flags(events, payload)
+    assert events[0]['movieFlag'] == 213
+    assert events[0]['movieFlagConf'] == 'high'
+    assert 'movieFlag' not in events[1]
+    assert 'movieFlag' not in events[2]
+
+
+def test_split_movie_flags_require_mapped_tokens_and_no_conflict():
+    import struct
+
+    def movie_flags(*pairs):
+        return bytes(28) + b"".join(
+            struct.pack("<9I", 5, 3, flag, 3, token, 4, 193, 6, 30)
+            for token, flag in pairs
+        )
+
+    events = [{"t": "movie", "tok": token} for token in (40, 43, 46)]
+    build_ir.annotate_movie_flags(
+        events, movie_flags((43, 204)),
+        [(movie_flags((4, 213), (7, 201), (46, 202)), {4: 40, 7: 43})],
+    )
+    assert events[0]["movieFlag"] == 213
+    assert "movieFlag" not in events[1]
+    assert "movieFlag" not in events[2]

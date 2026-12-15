@@ -95,7 +95,7 @@ describe.runIf(SAVES && DATA)("Sys.sav corpus", () => {
     expect(gallery.unlocked).toBe(81);
     expect(profile.cg).toContain(100100);
 
-    // Music 101..199 -> 46 tracks in this save; movies 201..224 + slot 80.
+    // Music 101..199 -> 46 tracks in this save; movies 200..224 + slot 80.
     expect(profile.music.length).toBe(46);
     expect(profile.music).toContain(1);
     expect(profile.movies.length).toBeGreaterThan(0);

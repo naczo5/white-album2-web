@@ -54,6 +54,16 @@ describe("spine", () => {
   });
 });
 
+it("keeps both Chiaki endings reachable in fallback and prefers native G when present", () => {
+  const term: TerminalRecord = {
+    action: "chain", to: "2413",
+    branches: [{ g: 14, fallbackFlag: "chiaki_true_path", eq: 1, to: "2403" }],
+  };
+  expect(resolveTerminalChain(term, { aff: {}, set: {} })).toBe("2413");
+  expect(resolveTerminalChain(term, { aff: {}, set: { chiaki_true_path: true } })).toBe("2403");
+  expect(resolveTerminalChain(term, { aff: {}, set: { chiaki_true_path: true }, g: Array(15).fill(0) })).toBe("2413");
+});
+
 describe("router", () => {
   const scenarios = [
     scen("2019", [
@@ -93,6 +103,30 @@ describe("router", () => {
 
   it("rejects unknown options", () => {
     expect(() => r.pick({ script: "2019", event: 1 }, 9, flags)).toThrow();
+  });
+
+  it("uses shared choice history for replay picks in the cfg-less spine", () => {
+    const recorded: [string, number, number, number | null, number][] = [];
+    const replay = new Router(scenarios, FLOW, undefined, { version: 1, terminals: {} }, {
+      replay: 17,
+      choiceTable: { scriptIds: ["2019"], base: 900, stride: 4 },
+      profileChoiceHistory: { "2019-1": [2] },
+      onChoiceHistory: (script, event, option, flag, value) => recorded.push([script, event, option, flag, value]),
+    });
+    const pos = { script: "2019", event: 1 };
+    const state: Flags = { aff: {}, set: {} };
+    expect(replay.choiceOptions(pos, state).map((item) => item.unlocked)).toEqual([false, true, false]);
+    expect(() => replay.pick(pos, 1, state)).toThrow(/locked/);
+    replay.pick(pos, 2, state);
+    expect(state.gflags).toEqual({ "900": 2 });
+    expect(recorded).toEqual([["2019", 1, 2, 900, 2]]);
+  });
+
+  it("validates the native replay entry range", () => {
+    expect(() => r.setReplay(25)).toThrow(/0 through 24/);
+    r.setReplay(24);
+    expect(r.replay).toBe(24);
+    r.setReplay(0);
   });
 
   it("treats bare ids and CATCH as sync (flow-neutral)", () => {

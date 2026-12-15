@@ -6,7 +6,7 @@ export type ScenarioEvent =
   | { t: "say"; speaker: string; text: string; style?: "whisper"; tok?: number }
   | { t: "narrate"; text: string; style?: "whisper"; tok?: number }
   | { t: "latch"; name: string }
-  | { t: "movie"; id: string }
+  | { t: "movie"; id: string; movieFlag?: number; movieFlagConf?: "high" | "hypothesis" }
   | { t: "image"; file: string; layer: Layer }
   | { t: "filter"; file: string }
   | { t: "bgm"; file: string }
@@ -72,6 +72,8 @@ export interface LinksData {
 export interface TerminalBranch {
   g?: number;
   gflag?: number;
+  /** Equivalent curated choice flag when the run has no native G value. */
+  fallbackFlag?: string;
   eq: number;
   to: string;
 }
@@ -125,6 +127,8 @@ export interface BgmCue {
   track?: number;
   stop?: boolean;
   fade?: number | null;
+  /** Optional v2 projection of a positive native 60 Hz fade duration. */
+  fadeMs?: number;
   vol?: number;
   missing?: boolean;
 }
@@ -163,13 +167,20 @@ export interface BnrRec {
   se?: number[];
   /** Ambient channel cue (4,165): SE id, channel 0-15 (valid 6-push
    * shapes use 0-6), volume 0-255, loop flag. */
-  amb?: { se: number; ch: number; vol: number; loop: boolean };
-  /** Ambient channel end (4,166) [ch, V]: V>0 fades to silence over V ms,
-   * V<=0 stops immediately. The player stops the channel for both. */
+  amb?: { se: number; ch: number; vol: number; loop: boolean; fadeMs?: number };
+  /** Silent channel preparation and subsequent start (4,165 modes 1 and 2). */
+  ambPrepare?: { se: number; ch: number; vol: number; loop: boolean };
+  ambStart?: { ch: number; vol: number; loop: boolean; fadeMs?: number };
+  /** Ambient channel end (4,166) [ch, V]: positive V fades to silence. */
   ambStop?: number;
-  /** Ambient channel volume change (4,167) [ch, vol, fade]: scales an active
-   * looping channel's volume (0-255) without restarting playback. */
-  ambVol?: { ch: number; vol: number };
+  /** Optional duration paired with the legacy numeric ambStop channel field. */
+  ambStopFadeMs?: number;
+  /** Ambient channel volume change (4,167) [ch, vol, fadeFrames]. */
+  ambVol?: { ch: number; vol: number; fadeMs?: number };
+  /** Native scene colour transition in 60 Hz logic frames; null return means hold. */
+  colour?: { frames: number; returnFrames: number | null; rgb: number[] };
+  /** Image chroma setting (0..256): selector 0 = both, 1 = background, 2 = character. */
+  chroma?: { value: number; selector: number };
   cam?: { zoom: number; dur: number };
   fadeMs?: number;
   /** Standing sprite show (4,154)/(4,155): prefix id + full filename
@@ -178,14 +189,24 @@ export interface BnrRec {
    * stem + screen position index (exe table 0x4be0bc; null = unknown
    * form, render centred). Slot records are keyed by character id. */
   spr?: { id: number; stem: string; pos?: number | null };
-  /** Sprite slot hide (same ops, face sentinel 4000). */
+  /** Optional style for newer decoded timelines; absent in legacy data. */
+  sprStyle?: { layer: number; alpha: number };
+  /** Optional show transition; duration is converted from LSCR's 60 Hz ticks. */
+  sprTransition?: { effect: number; durationMs: number };
+  /** Dedicated (4,156)/(4,157) sprite hide operation, keyed by character id. */
   sprHide?: number;
+  /** Optional (4,156) retirement transition; absent in legacy generated data. */
+  sprHideTransition?: { effect: number; durationMs: number };
   /** Backdrop show/clear wipes all standing sprites (exe 0x4167e0 -> 0x402680). */
   sprClear?: boolean;
   /** Backdrop/event-art cue: filename stems (prefix resolved at lookup). */
   layer?: "bak" | "grp";
   stems?: string[];
-  /** Transition duration ms for an image cue. */
+  /** Extended image command (4,225..227) camera values. `x`/`y` pan the
+   * source image; scale is relative to the 1280x720 frame and angle is in
+   * degrees. Absent for legacy BNR and values that retain prior camera state. */
+  bgTransform?: { x: number; y: number; scaleX: number; scaleY: number; angle: number };
+  /** Version 1 image transition duration in native frames (version 2 uses fadeMs). */
   fade?: number | null;
   /** Stage clear (engine wipe to black, X=0 Y=0 -> B00000{tod}.tga): barrier for older cues. */
   clear?: boolean;
@@ -209,19 +230,19 @@ export interface BnrRec {
   /** Screen shake (4,150) [type, strength, frames]; types 1/9 are valid. */
   shake?: { type: number; strength: number; frames: number };
   /** Calendar stamp (4,203) [year, month, day, weekday]. */
-  cal?: { year: number; month: number; day: number; dow: number; mode?: number };
+  cal?: { year: number; month: number; day: number; dow: number; mode?: number; display?: boolean };
   /** BMP overlay layer (4,176): id, filename, z-order and source folder. */
-  bmp?: { id: number; file: string; folder?: string; z: number };
+  bmp?: { id: number; file: string; folder?: string; z: number; independent?: boolean };
   /** BMP release (4,180) [id]. */
   bmpRelease?: number;
   /** BMP opacity/fade (4,185) [id, mode, alpha 0-255, frames]. Mode 3/4 are
    * additive (screen blend); mode 6 is a mask the web layer approximates. */
   bmpAlpha?: { id: number; mode?: number; alpha: number; frames: number };
-  /** BMP position (4,188) [id, x, y] (centred). */
+  /** BMP position (4,188) [id, x, y]. */
   bmpMove?: { id: number; x: number; y: number };
   /** BMP rectangle (4,190) [id, x, y, w, h]. */
   bmpRect?: { id: number; x: number; y: number; w: number; h: number };
-  /** BMP centred zoom (4,191) [id, x, y, scale]. */
+  /** BMP zoom (4,191) [id, pivotX, pivotY, scale]. */
   bmpScale?: { id: number; x: number; y: number; scale: number };
   /** Engine wait (4,194) [frames,0,0] used to sequence BMP fades. */
   wait?: number;
@@ -356,6 +377,8 @@ export interface NativeSaveMeta {
  * flag slots and CG ids — never game text. */
 export interface SysSlotsTable {
   version: number;
+  /** Present when the Extras replay mapping was checked against the native switch. */
+  sceneReplayVersion?: number;
   source?: Record<string, string>;
   sysSav?: {
     size?: number;
@@ -388,7 +411,7 @@ export interface SysSlotsTable {
   /** H-scene replay entries (numeric ids + script ids only): cgId, the
    * chapter 0/1/2, the scenario script to load, and the Region C unlock
    * flag. Extracted/peer-verified functional metadata, never game text. */
-  sceneSlots?: { cg: number; chapter: number; script: string; flag: number }[];
+  sceneSlots?: { replay: number; cg: number; chapter: number; script: string; flag: number }[];
   openItems?: string[];
 }
 
@@ -435,10 +458,9 @@ export interface SysProfile {
   cg: number[];
   /** Music track ids (`slot - 100`). */
   music: number[];
-  /** Movie ids (`slot - 200`). Id `0` is the slot-80 all-movies sentinel,
-   * not a real film, so display it as "+all" rather than a count. */
+  /** Movie ids (`slot - 200`). Game flag 200 confirms movie 0 in legacy profiles. */
   movies: number[];
-  /** Ero-scene flag ids (`slot - 300`). */
+  /** Ero-scene flag ids (`slot - 300`), plus the prologue scene at slot 80. */
   ero: number[];
   /** Named gate flags (see `GATE_NAMES` in engine/sys-save.ts). */
   gates: Record<string, number>;
@@ -461,7 +483,7 @@ export interface SaveData {
   lastLogged?: string; // position key of the last logged line
   /** Last BGM cue state for mid-scene restore: engine track number, or
    * null after an explicit stop. Absent in legacy saves. */
-  bgm?: { track: number } | null;
+  bgm?: { track: number; vol?: number } | null;
   /** Present on saves imported from the PC build. */
   native?: NativeSaveMeta;
   /** Alternative translation this run was started with (pack id). Display

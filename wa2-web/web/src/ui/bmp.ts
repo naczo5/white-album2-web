@@ -18,14 +18,17 @@ export interface BmpLayer {
   file: string;
   folder?: string;
   z: number;
+  independent?: boolean;
   alpha: number; // 0..255
-  /** SetBmpParam blend mode: 3/4 additive, 6 mask (approximated). */
+  /** SetBmpParam blend mode. */
   mode?: number;
   x?: number;
   y?: number;
   w?: number;
   h?: number;
   scale?: number;
+  pivotX?: number;
+  pivotY?: number;
 }
 
 export type BmpRec = BnrRec;
@@ -70,7 +73,7 @@ export function bmpActionsAt(
     (r.bmp !== undefined || r.bmpRelease !== undefined ||
       r.bmpAlpha !== undefined || r.bmpMove !== undefined ||
       r.bmpRect !== undefined || r.bmpScale !== undefined ||
-      r.wait !== undefined));
+      r.wait !== undefined || r.layer !== undefined));
 }
 
 /** Apply one BMP record to a layer map (pure). */
@@ -78,12 +81,20 @@ export function applyBmpRecord(
   state: Map<number, BmpLayer>,
   r: BmpRec,
 ): void {
+  if (r.layer !== undefined) {
+    // Both new images and reuse enter the native background lifecycle.
+    // Old records do not distinguish independent slots from scene slots.
+    for (const [id, layer] of state) {
+      if (layer.independent === false) state.delete(id);
+    }
+  }
   if (r.bmp) {
     state.set(r.bmp.id, {
       id: r.bmp.id,
       file: r.bmp.file,
       ...(r.bmp.folder ? { folder: r.bmp.folder } : {}),
       z: r.bmp.z,
+      ...(r.bmp.independent !== undefined && { independent: r.bmp.independent }),
       alpha: 255,
     });
     return;
@@ -121,8 +132,8 @@ export function applyBmpRecord(
   if (r.bmpScale) {
     const layer = state.get(r.bmpScale.id);
     if (layer) {
-      layer.x = r.bmpScale.x;
-      layer.y = r.bmpScale.y;
+      layer.pivotX = r.bmpScale.x;
+      layer.pivotY = r.bmpScale.y;
       layer.scale = r.bmpScale.scale;
     }
   }
@@ -188,6 +199,24 @@ export interface BmpStylePlan {
   transition?: string;
 }
 
+/** Image coordinates are top-left based; CSS needs a pivot relative to it. */
+export function bmpGeometry(layer: BmpLayer) {
+  const x = layer.x ?? 0;
+  const y = layer.y ?? 0;
+  return {
+    left: `${x}px`, top: `${y}px`,
+    width: layer.w === undefined ? "auto" : `${layer.w}px`,
+    height: layer.h === undefined ? "auto" : `${layer.h}px`,
+    transformOrigin: `${(layer.pivotX ?? 0) - x}px ${(layer.pivotY ?? 0) - y}px`,
+    transform: `scale(${layer.scale ?? 1})`,
+  };
+}
+
+/** Stable native world layer order, with room for bitmap IDs and sprite ties. */
+export function stageWorldZ(layer: number, order: number): number {
+  return 3 + layer * 128 + order;
+}
+
 /** Pure style plan for one BMP layer. `updateAlpha:false` is what prevents
  * a following Wait/Move from resetting an in-flight CSS fade. */
 export function bmpStylePlan(
@@ -196,12 +225,12 @@ export function bmpStylePlan(
   updateAlpha = true,
 ): BmpStylePlan {
   const plan: BmpStylePlan = {
-    zIndex: String(60 + Math.max(0, Math.min(20, layer.z || 0))),
-    // Additive blend modes 3/4 (`bmp_add`/`add` shaders); `plus-lighter` is
-    // the CSS additive blend. Mode 6 (mask) has no exact CSS equivalent.
-    mixBlendMode: layer.mode === 3 || layer.mode === 4
-      ? "plus-lighter"
-      : "normal",
+    zIndex: String(layer.independent === false
+      ? stageWorldZ(layer.z, layer.id)
+      : 34000 + Math.max(0, Math.min(255, layer.z)) * 32 + layer.id),
+    mixBlendMode: layer.mode === 3 ? "plus-lighter"
+      : layer.mode === 4 ? "screen"
+      : layer.mode === 6 ? "multiply" : "normal",
     objectFit: layer.w !== undefined && layer.h !== undefined ? "fill" : "contain",
   };
   if (updateAlpha) {
@@ -218,6 +247,7 @@ function styleLayer(
   updateAlpha = true,
 ): void {
   const plan = bmpStylePlan(layer, fadeMs, updateAlpha);
+  img.classList.toggle("stage-bmp-environment", layer.independent === false);
   img.style.zIndex = plan.zIndex;
   img.style.mixBlendMode = plan.mixBlendMode;
   img.style.objectFit = plan.objectFit;
@@ -228,30 +258,7 @@ function styleLayer(
     if (fadeMs > 0) void img.offsetWidth;
     img.style.opacity = plan.opacity;
   }
-  if (layer.w !== undefined && layer.h !== undefined) {
-    img.style.left = `${layer.x ?? 0}px`;
-    img.style.top = `${layer.y ?? 0}px`;
-    img.style.width = `${layer.w}px`;
-    img.style.height = `${layer.h}px`;
-    img.style.objectFit = "fill";
-    img.style.transform = "none";
-  } else if (layer.scale !== undefined || layer.x !== undefined) {
-    img.style.left = `${layer.x ?? 0}px`;
-    img.style.top = `${layer.y ?? 0}px`;
-    img.style.width = "auto";
-    img.style.height = "auto";
-    img.style.objectFit = "contain";
-    img.style.transform =
-      `translate(-50%, -50%) scale(${layer.scale ?? 1})`;
-  } else {
-    // Full-frame layers live in the 1280x720 wrapper coordinate space.
-    img.style.left = "0";
-    img.style.top = "0";
-    img.style.width = "1280px";
-    img.style.height = "720px";
-    img.style.objectFit = "contain";
-    img.style.transform = "none";
-  }
+  Object.assign(img.style, bmpGeometry(layer));
 }
 
 function syncStage(
@@ -275,11 +282,11 @@ function syncStage(
       img.alt = "";
       space.appendChild(img);
     }
-    if (img.src !== url) img.src = url;
+    if (img.getAttribute("src") !== url) img.src = url;
     styleLayer(img, layer, fadeFor?.(layer.id) ?? 0, updateAlpha);
   }
   for (const img of [...space.querySelectorAll<HTMLImageElement>(
-    "img.stage-bmp",
+    "img.stage-bmp:not(.stage-bmp-retiring)",
   )]) {
     if (!keep.has(Number(img.dataset.id))) img.remove();
   }
@@ -314,9 +321,13 @@ export function paintBmp(
   recs: BmpLookup,
   chapter: string,
   ranges?: readonly [number, number][],
+  transitionMs: (record: BmpRec) => number = () => 0,
 ): void {
   if (cursor?.stage === stage && cursor.script === script &&
     cursor.event === event) return;
+  if (!cursor || cursor.stage !== stage || cursor.script !== script || event < cursor.event) {
+    stage.querySelectorAll(".stage-bmp-retiring").forEach(img => img.remove());
+  }
   stopTimers();
   watchStage(stage);
   cursor = { script, event, stage };
@@ -330,6 +341,26 @@ export function paintBmp(
     while (index < actions.length) {
       const r = actions[index++]!;
       const fade = r.bmpAlpha ? bmpFadeMs(r.bmpAlpha.frames) : 0;
+      if (r.layer !== undefined) {
+        stage.querySelectorAll(".stage-bmp-retiring").forEach(img => img.remove());
+        const duration = transitionMs(r);
+        if (duration > 0) {
+          for (const layer of base.values()) {
+            if (layer.independent !== false) continue;
+            const image = imgFor(stage, layer.id);
+            if (!image) continue;
+            const outgoing = image.cloneNode(false) as HTMLImageElement;
+            outgoing.classList.add("stage-bmp-retiring");
+            outgoing.removeAttribute("data-id");
+            outgoing.style.opacity = window.getComputedStyle(image).opacity;
+            outgoing.style.transition = `opacity ${duration}ms linear`;
+            image.after(outgoing);
+            void outgoing.offsetWidth;
+            outgoing.style.opacity = "0";
+            window.setTimeout(() => outgoing.remove(), duration + 50);
+          }
+        }
+      }
       applyBmpRecord(base, r);
       // Only load/alpha touch opacity; a wait/move must not reset the
       // in-flight CSS transition to `none` before it commits.
@@ -367,6 +398,7 @@ export function clearBmp(stage?: HTMLElement | null): void {
   cursor = null;
   ro?.disconnect();
   ro = null;
+  stage ??= roStage;
   roStage = null;
   stage?.querySelectorAll(":scope > .stage-bmp-space").forEach((el) => el.remove());
   stage?.querySelectorAll(":scope > img.stage-bmp").forEach((el) => el.remove());

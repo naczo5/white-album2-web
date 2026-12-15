@@ -102,6 +102,13 @@ def s32(u: int) -> int:
     return u - 0x100000000 if u >= 0x80000000 else u
 
 
+def frames_to_ms(frames: int) -> int | None:
+    """Convert a proven positive 60 Hz duration; leave sentinels unresolved."""
+    if frames <= 0:
+        return None
+    return round(frames * 1000 / 60)
+
+
 def find_bgm(payload: bytes):
     """Return (plays, stops, n_stmts). plays: dicts with stmt/offset/track/fade/vol.
 
@@ -124,7 +131,11 @@ def find_bgm(payload: bytes):
         if not any(o == 4 and a == OP_BGM for o, a in ops):
             continue
         if any(o == 4 and a == 5 for o, a in ops):
+            native_shape = (len(ops) == 3 and ops[0] == (4, 5)
+                            and ops[1][0] == 3 and ops[2] == (4, OP_BGM)
+                            and len(pushes) == 3 and not _raw and not _floats)
             stops.append({"stmt": idx, "off": off,
+                          "fade": s32(pushes[0]) if native_shape else None,
                           "pushes": [s32(x) for x in pushes], "ops": ops})
         elif pushes and pushes[0] <= TRACK_MAX_EXE:
             vol = s32(pushes[3]) if len(pushes) >= 4 else 255
@@ -136,6 +147,7 @@ def find_bgm(payload: bytes):
                           "ops": ops})
         else:
             stops.append({"stmt": idx, "off": off,
+                          "fade": s32(pushes[1]) if len(pushes) == 4 else None,
                           "pushes": [s32(x) for x in pushes], "ops": ops})
     return plays, stops, n
 
@@ -151,9 +163,8 @@ def find_bgm_vol(payload: bytes):
     for idx, off, pushes, ops, _raw, _floats in iter_statements(payload):
         if ops == [(4, OP_BGM_VOL)] and len(pushes) >= 2:
             vol = s32(pushes[0])
-            if 0 <= vol <= 255:
-                out.append({"stmt": idx, "off": off, "vol": vol,
-                            "fade": s32(pushes[1])})
+            out.append({"stmt": idx, "off": off, "vol": max(0, min(255, vol)),
+                        "fade": s32(pushes[1])})
     return out
 
 

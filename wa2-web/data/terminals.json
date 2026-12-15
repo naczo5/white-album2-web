@@ -26,6 +26,15 @@
    "note": "Sugiura Koharu End (2322.bnr sets GFlag 3 + GFlag 22, GoTitle)",
    "status": "ENGINE_EVIDENCED"
   },
+  "2402": {
+   "action": "chain",
+   "to": "2413",
+   "branches": [
+    {"g": 14, "eq": 1, "fallbackFlag": "chiaki_true_path", "to": "2403"}
+   ],
+   "note": "2402.bnr loads 2403 if G[14]==1, else 2413. G[14] comes from 2003's first choice.",
+   "status": "ENGINE_EVIDENCED"
+  },
   "2412": {
    "action": "end",
    "ending": "cc-chiaki-true",

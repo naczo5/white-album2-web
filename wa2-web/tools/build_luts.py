@@ -1,10 +1,8 @@
 """Extract .AMP color-grade LUTs (grp.pak) -> web LUT table JSON.
 
-.AMP files are per-channel tone curves: 3x256 bytes (RGB, e.g.
-evening.AMP) or 5x256 bytes (RGB + 2 extra channels, e.g. sepia.AMP).
-The web player applies the RGB curves exactly via SVG
-feComponentTransfer; channels 3-4 have no documented rendering and are
-preserved in the JSON for future mapping (see docs/PARSING.md).
+.AMP files contain one, three, or five 256-byte tables. Five-table
+palettes compose each channel table (1..3) with the master table (0),
+as in the native image colour conversion. The fifth table is retained.
 
 Usage: python3 build_luts.py GAME_GRP_PAK OUT_JSON
 """
@@ -20,6 +18,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from extract_assets import decode_entry, scan_pak  # noqa: E402
 
 
+def decode_lut(payload: bytes) -> dict:
+    n = len(payload)
+    if n not in (256, 768, 1280):
+        raise ValueError("unsupported AMP size")
+    ch = [list(payload[i:i + 256]) for i in range(0, n, 256)]
+    if n == 256:
+        rgb = [ch[0]] * 3
+    elif n == 1280:
+        rgb = [[ch[0][value] for value in channel] for channel in ch[1:4]]
+    else:
+        rgb = ch
+    return {"r": rgb[0], "g": rgb[1], "b": rgb[2],
+            "extra": ch[4:] if n == 1280 else []}
+
+
 def main() -> None:
     pak, out_path = sys.argv[1], sys.argv[2]
     luts = {}
@@ -31,14 +44,7 @@ def main() -> None:
         if n not in (256, 768, 1280):
             print(f"  skip {name}: {n} bytes (not 1x/3x/5x256)")
             continue
-        ch = [list(payload[i * 256:(i + 1) * 256]) for i in range(n // 256)]
-        if n == 256:
-            # single-channel LUT (nega = invert): replicate across RGB
-            ch = [ch[0], ch[0], ch[0]]
-        luts[name.rsplit(".", 1)[0].lower()] = {
-            "r": ch[0], "g": ch[1], "b": ch[2],
-            "extra": ch[3:] if len(ch) > 3 else [],
-        }
+        luts[name.rsplit(".", 1)[0].lower()] = decode_lut(payload)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump({"version": 1, "luts": luts}, f)
     print(f"{len(luts)} LUTs -> {out_path}")

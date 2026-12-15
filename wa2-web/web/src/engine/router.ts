@@ -23,6 +23,8 @@
 import {
   type CfgChoiceOptionState,
   type CfgExecOptions,
+  type ChoiceHistoryTable,
+  choiceHistoryFlag,
   choiceOptionsAt,
   getGameFlag,
   pickCfg,
@@ -129,7 +131,9 @@ export function resolveTerminalChain(
   if (term.action !== "chain") return null;
   for (const br of term.branches ?? []) {
     let value = 0;
-    if (typeof br.g === "number") value = flags.g?.[br.g] ?? 0;
+    if (typeof br.g === "number") {
+      value = flags.g?.[br.g] ?? (br.fallbackFlag && flags.set[br.fallbackFlag] ? 1 : 0);
+    }
     else if (typeof br.gflag === "number") {
       value = getGameFlag(br.gflag, flags.gflags, profileGameFlags);
     }
@@ -156,10 +160,13 @@ export interface PickResult {
 export interface RouterOptions {
   cfg?: CfgData | null;
   profileGameFlags?: Record<string, number>;
+  profileChoiceHistory?: Record<string, number[]>;
+  choiceTable?: ChoiceHistoryTable;
   endingSlots?: Record<string, string>;
   replay?: number;
   unlockAllChoices?: boolean;
   onGameFlag?: (id: number, val: number) => void;
+  onChoiceHistory?: CfgExecOptions["onChoiceHistory"];
 }
 
 export class Router {
@@ -170,9 +177,12 @@ export class Router {
   cfg: CfgData | null = null;
   profileGameFlags?: Record<string, number>;
   endingSlots?: Record<string, string>;
-  replay?: number;
+  profileChoiceHistory?: Record<string, number[]>;
+  choiceTable?: ChoiceHistoryTable;
+  replay = 0;
   unlockAllChoices = false;
   onGameFlag?: (id: number, val: number) => void;
+  onChoiceHistory?: CfgExecOptions["onChoiceHistory"];
 
   constructor(
     scenarios: Scenario[],
@@ -192,14 +202,21 @@ export class Router {
     this.spine = buildSpine([...this.scripts.keys()]);
     this.cfg = options?.cfg ?? null;
     this.profileGameFlags = options?.profileGameFlags;
+    this.profileChoiceHistory = options?.profileChoiceHistory;
+    this.choiceTable = options?.choiceTable;
     this.endingSlots = options?.endingSlots;
-    this.replay = options?.replay;
+    this.setReplay(options?.replay ?? 0);
     this.unlockAllChoices = options?.unlockAllChoices ?? false;
     this.onGameFlag = options?.onGameFlag;
+    this.onChoiceHistory = options?.onChoiceHistory;
   }
 
   setProfileGameFlags(flags?: Record<string, number>): void {
     this.profileGameFlags = flags;
+  }
+
+  setProfileChoiceHistory(history?: Record<string, number[]>): void {
+    this.profileChoiceHistory = history;
   }
 
   setUnlockAllChoices(unlock: boolean): void {
@@ -210,18 +227,24 @@ export class Router {
     this.onGameFlag = cb;
   }
 
-  setReplay(replay?: number): void {
+  setReplay(replay = 0): void {
+    if (!Number.isInteger(replay) || replay < 0 || replay > 24) {
+      throw new Error(`Replay entry must be an integer from 0 through 24, got ${replay}`);
+    }
     this.replay = replay;
   }
 
   private cfgExecOpts(picks?: Record<string, number>, preserveG?: boolean): CfgExecOptions {
     return {
       profileGameFlags: this.profileGameFlags,
+      profileChoiceHistory: this.profileChoiceHistory,
+      choiceTable: this.choiceTable,
       endingSlots: this.endingSlots,
       terminals: this.terminals,
       replay: this.replay,
       unlockAll: this.unlockAllChoices,
       onGameFlag: this.onGameFlag,
+      onChoiceHistory: this.onChoiceHistory,
       picks,
       preserveG,
     };
@@ -247,6 +270,13 @@ export class Router {
     return pos;
   }
 
+  /** Start a verified replay as live execution, including entry unlocks. */
+  startReplay(script: string, replay: number, flags: Flags): Position {
+    if (!this.cfg?.scripts[script]?.["0"]) throw new Error(`Missing replay entry for ${script}`);
+    this.setReplay(replay);
+    return seekCfg(this.cfg, { script, event: 0 }, flags, this.cfgExecOpts(), true);
+  }
+
   /** Choice option visibility & lock states (SetSelectMess flag gating). */
   choiceOptions(pos: Position, flags: Flags): CfgChoiceOptionState[] {
     if (this.cfg && this.hasCfg(pos.script)) {
@@ -255,12 +285,21 @@ export class Router {
     }
     const ev = this.at(pos);
     if (!ev || ev.t !== "choice") return [];
-    return ev.options.map((o) => ({
-      n: o.n,
-      unlocked: true,
-      visible: true,
-      rawUnlocked: true,
-    }));
+    const nodeId = `${pos.script}-${pos.event}`;
+    const picks = this.profileChoiceHistory?.[nodeId] ?? [];
+    const scriptNodes = [...this.flow.values()]
+      .filter((n) => n.engine.script === pos.script)
+      .sort((a, b) => a.engine.event - b.engine.event);
+    const group = scriptNodes.findIndex((n) => n.engine.event === pos.event);
+    const historyFlag = group >= 0 ? choiceHistoryFlag(pos.script, group, this.choiceTable) : null;
+    const history = (historyFlag === null ? 0 :
+      (flags.gflags?.[String(historyFlag)] ?? 0) |
+      (this.profileGameFlags?.[String(historyFlag)] ?? 0)) >>> 0;
+    return ev.options.map((o) => {
+      const previouslyChosen = picks.includes(o.n) || (history & (1 << (o.n - 1))) !== 0;
+      const unlocked = !this.replay || previouslyChosen;
+      return { n: o.n, unlocked, visible: true, rawUnlocked: true };
+    });
   }
 
   /** Advance one event; returns new position (same pos if choice blocks). */
@@ -311,6 +350,25 @@ export class Router {
       };
     }
     const flowOpt = node?.options.find((o) => o.n === n);
+    const optionState = this.choiceOptions(pos, flags).find((o) => o.n === n);
+    if (!optionState?.unlocked) throw new Error(`option ${n} is locked at ${pos.script}:${pos.event}`);
+    const historyNodeId = `${pos.script}-${pos.event}`;
+    const historyPicks = this.profileChoiceHistory?.[historyNodeId] ?? [];
+    const scriptNodes = [...this.flow.values()]
+      .filter((entry) => entry.engine.script === pos.script)
+      .sort((a, b) => a.engine.event - b.engine.event);
+    const group = scriptNodes.findIndex((entry) => entry.engine.event === pos.event);
+    const historyFlag = group >= 0 ? choiceHistoryFlag(pos.script, group, this.choiceTable) : null;
+    const historyValue = ((historyFlag === null ? 0 :
+      (flags.gflags?.[String(historyFlag)] ?? 0) |
+      (this.profileGameFlags?.[String(historyFlag)] ?? 0)) |
+      historyPicks.reduce((mask, pick) => mask | (1 << (pick - 1)), 0)) >>> 0;
+    const nextHistory = (historyValue | (1 << (n - 1))) >>> 0;
+    if (historyFlag !== null) {
+      if (!flags.gflags) flags.gflags = {};
+      flags.gflags[String(historyFlag)] = nextHistory;
+    }
+    this.onChoiceHistory?.(pos.script, pos.event, n, historyFlag, nextHistory);
     applyEffects(flags, node, n);
     // flow.json is curated against the bytecode (option n -> L[0]==n); a flow
     // option's goto (null = fall through) wins over the parsed event's goto.
@@ -321,6 +379,7 @@ export class Router {
         next: { script: pos.script, event: pos.event + 1 },
         node,
         ending,
+        unlockedEndings: [ending],
       };
     }
     if (dest && this.scripts.has(dest)) {

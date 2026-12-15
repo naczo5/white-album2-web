@@ -73,6 +73,7 @@ def main() -> int:
 
     def walk(start: str, script_picks: dict, state: dict):
         pos = [start, 0]
+        flags = set()
         steps = 0
         while steps < 500000:
             steps += 1
@@ -84,9 +85,13 @@ def main() -> int:
             if pos[1] >= len(evs):
                 if pos[0] in terms:
                     t = terms[pos[0]]
-                    if t["action"] == "chain" and t["to"] in scripts:
-                        pos = [t["to"], 0]
-                        continue
+                    if t["action"] == "chain":
+                        target = next((branch["to"] for branch in t.get("branches", [])
+                                       if branch.get("fallbackFlag") and int(branch["fallbackFlag"] in flags)
+                                       == branch["eq"]), t.get("to"))
+                        if target in scripts:
+                            pos = [target, 0]
+                            continue
                     state["ends"].add(pos[0])
                     return
                 nxt = spine_next(pos[0])
@@ -105,6 +110,11 @@ def main() -> int:
                 state["choices"].add((pos[0], pos[1]))
                 n = pick_n(node, pos, script_picks, state)
                 opt = next(o for o in node["options"] if o["n"] == n)
+                effects = node.get("effects", {}).get(str(n), opt.get("effects", {}))
+                if effects.get("flag"):
+                    flags.add(effects["flag"])
+                flags.discard(effects.get("flag_off"))
+                flags.discard(effects.get("clear"))
                 dest = opt.get("play") or opt.get("goto")
                 if dest and not dest.startswith("END:"):
                     if dest not in scripts:

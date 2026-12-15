@@ -30,10 +30,8 @@ const REGION_C_COUNT = 1024;
 /** Band boundaries from Region C (see `gateSlots` in sys-slots.json). */
 const MUSIC_FIRST = 101;
 const MUSIC_LAST = 199;
-const MOVIE_FIRST = 201;
+const MOVIE_FIRST = 200;
 const MOVIE_LAST = 224;
-/** Slot 80 is the "every movie unlocked" sentinel, not a movie id. */
-const MOVIE_SENTINEL_SLOT = 80;
 const ERO_FIRST = 300;
 const ERO_LAST = 322;
 
@@ -46,7 +44,6 @@ const GATE_NAMES: Record<string, string> = {
   codaClear: "codaClearSlot",
   codaEntered: "codaEnteredSlot",
   setsunaCc: "setsunaCcSlot",
-  codaSetsunaTrue: "codaSetsunaTrueSlot",
 };
 
 export interface SysReadSlot {
@@ -182,12 +179,13 @@ export function buildSysProfile(
   }
 
   const movies: number[] = [];
-  if ((sys.flags[MOVIE_SENTINEL_SLOT] ?? 0) !== 0) movies.push(0);
   for (let slot = MOVIE_FIRST; slot <= MOVIE_LAST; slot++) {
     if ((sys.flags[slot] ?? 0) !== 0) movies.push(slot - 200);
   }
 
   const ero: number[] = [];
+  // The first replay entry uses the separate prologue flag.
+  if ((sys.flags[80] ?? 0) !== 0) ero.push(80);
   for (let slot = ERO_FIRST; slot <= ERO_LAST; slot++) {
     if ((sys.flags[slot] ?? 0) !== 0) ero.push(slot - 300);
   }
@@ -198,6 +196,11 @@ export function buildSysProfile(
     if (typeof slot !== "number") continue;
     gates[name] = sys.flags[slot] ?? 0;
   }
+
+  // Ending slot 33 is present in endingSlots, not gateSlots in shipped tables.
+  const codaSlot = Object.entries(table.endingSlots).find(([slot, id]) =>
+    id === "coda-setsuna-true" && table.endingSlotsConfidence[slot] === "high");
+  if (codaSlot) gates.codaSetsunaTrue = sys.flags[Number(codaSlot[0])] ?? 0;
 
   const gameFlags: Record<string, number> = {};
   for (let slot = 0; slot < 900; slot++) {

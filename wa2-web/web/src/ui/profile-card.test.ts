@@ -68,7 +68,13 @@ describe("profile card", () => {
     // The stat strip still carries the imported counters.
     expect(html).toContain("2 read lines");
     expect(html).toContain("1 ending");
-    expect(html).toContain("all movies");
+    expect(html).toContain("0 movies");
+  });
+
+  it("counts movie 0 when its native progress flag distinguishes it from old imports", () => {
+    const seen = { ...profile({}), gameFlags: { "200": 1 } };
+    expect(profileCard(seen)).toContain("1 movie");
+    expect(profileCard(seen)).not.toContain("all movies");
   });
 
   it("omits the gate row instead of printing zeros", () => {

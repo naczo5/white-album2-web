@@ -5,8 +5,7 @@ This module decodes the remaining LSCR idioms identified by static analysis
 (see docs/PARSING.md):
 
 - image show anchors: token indices matching .txt grp/bak cues (verified)
-- fades: `5,3,{101,104,111} + 5,3,1000 + 6,16` (1000 = ms; shape consistent
-  across scripts, semantics medium confidence)
+- historical standalone fade heuristics are not emitted (6,16 is arithmetic).
 - camera/zoom: `6,27 ... 5,4,FLOAT ... 6,18` (floats are seconds/magnitudes;
   medium confidence)
 
@@ -18,14 +17,14 @@ during development), so value-range SE candidates are never emitted.
 The true SE opcode is (4,164): statement [SE,255]+(4,164) (LSCR thunk
 0x455720 -> SE channel allocator 0x406450; 12/12 corpus occurrences
 address real SE.PAK numbers) and IS emitted below with conf="high".
-Ambient channel playback is (4,165) [ch, se, fade_ms, loop, vol, ?]
+Ambient channel playback is (4,165) [ch, se, fade_frames, loop, vol, mode]
 (0x40f400; 99% of ids are SE.PAK numbers). (4,166) [ch,V] ends the
-channel: V>0 fades it to silence over V ms, V<=0 stops immediately;
+channel: V>0 fades it to silence over V frames, V<=0 stops immediately;
 both emitted with conf="high" (see docs/PARSING.md).
-Standing sprites are (4,154)/(4,155) [prefix_id, face, base, ...] ->
-char\{prefix}{base+face:06d}.tga; face 4000 hides the slot. Proven by
-exe disassembly + corpus file-existence check (14315/14319); emitted as
-spr/sprHide recs with conf="high" (docs/PARSING.md).
+Standing sprites are (4,154)/(4,155) [prefix_id, number, position, ...] ->
+char\{prefix}{number:06d}.tga. The number is usually a folded sum of
+pose and expression pushes. Dedicated (4,156)/(4,157) calls hide slots.
+See docs/PARSING.md for the static evidence and confidence gates.
 
 Presentation ops (peer cross-validated against galhack/WhiteAlbum2_iOS,
 Apache-2.0; see docs/PARSING.md):
@@ -34,16 +33,16 @@ Apache-2.0; see docs/PARSING.md):
   partial `weather` rec (fields omitted when unchanged; renderer merges)
 - (4,175) ResetWeather (no pushes) -> weatherStop
 - (4,150) SetShake [type,strength,frames,...], emitted for proven types 1/9
-- (4,203) Calender [year,month,day,dow,(unproven 5th)], dow -1 computed -> cal
+- (4,203) Calender [year,month,day,dow,display], dow -1 computed -> cal
 - (4,176/180/185/188/190/191) BMP load/release/alpha/move/rect/zoom; the
   image path is the first `(3,X)` string token -> bmp/bmpRelease/bmpAlpha/
   bmpMove/bmpRect/bmpScale
 - (4,194) Wait [frames,0,0] -> wait (BMP clock only)
 - (4,220/221) NovelMode/EroMode [flag] -> novel/ero
 
-Output: {version: 1, recs: {script: [{ev, se?, amb?, ambStop?, cam?,
+Output: {version: 2, recs: {script: [{ev, se?, amb?, ambStop?, cam?,
 fadeMs?, weather?, weatherStop?, shake?, cal?, bmp?, bmpRelease?,
-bmpAlpha?, bmpMove?, bmpRect?, bmpScale?, wait?, novel?, ero?, conf}]}}
+bmpAlpha?, bmpMove?, bmpRect?, bmpScale?, bgTransform?, wait?, novel?, ero?, conf}]}}
 Only conf="high" records drive playback (fades + SE); anything weaker is
 reference data the player ignores.
 Usage:
@@ -53,6 +52,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import os
 import struct
 import sys
@@ -67,6 +67,7 @@ import bnr_anchor  # noqa: E402
 from proto_bgm import (  # noqa: E402
     code_off,
     find_se,
+    frames_to_ms,
     iter_statements,
     load_bnr,
     s32,
@@ -163,8 +164,12 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
     tainted = False
 
     def pop() -> int:
-        v = stack.pop() if stack else 0
-        return v if isinstance(v, int) else 0
+        nonlocal tainted
+        value = stack.pop() if stack else None
+        if isinstance(value, int):
+            return value
+        tainted = True
+        return 0
 
     i = 0
     while i < len(body):
@@ -195,7 +200,7 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
             stack.append(struct.unpack(
                 "<f", struct.pack("<I", body[i + 2]))[0])
             i += 3
-        elif w in (2, 3, 4, 6) and i + 1 < len(body):
+        elif w in (1, 2, 3, 4, 6) and i + 1 < len(body):
             op, arg = w, body[i + 1]
             ops.append((op, arg))
             i += 2
@@ -229,7 +234,7 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                     stack.append(pop() + 1)
                 elif arg == 26:
                     stack.append(pop() - 1)
-                elif arg in (0, 28, 29):
+                elif arg in (0, 28, 29, 30):
                     pass
                 else:
                     tainted = True
@@ -241,7 +246,8 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # every other engine call may return a value (GetTimer,
                 # GetSkip, GetClick, Rand, ...) and must bail instead of
                 # shifting the argument stack.
-                if arg not in (5, 131, 144, 150, 167, 173, 174, 175, 203,
+                if arg not in (5, 131, 144, 150, 152, 153, 154, 155, 156, 157,
+                               165, 166, 167, 171, 173, 174, 175, 203,
                                225, 226, 227, 229, 230):
                     tainted = True
         else:
@@ -360,7 +366,7 @@ def bmp_records(body: list[int], tokens: list[str] | None,
                 ev: int) -> list[dict]:
     """Decode the BMP overlay family (0xb0..0xbf) used by the corpus.
 
-    LoadBmp is `[id, file, z, type, "", alpha, folder, flag]`; SetBmpParam
+    LoadBmp is `[id, file, z, type, "", alpha, folder, independent]`; SetBmpParam
     `[id, mode, alpha, frames]`; SetBmpMove `[id, x, y]`; SetBmpZoom
     `[id, x, y, w, h]`; SetBmpZoom2 `[id, x, y, scale]`. Anime/AVI and the
     peer's no-op parameter handlers are not emitted. Only the proven
@@ -370,29 +376,38 @@ def bmp_records(body: list[int], tokens: list[str] | None,
     if tainted or target not in BMP_TARGETS or not args:
         return []
     ints = [x for x in args if isinstance(x, int)]
-    strings = [x for x in args if isinstance(x, str)]
     if target == 176:  # LoadBmp
-        if len(ints) < 1 or not strings:
+        # Preserve the VM's positional argument order. In particular, arg 7
+        # selects the independent draw group; deriving it from the image name
+        # or folder changes both z ordering and background lifetime.
+        if (len(args) != 8 or not isinstance(args[0], int)
+                or not isinstance(args[1], str)
+                or not isinstance(args[2], int)
+                or not isinstance(args[3], int)
+                or args[4] != ""
+                or not isinstance(args[5], int)
+                or not isinstance(args[6], str)
+                or not isinstance(args[7], int)):
             return []
-        file = next((s for s in strings if s.lower().endswith(
-            (".tga", ".bmp", ".png", ".webp"))), "")
-        if not file:
+        fid, file, z, image_type, _palette, alpha, folder, independent = args
+        if (not file.lower().endswith((".tga", ".bmp", ".png", ".webp"))
+                or image_type not in (0, 1, 2)
+                or alpha != 256
+                or independent not in (0, 1)):
             return []
-        fid = ints[0]
-        z = ints[1] if len(ints) > 1 else 0
-        folder = next((s for s in reversed(strings) if s in ("grp", "bak")), "")
-        if not 0 <= fid <= 99 or not 0 <= z <= 99:
+        if not 0 <= fid < 32 or not 0 <= z <= 255:
             return []
-        rec = {"id": fid, "file": file, "z": z}
+        rec = {"id": fid, "file": file, "z": z,
+               "independent": bool(independent)}
         if folder:
             rec["folder"] = folder
         return [{"ev": ev, "bmp": rec, "conf": "high"}]
     if target == 180:  # ReleaseBmp
-        if ints and 0 <= ints[0] <= 99:
+        if ints and 0 <= ints[0] < 32:
             return [{"ev": ev, "bmpRelease": ints[0], "conf": "high"}]
         return []
     if target == 185:  # SetBmpParam [id, mode, alpha, frames]
-        if len(ints) >= 4 and 0 <= ints[0] <= 99 and 0 <= ints[2] <= 255:
+        if len(ints) >= 4 and 0 <= ints[0] < 32 and 0 <= ints[2] <= 255:
             return [{"ev": ev,
                      "bmpAlpha": {"id": ints[0], "mode": ints[1],
                                   "alpha": ints[2],
@@ -400,14 +415,14 @@ def bmp_records(body: list[int], tokens: list[str] | None,
                      "conf": "high"}]
         return []
     if target == 188:  # SetBmpMove [id, x, y]
-        if len(ints) >= 3 and 0 <= ints[0] <= 99 and all(
+        if len(ints) >= 3 and 0 <= ints[0] < 32 and all(
                 0 <= v <= 8192 for v in ints[1:3]):
             return [{"ev": ev,
                      "bmpMove": {"id": ints[0], "x": ints[1], "y": ints[2]},
                      "conf": "high"}]
         return []
     if target == 190:  # SetBmpZoom [id, x, y, w, h]
-        if len(ints) >= 5 and 0 <= ints[0] <= 99 and all(
+        if len(ints) >= 5 and 0 <= ints[0] < 32 and all(
                 0 <= v <= 8192 for v in ints[1:5]) and ints[3] > 0 and ints[4] > 0:
             return [{"ev": ev,
                      "bmpRect": {"id": ints[0], "x": ints[1], "y": ints[2],
@@ -415,11 +430,13 @@ def bmp_records(body: list[int], tokens: list[str] | None,
                      "conf": "high"}]
         return []
     if target == 191:  # SetBmpZoom2 [id, x, y, scale]
-        if len(ints) >= 4 and 0 <= ints[0] <= 99 and all(
-                0 <= v <= 8192 for v in ints[1:3]) and 0.05 <= ints[3] <= 16:
+        if (len(args) == 4 and all(isinstance(v, int) for v in args[:3])
+                and isinstance(args[3], (int, float)) and 0 <= args[0] < 32
+                and all(0 <= v <= 8192 for v in args[1:3])
+                and 0.05 <= args[3] <= 16):
             return [{"ev": ev,
-                     "bmpScale": {"id": ints[0], "x": ints[1], "y": ints[2],
-                                  "scale": ints[3]},
+                     "bmpScale": {"id": args[0], "x": args[1], "y": args[2],
+                                  "scale": args[3]},
                      "conf": "high"}]
         return []
     return []
@@ -480,6 +497,28 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
     vals = [int(v) for v in stack]
     out: list[dict] = []
 
+    # Only standalone, fully evaluated calls are safe: other calls can
+    # consume stack values and cannot be associated with these arguments.
+    calls = [a for o, a in ops if o == 4 and a != 5]
+    if len(calls) == 1 and calls[0] in (152, 153):
+        op = calls[0]
+        if len(vals) == (5 if op == 152 else 4):
+            duration = vals[0]
+            returning = op == 152
+            rgb = vals[2:] if returning else vals[1:]
+            out.append({"ev": ev, "colour": {
+                "frames": duration,
+                "returnFrames": vals[1] if returning else None,
+                "rgb": [max(0, min(255, v)) for v in rgb],
+            }, "conf": "high"})
+
+    if calls == [171] and len(vals) == 2:
+        value, selector = vals
+        if 0 <= value <= 256 and selector in (0, 1, 2):
+            out.append({"ev": ev, "chroma": {"value": value,
+                                                "selector": selector},
+                        "conf": "high"})
+
     if any(o == 4 and a == 173 for o, a in ops):
         # SetWeather [mode, speedX, speedY, count, flag2, index]; the engine
         # wrapper passes turbulence=0 (peer-verified Wa2Func.SetWeather).
@@ -491,7 +530,7 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
             out.append({"ev": ev,
                         "weather": {"mode": mode, "sx": sx, "sy": sy,
                                     "count": count, "flag2": flag2,
-                                    "index": index},
+                                    "index": index, "turb": 0},
                         "conf": "high"})
 
     if any(o == 4 and a == 174 for o, a in ops):
@@ -553,24 +592,26 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
             if typ in SHAKE_TYPES:
                 out.append({"ev": ev,
                             "shake": {"type": typ, "strength": strength,
-                                      "frames": frames},
+                                      "frames": frames,
+                                      **({"direction": vals[3]} if len(vals) >= 4 and 0 <= vals[3] <= 7 else {})},
                             "conf": "high"})
 
     if any(o == 4 and a == 203 for o, a in ops):
-        # Calender [year, month, day, dow, (unproven 5th word)]. Every
-        # corpus statement has five pushes after the OP0 header is consumed;
-        # the peer handler reads only args[0..3], so the fifth word is not
-        # emitted. `dow == -1` means compute.
+        # Calender [year, month, day, dow, display]. A false display cancels
+        # the current stamp; -1 weekday means compute.
         if len(vals) >= 5:
-            year, month, day, dow, _unproven = vals[:5]
-            if (1980 <= year <= 2100 and 1 <= month <= 12
-                    and 1 <= day <= 31):
+            year, month, day, dow, display = vals[:5]
+            if (1 <= year <= 9999 and 1 <= month <= 12
+                    and 1 <= day <= 31 and -1 <= dow <= 7):
                 if dow == -1:
                     dow = _weekday(year, month, day)
-                out.append({"ev": ev,
-                            "cal": {"year": year, "month": month,
-                                    "day": day, "dow": dow},
-                            "conf": "high"})
+                # Unsupported display dates remain gated; cancellations do
+                # not require a renderable date or weekday.
+                if not display or (year in (201, 2010, 2011, 2012, 2013) and dow <= 6):
+                    out.append({"ev": ev,
+                                "cal": {"year": year, "month": month,
+                                        "day": day, "dow": dow, "display": bool(display)},
+                                "conf": "high"})
 
     return out
 
@@ -601,6 +642,37 @@ def _extract_ext_img_args(
     return None, None, None
 
 
+def _extract_ext_bg_transform(body: list[int] | None) -> dict | None:
+    """Return the proven static transform from an extended image command.
+
+    Extended image calls use 11 arguments. Positions 5..9 are integer source
+    pan X/Y, real scale X/Y, and a real angle in degrees. The native camera
+    treats 10000 in any of those positions as "retain the other camera bank's
+    value"; that state is not represented in this stateless cue, so retain
+    sentinels and any non-canonical/tainted argument shapes stay gated.
+    """
+    if body is None:
+        return None
+    values, _ops, tainted = _eval_stmt_body(body)
+    if tainted or len(values) != 11:
+        return None
+    if (not all(isinstance(v, int) for v in values[:7])
+            or not all(isinstance(v, (int, float)) for v in values[7:10])
+            or not isinstance(values[10], int)):
+        return None
+    x, y, scale_x, scale_y, angle = values[5:10]
+    if any(v == 10000 for v in (x, y, scale_x, scale_y, angle)):
+        return None
+    if (abs(x) > 1_000_000_000 or abs(y) > 1_000_000_000
+            or not all(math.isfinite(float(v)) for v in (scale_x, scale_y, angle))
+            or not (0 < scale_x <= 10000)
+            or not (0 < scale_y <= 10000)
+            or abs(angle) > 1_000_000_000):
+        return None
+    return {"x": x, "y": y, "scaleX": scale_x,
+            "scaleY": scale_y, "angle": angle}
+
+
 def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
                   tod: int, body: list[int] | None = None) -> list[dict]:
     """Decode (4,146..148) and extended (4,225..227) image records for one statement.
@@ -608,15 +680,21 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
     Shared by the base script decoder and the MAO `_N` split merger so the
     two paths cannot diverge.
 
-    WA2.exe 0x4167e0 semantics (verified against 0x454f30/0x454fc0/0x455050
-    and 0x456130/0x4561c0/0x456250):
+    WA2.exe filename behavior verified against 0x454f30/0x454fc0/0x455050
+    and 0x456130/0x4561c0/0x456250. Sprite-clear semantics stay at the
+    existing player mapping; 0x4167e0's 0x402680 call is gated by
+    0x437db0(), and the 146/147 distinction remains under review:
     - X == 0, Y == 0 on bak loads B00000{tod}.tga (1280x720 solid black) ->
-      emitted as clear:True on layer:"bak" (plus fadeMs + sprClear).
+      emitted as clear:True on layer:"bak" (plus fadeMs and the current
+      sprClear mapping).
     - X == -2, Y == 0 (param0 == -20 = 0xffffffec at 0x4168f1) copies the
       previous BG texture slot (0x4495a0 -> 0x440010) and NEVER clears to
-      black -> emitted as bgReuse:True (keeps backdrop, still applies
-      sprClear and ordinary bak weather-clearing).
+      black -> emitted as bgReuse:True (keeps backdrop; the current mapping
+      still applies sprClear and ordinary bak weather-clearing).
     - X > 0 loads B%04d%1d%1d.tga (bak) or v%06d.tga (grp).
+    - Extended statements carry `bgTransform` only for the exact 11-value
+      shape and non-sentinel positions; 10000 retains prior native camera
+      state and remains un-emitted.
     """
     out: list[dict] = []
     has146 = any(o == 4 and a == 146 for o, a in ops)
@@ -632,35 +710,49 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
                   else _extract_img_args(s, ops))
     if x is None:
         return out
+    bg_transform = (_extract_ext_bg_transform(body) if is_ext else None)
+    transform_fields = ({"bgTransform": bg_transform}
+                        if bg_transform is not None else {})
+    # The script uses 60 Hz ticks; generated timing fields are milliseconds.
+    # Only use the effect where the argument position is unambiguous.
+    effect = None
+    if is_ext and body is not None:
+        stack, _ops, tainted = _eval_stmt_body(body)
+        if not tainted and stack and isinstance(stack[0], int):
+            effect = stack[0]
+    elif len(ops) == 1 and len(s) in (7, 9, 11):
+        effect = s[0]
+    fade = 0 if effect == -1 else round(max(0, fade or 0) * 1000 / 60)
     is_grp = has148 or has227
     layer = "grp" if is_grp else "bak"
     spr_clear = has146 or has148 or has225 or has227
     if x == 0:
         # On bak with Y==0, 0x41696c formats B00000{tod}.tga (solid black).
-        # arg2 is independent of X: 146/148/225/227 wipe standing sprites,
-        # 147/226 keep them.
+        # Existing player mapping marks 146/148/225/227 as sprite clears;
+        # the WA2 global gate and 146/147 distinction remain unresolved.
         if not is_grp and (y == 0 or y is None):
             out.append({"ev": ev, "layer": "bak", "clear": True,
                         "fadeMs": fade or 0, "sprClear": spr_clear,
-                        "conf": "high"})
+                        **transform_fields, "conf": "high"})
         elif fade or spr_clear:
             out.append({"ev": ev, "fadeMs": fade or 0,
-                        "sprClear": spr_clear, "conf": "high"})
+                        "sprClear": spr_clear, **transform_fields,
+                        "conf": "high"})
     elif x == -2 and (y == 0 or y is None):
         # 0x4168f1 (cmp ebx, 0xffffffec) copies the previous BG texture slot
         # into the active slot — backdrop is reused, never cleared to black.
         out.append({"ev": ev, "layer": layer, "bgReuse": True,
                     "fadeMs": fade or 0, "sprClear": spr_clear,
-                    "conf": "high"})
+                    **transform_fields, "conf": "high"})
     elif x > 0:
         stems = (stem_candidates(x, y) if is_grp
                  else [bak_stem(x, y, tod)])
         out.append({"ev": ev,
                     "layer": layer,
                     "stems": stems,
-                    "fade": fade or 0,
+                    "fadeMs": fade or 0,
                     "sprClear": spr_clear,
-                    "conf": "high"})
+                    **transform_fields, "conf": "high"})
     return out
 
 
@@ -687,9 +779,7 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
 
     A split .bnr still carries `(3,X)` JP-token labels; X maps through the
     base JP spine's `next_event_map`, so 2504_2's grp CGs land on 2504's
-    ev 730/886/973 instead of being dropped with the split. Only image
-    records are merged: voices, sprites and ambience already come from the
-    base .bnr.
+    ev 730/886/973 instead of being dropped with the split. Image and EroMode records are merged; other split records remain separate.
     """
     next_ev = bnr_anchor.next_event_map(base_events)
     anchors = bnr_anchor.anchor_stmts(payload, next_ev)
@@ -697,7 +787,15 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
     out: list[dict] = []
     tod = 0
     last_ev = 0
-    for idx, _off, pushes, ops, _raw, _fl in iter_statements(payload):
+    statements = list(iter_statements(payload))
+    # A trailing statement executes after the final line label. The anchor
+    # helper clamps it to that line, which is not a proven point at which to
+    # change voice filtering; retain it as reference data only.
+    labels = [idx for idx, _off, _pushes, ops, _raw, _fl in statements
+              if any(o == 3 for o, _ in ops)
+              and any(o == 4 and a in (131, 144) for o, a in ops)]
+    last_label = labels[-1] if labels else -1
+    for idx, _off, pushes, ops, _raw, _fl in statements:
         ev = anchors[idx]
         if ev < last_ev:
             ev = last_ev
@@ -706,6 +804,11 @@ def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
         tod = _update_tod(s, ops, tod)
         body = bodies[idx] if idx < len(bodies) else None
         out.extend(image_records(s, ops, ev, tod, body))
+        for r in mode_records(body, ev, False):
+            if "ero" in r:
+                if idx > last_label:
+                    r["conf"] = "hypothesis"
+                out.append(r)
     return out
 
 
@@ -783,7 +886,7 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         if idx in se_by_stmt:
             recs.append({"ev": ev, "se": [se_by_stmt[idx]],
                          "conf": "high"})
-        # Ambient/channel SE (opcode (4,165)): [ch, se_id, fade_ms, loop,
+        # Ambient/channel SE (opcode (4,165)): [ch, se_id, fade_frames, loop,
         # volume, mode] -> thunk chain 0x40f400 (6 args); 645/646 distinct
         # ids exist as SE_%04d in SE.PAK (99%, conf high). Volume is the
         # raw 0-255 push. The engine keeps 16 channel records at 0x5e7360;
@@ -794,90 +897,120 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         #
         # (4,166) [ch, V] is a channel END, not a volume set: 0x40f590 ->
         # 0x4067a0(ch, target_volume=0, duration=V), i.e. V>0 fades the
-        # channel to silence over V ms and V<=0 stops it immediately.
+        # channel to silence over V frames and V<=0 stops it immediately.
         # The player treats both as a stop (fade is presentation-only).
         has165 = any(o == 4 and a == 165 for o, a in ops)
         has166 = any(o == 4 and a == 166 for o, a in ops)
         has167 = any(o == 4 and a == 167 for o, a in ops)
-        # Mode 2 adjusts an already-active channel (0x40f400's param_6==2
-        # branch only touches the existing handle); it is not a new play and
-        # has no handle to start. Modes >=3 make 0x4065d0 fail. Only 0/1
-        # are plays. Out-of-range channels are not the 16-record array: the
-        # 4 corpus cases like (4,166)[120,0] carry a duration in s[0] and
-        # are rejected instead of clamped into a fake channel 15.
+        # Mode 1 prepares silently; mode 2 starts the prepared handle.
+        # Out-of-range channels are rejected.
         #
         # (4,167) [ch, vol, fade] is SEV (SetSEVolume): handler 0x455790 ->
         # ramps channel ch volume to clamp(vol, 0, 255) over fade frames
         # (162 uses across 50 scripts; e.g. 1002 ev 181 fades in Kazusa's
         # piano on ch 2 from vol 0 to 150).
-        if (has165 and ops and ops[0] == (4, 165) and len(s) >= 6
-                and s[5] in (0, 1) and 0 <= s[0] <= 15):
-            recs.append({"ev": ev,
-                         "amb": {"se": s[1], "ch": s[0],
-                                 "vol": s[4], "loop": bool(s[3])},
-                         "conf": "high"})
-        elif (has166 and ops and ops[0] == (4, 166) and len(s) >= 2
-              and 0 <= s[0] <= 15):
-            recs.append({"ev": ev, "ambStop": s[0], "conf": "high"})
-        elif has167 and ops and ops[-1] == (4, 167):
-            args, _fops, tainted = _eval_stmt_body(body)
-            if (not tainted and len(args) >= 3
-                    and isinstance(args[0], int) and isinstance(args[1], int)
-                    and 0 <= args[0] <= 15 and 0 <= args[1] <= 255):
-                recs.append({"ev": ev,
-                             "ambVol": {"ch": args[0], "vol": args[1]},
-                             "conf": "high"})
-        # Standing sprites (4,154)/(4,155): [pid, face, base, pos, ...].
+        if has165 or has166 or has167:
+            args, fn_ops, tainted = _eval_stmt_body(body)
+            calls = [arg for op, arg in fn_ops if op == 4]
+            if not tainted and args and all(isinstance(arg, int) for arg in args) and 0 <= args[0] <= 15:
+                ch = args[0]
+                if calls == [165] and len(args) == 6:
+                    _, se, frames, loop, vol, mode = args
+                    fade_ms = frames_to_ms({-1: 15, -2: 30}.get(frames, frames))
+                    cue = {"ch": ch, "vol": max(0, min(255, vol)), "loop": bool(loop)}
+                    if mode == 1:
+                        recs.append({"ev": ev, "ambPrepare": {"se": se, **cue}, "conf": "high"})
+                    elif mode in (0, 2):
+                        if fade_ms is not None:
+                            cue["fadeMs"] = fade_ms
+                        key = "ambStart" if mode == 2 else "amb"
+                        if mode == 0:
+                            cue["se"] = se
+                        recs.append({"ev": ev, key: cue, "conf": "high"})
+                elif calls == [166] and len(args) == 2:
+                    row = {"ev": ev, "ambStop": ch, "conf": "high"}
+                    if (fade_ms := frames_to_ms(args[1])) is not None:
+                        row["ambStopFadeMs"] = fade_ms
+                    recs.append(row)
+                elif calls == [167] and len(args) == 3:
+                    vol, frames = args[1:]
+                    cue = {"ch": ch, "vol": max(0, min(255, vol))}
+                    if (fade_ms := frames_to_ms({-1: 15, -2: 30}.get(frames, frames))) is not None:
+                        cue["fadeMs"] = fade_ms
+                    recs.append({"ev": ev, "ambVol": cue, "conf": "high"})
+        # Standing sprites (4,154)/(4,155): [pid, number, pos, ...].
         # WA2.exe: handlers 0x4553f0/0x455590 -> 0x4160e0 -> filename
         # sprintf("%s%06d.tga", table[prefix_id], file) under char\ ;
-        # corpus proof: base+face hits a real char.pak file for
-        # 14315/14319 statements (docs/PARSING.md). Slot records are keyed
+        # The script normally computes number as face+base. Fold the full
+        # expression before reading the number and position. Slot records are keyed
         # by character id (0x402220 scans the 8 slot records comparing the
         # id), so a new show of the same char moves/changes it and the
-        # previous pose is replaced. arg3 is the screen position index:
+        # previous pose is replaced. arg2 is the screen position index:
         # stored to record+8 (dedupe-compared at 0x416189) and resolved to
         # an x-offset via exe table 0x4be0bc: [-288, 0, 288, -384, 384,
         # -480, 480, -480, -160, 160, 480] px on the 1280-wide stage.
-        # face==4000 hides the slot (1008_030 tail hides kaz/set/koh this
-        # way). The 38-entry prefix table below is the exe's stack table
+        # The 38-entry prefix table below is the exe's stack table
         # (0x4a2904..0x4a2980, built at 0x415bf8); ids 6-9 are dud entries
-        # ('a'/uninit) and never occur in the corpus. Bases < 100 only
+        # ('a'/uninit) and never occur in the corpus. Numbers < 100 only
         # occur in the LF3 digital novel (3 statements) and are ignored as
         # malformed.
-        has154 = any(o == 4 and a == 154 for o, a in ops)
-        has155 = any(o == 4 and a == 155 for o, a in ops)
-        if (has154 or has155) and len(s) >= 3:
-            pid, face, base = s[0], s[1], s[2]
-            prefix = SPRITE_PREFIXES.get(pid)
-            if prefix:
-                if face == 4000:
-                    recs.append({"ev": ev, "sprHide": pid, "conf": "high"})
-                elif base >= 100:
-                    pos = s[3] if len(s) >= 4 and 0 <= s[3] <= 10 else None
-                    recs.append({"ev": ev,
-                                 "spr": {"id": pid,
-                                         "stem": "%s%06d" % (prefix,
-                                                             base + face),
-                                         "pos": pos},
-                                 "conf": "high"})
-        # Sprite hides: (4,156) [pid, mode, param] and (4,157) [pid] both
-        # call the shared sprite-clear routine 0x402610(pid, mode, param)
-        # (handlers 0x4555e0/0x455640; 0x402220 finds the char's slot,
-        # 8 = absent -> no-op). 175+553 corpus occurrences; emitted with
-        # conf="high". This is how characters exit the stage.
+        if (4, 154) in op_set or (4, 155) in op_set:
+            sprite_args, _, sprite_tainted = _eval_stmt_body(body)
+            argc = 8 if (4, 154) in op_set else 6
+            if (not sprite_tainted and len(sprite_args) == argc
+                    and all(isinstance(v, int) for v in sprite_args[:2])):
+                pid, number, position = sprite_args[:3]
+                prefix = SPRITE_PREFIXES.get(pid)
+                if prefix and 100 <= number <= 999999:
+                    pos = (position if isinstance(position, int)
+                           and 0 <= position <= 10 else None)
+                    rec = {"ev": ev,
+                           "spr": {"id": pid, "stem": f"{prefix}{number:06d}",
+                                   "pos": pos}, "conf": "high"}
+                    layer = sprite_args[3]
+                    alpha = sprite_args[6 if argc == 8 else 4]
+                    effect = sprite_args[4] if argc == 8 else 3
+                    duration_frames = sprite_args[5] if argc == 8 else 0
+                    if (isinstance(layer, int) and 0 <= layer <= 255
+                            and isinstance(alpha, int)):
+                        alpha = ((alpha + 32768) & 0xFFFF) - 32768
+                        rec["sprStyle"] = {"layer": layer,
+                                           "alpha": max(0, min(alpha, 255))}
+                    if isinstance(effect, int) and isinstance(duration_frames, int):
+                        duration_frames = ((duration_frames + 32768) & 0xFFFF) - 32768
+                        rec["sprTransition"] = {
+                            "effect": effect,
+                            "durationMs": (round(duration_frames * 1000 / 60)
+                                           if effect >= 0 and duration_frames > 0 else 0),
+                        }
+                    recs.append(rec)
+        # Sprite hides: (4,156) [pid, mode, duration] and (4,157) [pid] both
+        # call 0x402610(pid, mode, duration) (handlers 0x4555e0/0x455640;
+        # 0x402220 finds the char slot). Keep the old numeric sprHide field
+        # stable; timing is an optional additive field for newer builds.
         has156 = any(o == 4 and a == 156 for o, a in ops)
         has157 = any(o == 4 and a == 157 for o, a in ops)
-        if (has156 or has157) and s:
-            recs.append({"ev": ev, "sprHide": s[0], "conf": "high"})
+        if has156 or has157:
+            hide_args, _, hide_tainted = _eval_stmt_body(body)
+            hide_argc = 3 if has156 else 1
+            if (not hide_tainted and len(hide_args) == hide_argc
+                    and all(isinstance(v, int) for v in hide_args)):
+                rec = {"ev": ev, "sprHide": hide_args[0], "conf": "high"}
+                if has156:
+                    frames = ((hide_args[2] + 32768) & 0xFFFF) - 32768
+                    rec["sprHideTransition"] = {
+                        "effect": hide_args[1],
+                        "durationMs": round(frames * 1000 / 60) if frames > 0 else 0,
+                    }
+                recs.append(rec)
         # Backdrops / event art: (4,146..148) & extended (4,225..227) -> 0x4167e0.
-        # arg2 (sprite clear): 0 on 146/148/225/227, 1 on 147/226 (0x416833 vs keep).
+        # Current player sprite-clear mapping: 146/148/225/227 clear, 147/226
+        # retain. WA2.exe's global gate and the differing handler arguments
+        # are documented as unresolved in PARSING.md (SPR-4).
         # arg3 (layer/mode): 0 on 146/147/225/226 -> "B%04d%1d%1d.tga" (bak, 0x4a2a00);
         # 1 on 148/227 -> "v%06d.tga" (grp, 0x4a2a1c). Time-of-day digit comes
         # from ds:0x5218ac via (4,170) (0x455800); bak stems use (x, y, tod).
         recs.extend(image_records(s, ops, ev, tod, body))
-        # fade: mode push + 1000ms + CMD(6,16)
-        if (6, 16) in op_set and 1000 in s:
-            recs.append({"ev": ev, "fadeMs": 1000, "conf": "high"})
         # camera/zoom: CMD(6,27)..CMD(6,18) with float args
         if (6, 27) in op_set and (6, 18) in op_set and fl:
             zoom = next((f for f in fl if 0.5 <= f <= 4.0), None)
@@ -951,7 +1084,7 @@ def main() -> None:
             recs[script] = rows
     # MAO `_N` splits carry the H-scene image/CG timeline for a few scripts
     # (e.g. 2504_2 -> 2504). Their (3,X) labels are JP token coordinates, so
-    # map them through the base JP spine and merge the image records; voices,
+    # map them through the base JP spine and merge image and EroMode records; voices,
     # sprites and ambience already come from the base .bnr.
     if JPGAME is not None:
         jp_entries = {x.name: x for x in kcap.read_index(JPGAME)
@@ -983,7 +1116,7 @@ def main() -> None:
             if extra:
                 merged = sorted(recs[base] + extra, key=lambda r: r["ev"])
                 recs[base] = dedupe_recs(merged)
-                print(f"bnr: merged {len(extra)} image recs "
+                print(f"bnr: merged {len(extra)} image/mode recs "
                       f"from {split} into {base}")
     n_high = sum(1 for v in recs.values() for r in v if r["conf"] == "high")
     n_hyp = sum(1 for v in recs.values() for r in v if r["conf"] != "high")
@@ -1008,7 +1141,7 @@ def main() -> None:
     print(f"bnr: overlays: bmp={n_bmp} release={n_bmprel} alpha={n_bmpa} "
           f"geometry={n_bmpp}; novel={n_novel} ero={n_ero}")
     with open(out_path, "w", encoding="utf-8") as f:
-        json.dump({"version": 1, "recs": recs}, f)
+        json.dump({"version": 2, "recs": recs}, f)
     print(f"wrote {out_path}")
 
 

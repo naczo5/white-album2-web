@@ -4,9 +4,11 @@ import {
   SCRIPT_FRAME_MS,
   formatCalendar,
   resolveCalendar,
+  calendarPopupAction,
   resolveShakeCue,
   resolveWeather,
   shakeDurationMs,
+  shakeDirection,
   type CalendarRec,
   type ShakeRec,
   type WeatherRec,
@@ -123,6 +125,14 @@ describe("weather timeline (bnr SetWeather/ChangeWeather/ResetWeather)", () => {
 });
 
 describe("calendar stamp", () => {
+  it("keeps legacy dates while declining ambiguous popup actions", () => {
+    const stamp = resolveCalendar([{ ev: 1, cal: { year: 2012, month: 11, day: 14, dow: 3 }, conf: "high" }], 1)!;
+    expect(stamp.day).toBe(14);
+    expect(calendarPopupAction(stamp)).toBeNull();
+    expect(calendarPopupAction({ ...stamp, display: true })).toBe("show");
+    expect(calendarPopupAction({ ...stamp, display: false })).toBe("hide");
+  });
+
   const recs: CalendarRec[] = [
     { ev: 3, cal: { year: 2012, month: 11, day: 14, dow: 3 }, conf: "high" },
     { ev: 7, cal: { year: 2013, month: 2, day: 9, dow: 6 }, conf: "high" },
@@ -139,6 +149,15 @@ describe("calendar stamp", () => {
     });
     // hypothesis record is ignored, so the older stamp stays current
     expect(resolveCalendar(recs, 9)?.year).toBe(2013);
+  });
+
+  it("retains a cancellation as the latest record, including at the same event", () => {
+    const rows: CalendarRec[] = [
+      { ev: 3, cal: { year: 2012, month: 11, day: 14, dow: 3, display: true }, conf: "high" },
+      { ev: 3, cal: { year: 2012, month: 11, day: 14, dow: 3, display: false }, conf: "high" },
+    ];
+    expect(resolveCalendar(rows, 3)?.display).toBe(false);
+    expect(resolveCalendar(rows, 3)?.seq).toBe(1);
   });
 
   it("formats year/month/day + weekday (0 = Sunday)", () => {
@@ -194,4 +213,20 @@ describe("screen shake", () => {
     // current event is live even outside the ranges
     expect(resolveShakeCue(recs, 6, 7, [])?.ev).toBe(7);
   });
+});
+
+
+it("maps native compass directions and supports older records", () => {
+  expect(shakeDirection(0)).toEqual([0, 1]);
+  expect(shakeDirection(1)).toEqual([-1, 1]);
+  expect(shakeDirection(6)).toEqual([1, 0]);
+  expect(shakeDirection()).toEqual([1, 0]);
+});
+
+
+it("a new weather system resets prior turbulence, including older records", () => {
+  expect(resolveWeather([
+    { ev: 1, conf: "high", weather: { mode: 3, turb: 5 } },
+    { ev: 2, conf: "high", weather: { mode: 3 } },
+  ], 2)?.turb).toBe(0);
 });

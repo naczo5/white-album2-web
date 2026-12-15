@@ -13,7 +13,7 @@ SCRIPT_PAK = os.environ.get("WA2_SCRIPT_PAK") or os.path.join(
     HERE, "..", "..", ".cache", "game", "script.pak")
 
 from extract_assets import _pak_tag, decode_lac_name, voice_line_key  # noqa: E402
-from proto_bgm import find_bgm, find_bgm_vol, find_se, iter_statements  # noqa: E402
+from proto_bgm import frames_to_ms, find_bgm, find_bgm_vol, find_se, iter_statements  # noqa: E402
 
 
 def xor_name(s: str) -> bytes:
@@ -34,6 +34,65 @@ def pushes(*vals: int) -> list[int]:
     for v in vals:
         out.extend([5, 3, v & 0xFFFFFFFF])
     return out
+
+
+def real_push(v: float) -> list[int]:
+    return [5, 4, struct.unpack("<I", struct.pack("<f", v))[0]]
+
+
+def test_sprite_show_folds_expression_and_rejects_unknown_values(monkeypatch):
+    import decode_bnr
+    body = (pushes(2, 115, 1000, 100000) + [6, 16, 6, 16]
+            + pushes(1, 0, 256, 128) + [4, 155])
+    monkeypatch.setattr(decode_bnr, "load_bnr",
+                        lambda *_: (lscr_payload(stmt(body)), None))
+    monkeypatch.setattr(decode_bnr.kcap, "read_index", lambda *_: [])
+    rows = decode_bnr.decode_script(b"", "test")
+    assert any(r.get("spr") == {"id": 2, "stem": "set101115", "pos": 1}
+               for r in rows)
+    assert not any("fadeMs" in r for r in rows)
+    assert next(r for r in rows if "spr" in r)["sprStyle"] == {"layer": 0, "alpha": 255}
+    assert next(r for r in rows if "spr" in r)["sprTransition"] == {"effect": 3, "durationMs": 0}
+    for unknown in ([1, 1], [2, 1], [6, 16]):
+        body[:0] = unknown
+        assert not any("spr" in r for r in decode_bnr.decode_script(b"", "test"))
+        del body[:len(unknown)]
+
+
+def test_sprite_style_uses_evaluated_show_arguments():
+    rows = _decode_syn(pushes(2, 1111, 1, 7, 0, 30, 96, 128) + [4, 154])
+    sprite = next(r for r in rows if "spr" in r)
+    assert sprite["sprStyle"] == {"layer": 7, "alpha": 96}
+    assert sprite["sprTransition"] == {"effect": 0, "durationMs": 500}
+
+
+@pytest.mark.parametrize("alpha, expected", [(-1, 0), (257, 255), (65537, 1)])
+def test_sprite_alpha_clamps_after_signed_word_conversion(alpha, expected):
+    rows = _decode_syn(pushes(2, 1111, 1, 7, alpha, 128) + [4, 155])
+    sprite = next(r for r in rows if "spr" in r)
+    assert sprite["sprStyle"] == {"layer": 7, "alpha": expected}
+
+
+def test_sprite_hide_keeps_legacy_field_and_decodes_optional_timing():
+    rows = _decode_syn(pushes(2, 0, 15) + [4, 156], pushes(3) + [4, 157])
+    assert rows[0]["sprHide"] == 2
+    assert rows[0]["sprHideTransition"] == {"effect": 0, "durationMs": 250}
+    assert rows[1]["sprHide"] == 3
+    assert "sprHideTransition" not in rows[1]
+
+
+@pytest.mark.skipif(not os.path.isfile(SCRIPT_PAK),
+                    reason="BYOA JP script.pak not present")
+def test_corpus_sprite_show_numbers_and_positions():
+    import decode_bnr
+    with open(SCRIPT_PAK, "rb") as f:
+        data = f.read()
+    for sid, sprite in (
+            ("1002", {"id": 10, "stem": "tak001111", "pos": 1}),
+            ("1005", {"id": 2, "stem": "set101115", "pos": 1})):
+        rows = decode_bnr.decode_script(data, sid)
+        assert sum("spr" in row for row in rows) > 50
+        assert any(row.get("spr") == sprite for row in rows)
 
 
 def test_decode_lac_name_accepts_bgm_se_voice():
@@ -73,7 +132,7 @@ def test_find_bgm_stop_shape_is_ops_based():
         stmt([5, 3, 120, 5, 3, 1, 5, 3, 255, 4, 5, 3, 10, 4, 158]))
     plays, stops, _ = find_bgm(payload)
     assert plays == []
-    assert len(stops) == 1
+    assert len(stops) == 1 and stops[0]["fade"] == 120
 
 
 def test_find_bgm_channel_variant_is_play():
@@ -98,6 +157,14 @@ def test_find_bgm_op159_stop_and_op161_vol():
     assert len(vols) == 1 and vols[0] == {"stmt": 1, "off": vols[0]["off"], "vol": 40, "fade": 60}
 
 
+def test_audio_fade_frames_convert_only_positive_durations():
+    assert frames_to_ms(60) == 1000
+    assert frames_to_ms(120) == 2000
+    assert frames_to_ms(1) == 17
+    assert frames_to_ms(0) is None
+    assert frames_to_ms(-2) is None
+
+
 def test_decode_bnr_op167_amb_vol():
     recs = _decode_syn(
         [5, 3, 2, 5, 3, 9700, 5, 3, 0, 5, 3, 1, 5, 3, 0, 5, 3, 1, 4, 165],
@@ -107,7 +174,10 @@ def test_decode_bnr_op167_amb_vol():
          5, 3, 60, 5, 3, 4, 6, 18, 4, 167],
     )
     vols = [r["ambVol"] for r in recs if "ambVol" in r]
-    assert vols == [{"ch": 2, "vol": 150}, {"ch": 3, "vol": 76}]
+    assert vols == [
+        {"ch": 2, "vol": 150, "fadeMs": 1000},
+        {"ch": 3, "vol": 76, "fadeMs": 4000},
+    ]
 
 
 def test_find_se_shape():
@@ -189,7 +259,7 @@ def test_decode_img_op147_neg2_reuses_backdrop_never_clears():
     assert len(reuse) == 1
     assert reuse[0]["layer"] == "bak"
     assert reuse[0]["sprClear"] is False
-    assert reuse[0]["fadeMs"] == 30
+    assert reuse[0]["fadeMs"] == 500
     assert not reuse[0].get("clear")
 
 
@@ -206,18 +276,143 @@ def test_decode_img_ext_ops_225_226_227():
     # Extended bak/grp ops (WA2.exe 0x456130/0x4561c0/0x456250) carry float
     # zoom/angle + trailing wait arg after [effect, X, Y, fade, mode, px, py].
     recs = _decode_syn(pushes(1, 2006, 0, 120, 0, 0, 50, 0, 0) + [4, 225])
-    _img_row(recs, layer="bak", sprClear=True, stems=["200600"], fade=120)
+    _img_row(recs, layer="bak", sprClear=True, stems=["200600"], fadeMs=2000)
 
     recs = _decode_syn(pushes(1, 2006, 0, 60, 0, 0, 0, 0, 0) + [4, 226])
-    _img_row(recs, layer="bak", sprClear=False, stems=["200600"], fade=60)
+    _img_row(recs, layer="bak", sprClear=False, stems=["200600"], fadeMs=1000)
 
     recs = _decode_syn(pushes(1, 20020, 0, 120, 0, 0, 0, 0, 0) + [4, 227])
-    row = _img_row(recs, layer="grp", sprClear=True, fade=120)
+    row = _img_row(recs, layer="grp", sprClear=True, fadeMs=2000)
     assert "200200" in row["stems"]
 
     recs = _decode_syn(pushes(1, 0, 0, 90, 0, 0, 0, 0, 0) + [4, 225])
     clr = [r for r in recs if r.get("clear")]
     assert len(clr) == 1 and clr[0]["layer"] == "bak" and clr[0]["sprClear"] is True
+
+
+def test_extended_image_camera_operands_are_attached_only_for_exact_shapes():
+    import decode_bnr
+
+    for op, number, layer in ((225, 2006, "bak"), (226, 2006, "bak"),
+                              (227, 20020, "grp")):
+        body = (pushes(1, number, 0, 60, 0, -80, 10)
+                + real_push(1.25) + real_push(1.5) + real_push(12.5)
+                + pushes(0) + [4, op])
+        row = _img_row(_decode_syn(body), layer=layer)
+        assert row["bgTransform"] == {
+            "x": -80, "y": 10, "scaleX": 1.25,
+            "scaleY": 1.5, "angle": 12.5,
+        }
+
+    # 10000 means "retain camera bank value" in the native camera; it is
+    # stateful and is deliberately omitted from a standalone cue.
+    sentinel = _img_row(_decode_syn(
+        pushes(1, 2006, 0, 60, 0, 10000, 0)
+        + real_push(1.25) + real_push(1.5) + real_push(0)
+        + pushes(0) + [4, 225]))
+    assert "bgTransform" not in sentinel
+
+    # Android/native extended commands consume exactly 11 operands. Extra
+    # values stay gated while the image stem can still be decoded from its
+    # independently proven first four arguments.
+    extra = _img_row(_decode_syn(
+        pushes(1, 2006, 0, 60, 0, -80, 10)
+        + real_push(1.25) + real_push(1.5) + real_push(0)
+        + pushes(0, 1) + [4, 225]))
+    assert "bgTransform" not in extra
+    assert decode_bnr._extract_ext_bg_transform(
+        pushes(1, 2006, 0, 60, 0, -80, 10)
+        + real_push(1.25) + real_push(1.5) + real_push(0)
+        + pushes(0, 1) + [4, 225]) is None
+    tainted = (pushes(1, 2006, 0, 60, 0, -80, 10)
+               + real_push(1.25) + real_push(1.5) + real_push(0)
+               + pushes(0) + [1, 2, 4, 225])
+    assert decode_bnr._extract_ext_bg_transform(tainted) is None
+
+
+@pytest.mark.skipif(not os.environ.get("WA2_EN_PAK"),
+                    reason="BYOA EN pak not provided")
+def test_en_main_extended_image_transform_corpus_and_exact_operands():
+    import decode_bnr
+    import kcap
+    from proto_bgm import load_bnr
+
+    with open(os.environ["WA2_EN_PAK"], "rb") as f:
+        data = f.read()
+    op_counts = {225: 0, 226: 0, 227: 0}
+    rows = total = 0
+    for entry in kcap.read_index(data):
+        if entry.is_folder or not entry.name.lower().endswith(".bnr"):
+            continue
+        payload, _ = load_bnr(data, entry.name[:-4])
+        bodies = decode_bnr._stmt_bodies(payload)
+        for statement, body in zip(iter_statements(payload), bodies):
+            idx, offset, _pushes, ops, _raw, _floats = statement
+            ext_ops = [a for o, a in ops if o == 4 and a in op_counts]
+            if not ext_ops:
+                continue
+            rows += 1
+            for op in ext_ops:
+                op_counts[op] += 1
+            total += decode_bnr._extract_ext_bg_transform(body) is not None
+            if entry.name == "2001.bnr" and idx == 26:
+                assert offset == 2888
+                assert ext_ops == [225]
+                assert decode_bnr._extract_ext_bg_transform(body) == {
+                    "x": 0, "y": 0,
+                    "scaleX": 1.2999999523162842,
+                    "scaleY": 1.2999999523162842, "angle": 0,
+                }
+
+    assert rows == 486
+    assert op_counts == {225: 445, 226: 0, 227: 41}
+    assert total == 482  # four 10000 retain-camera statements are gated
+
+
+@pytest.mark.skipif(not os.environ.get("WA2_EN_SPECIAL_PAK"),
+                    reason="BYOA special EN pak not provided")
+def test_en_special_extended_transform_retain_and_arity_cases_stay_gated():
+    import decode_bnr
+    import kcap
+    from proto_bgm import load_bnr
+
+    with open(os.environ["WA2_EN_SPECIAL_PAK"], "rb") as f:
+        data = f.read()
+    counts = {225: 0, 226: 0, 227: 0}
+    rows = explicit = sentinel = noncanonical = 0
+    for entry in kcap.read_index(data):
+        if entry.is_folder or not entry.name.lower().endswith(".bnr"):
+            continue
+        payload, _ = load_bnr(data, entry.name[:-4])
+        bodies = decode_bnr._stmt_bodies(payload)
+        for statement, body in zip(iter_statements(payload), bodies):
+            idx, offset, _pushes, ops, _raw, _floats = statement
+            ext_ops = [a for o, a in ops if o == 4 and a in counts]
+            if not ext_ops:
+                continue
+            rows += 1
+            for op in ext_ops:
+                counts[op] += 1
+            values, _body_ops, tainted = decode_bnr._eval_stmt_body(body)
+            transform = decode_bnr._extract_ext_bg_transform(body)
+            if transform is not None:
+                explicit += 1
+            elif not tainted and any(v == 10000 for v in values[5:10]):
+                sentinel += 1
+            else:
+                noncanonical += 1
+            if entry.name == "6104.bnr" and idx == 981:
+                assert offset == 51456
+                assert len(values) == 14
+                assert values[:11] == [1, 1060, 2, 120, 0, 0, 0,
+                                       1.2000000476837158,
+                                       1.2000000476837158, 0, 0]
+                assert values[11:] == [1.0, 1.0, 3000]
+                assert transform is None
+
+    assert rows == 318
+    assert counts == {225: 306, 226: 0, 227: 12}
+    assert (explicit, sentinel, noncanonical) == (313, 3, 2)
 
 
 def test_decode_img_op148_x0_fade_wipes_sprites():
@@ -268,7 +463,7 @@ def test_decode_img_multiop_trailing_6_slice():
         + [6, 18, 6, 19, 4, 196, 4, 148, 6, 21],
     )
     row = _img_row(recs, layer="grp")
-    assert row["fade"] == 45
+    assert row["fadeMs"] == 750
     assert "200101" in row["stems"]
 
 
@@ -286,7 +481,7 @@ def test_decode_img_6_27_variant_slice():
         + [4, 148],
     )
     row = _img_row(recs, layer="grp")
-    assert row["fade"] == 7
+    assert row["fadeMs"] == 117
     assert "908" in row["stems"]
 
 
@@ -298,7 +493,7 @@ def test_decode_img_3907_resolution_pushes():
         + pushes(1280, 720)
         + [4, 146],
     )
-    _img_row(recs, layer="bak", stems=["501020"], fade=90)
+    _img_row(recs, layer="bak", stems=["501020"], fadeMs=1500)
 
 
 def test_decode_amb_channel_is_not_clamped_to_three():
@@ -317,7 +512,21 @@ def test_decode_amb_loop_volume_and_fade_args():
     # [ch, se, fade, loop, volume, mode]: loop=1 persists, volume is s[4].
     recs = _decode_syn(pushes(2, 3019, 30, 1, 80, 0) + [4, 165])
     amb = [r for r in recs if "amb" in r][0]["amb"]
-    assert amb == {"se": 3019, "ch": 2, "vol": 80, "loop": True}
+    assert amb == {"se": 3019, "ch": 2, "vol": 80, "loop": True, "fadeMs": 500}
+
+
+def test_channel_se_evaluates_operands_and_uses_opcode_specific_fades():
+    recs = _decode_syn(
+        pushes(1, 1) + [6, 16] + pushes(3019, -1, 1, 300, 0) + [4, 165],
+        pushes(2, -10, -2) + [4, 167],
+        pushes(1, 1) + [6, 16] + pushes(-2) + [4, 166],
+    )
+    assert [r["amb"] for r in recs if "amb" in r] == [
+        {"ch": 2, "se": 3019, "vol": 255, "loop": True, "fadeMs": 250}]
+    assert [r["ambVol"] for r in recs if "ambVol" in r] == [
+        {"ch": 2, "vol": 0, "fadeMs": 500}]
+    stop = next(r for r in recs if "ambStop" in r)
+    assert stop["ambStop"] == 2 and "ambStopFadeMs" not in stop
 
 
 def test_decode_amb_166_fade_out_stops_channel():    # (4,166) [ch, V] ends the channel. V is a fade-out duration (V>0,
@@ -327,6 +536,7 @@ def test_decode_amb_166_fade_out_stops_channel():    # (4,166) [ch, V] ends the 
         recs = _decode_syn(pushes(5, v) + [4, 166])
         stops = [r for r in recs if "ambStop" in r]
         assert len(stops) == 1 and stops[0]["ambStop"] == 5, (v, recs)
+        assert stops[0].get("ambStopFadeMs") == frames_to_ms(v)
         assert not [r for r in recs if "ambVol" in r]
 
 
@@ -338,11 +548,33 @@ def test_decode_rejects_multi_op_165_with_short_pushes():
     assert not [r for r in recs if "amb" in r]
 
 
+def test_decode_165_prepare_replaces_channel_without_audible_play():
+    recs = _decode_syn(pushes(2, 2210, 0, 0, 255, 1) + [4, 165])
+    assert not [r for r in recs if "amb" in r]
+    assert [r["ambPrepare"] for r in recs if "ambPrepare" in r] == [
+        {"ch": 2, "se": 2210, "vol": 255, "loop": False}]
+
+
 def test_decode_165_mode2_is_not_a_play():
-    # Mode 2 only adjusts an already-active channel; it must not be emitted
-    # as a new play (there is no handle to start).
+    # Mode 2 starts a prepared handle; it cannot safely be emitted alone.
     recs = _decode_syn(pushes(0, 2210, 0, 0, 255, 2) + [4, 165])
     assert not [r for r in recs if "amb" in r]
+    assert [r["ambStart"] for r in recs if "ambStart" in r] == [
+        {"ch": 0, "vol": 255, "loop": False}]
+
+
+def test_decode_165_prepared_start_uses_start_fade_not_prepare_fade():
+    recs = _decode_syn(
+        pushes(2, 2210, 120, 1, 0, 1) + [4, 165],
+        pushes(2, 2210, 60, 1, 150, 2) + [4, 165],
+    )
+    assert recs[0]["ambPrepare"] == {
+        "ch": 2, "se": 2210, "vol": 0, "loop": True,
+    }
+    assert "fadeMs" not in recs[0]["ambPrepare"]
+    assert recs[1]["ambStart"] == {
+        "ch": 2, "vol": 150, "loop": True, "fadeMs": 1000,
+    }
 
 
 def test_decode_rejects_out_of_range_channels():
@@ -359,14 +591,52 @@ def test_split_image_records_anchor_to_base_token():
     # next_event_map. 2504_2's grp CGs must land on base 2504 ev 730 etc.
     from decode_bnr import split_image_records
     payload = lscr_payload(
-        stmt(pushes(1, 20490, 0, 90, 0, 0, 0) + [4, 148])
+        stmt(pushes(1) + [4, 221])
+        + stmt(pushes(1, 20490, 0, 90, 0, 0, 0) + [4, 148])
         + stmt([3, 730, 4, 144]),
     )
     recs = split_image_records(payload, [{"tok": 730}])
+    assert {"ev": 0, "ero": True, "conf": "high"} in recs
     grp = [r for r in recs if r.get("layer") == "grp"]
     assert len(grp) == 1
     assert grp[0]["ev"] == 0
     assert "204900" in grp[0]["stems"]
+
+
+def test_split_trailing_ero_exit_is_not_playback_evidence():
+    from decode_bnr import split_image_records
+    payload = lscr_payload(
+        stmt(pushes(1) + [4, 221])
+        + stmt([3, 10, 4, 131])
+        + stmt(pushes(0, 0) + [4, 221]),
+    )
+    rows = split_image_records(payload, [{"tok": 10}])
+    assert {"ev": 0, "ero": True, "conf": "high"} in rows
+    assert {"ev": 0, "ero": False, "conf": "hypothesis"} in rows
+
+
+@pytest.mark.skipif(not os.environ.get("WA2_EN_PAK"), reason="BYOA EN pak not provided")
+def test_2504_split_trailing_ero_exit_corpus():
+    from decode_bnr import load_bnr, split_image_records
+    payload, _ = load_bnr(open(os.environ["WA2_EN_PAK"], "rb").read(), "2504_2")
+    stmts = list(iter_statements(payload))
+    assert stmts[716][1] == 0x7a98 and (3, 1050) in stmts[716][3]
+    assert stmts[721][1] == 0x7b68 and (4, 221) in stmts[721][3]
+    if not os.path.exists(SCRIPT_PAK):
+        pytest.skip("BYOA JP script.pak not present")
+    import bnr_anchor
+    import kcap
+    import lzss
+    with open(SCRIPT_PAK, "rb") as f:
+        pak = f.read()
+    entry = next(e for e in kcap.read_index(pak) if e.name == "2504.txt")
+    txt = pak[entry.offset:entry.offset + entry.length]
+    if entry.is_compressed:
+        size, compressed = lzss.split_datahdr(txt)
+        txt = lzss.decompress(compressed, size)
+    rows = split_image_records(payload, bnr_anchor.jp_spine_events(txt))
+    assert {"ev": 730, "ero": True, "conf": "high"} in rows
+    assert {"ev": 1047, "ero": False, "conf": "hypothesis"} in rows
 
 
 # ------------------------------------- weather / shake / calendar ops ---
@@ -378,7 +648,7 @@ def test_decode_weather_set_173():
     assert len(weather) == 1
     assert weather[0]["weather"] == {
         "mode": 3, "sx": 10, "sy": 10, "count": 128,
-        "flag2": 2, "index": 0,
+        "flag2": 2, "index": 0, "turb": 0,
     }
     assert weather[0]["conf"] == "high"
 
@@ -389,7 +659,7 @@ def test_decode_weather_set_173_has_no_seven_arg_turbulence_path():
     # old invented `turb = vals[6]` shape cannot reappear.
     recs = _decode_syn(pushes(99, 6, 10, 20, 30, 2, 0) + [4, 173])
     w = [r for r in recs if "weather" in r][0]["weather"]
-    assert "turb" not in w
+    assert w["turb"] == 0
     assert (w["mode"], w["sx"], w["sy"], w["count"]) == (6, 10, 20, 30)
 
 
@@ -450,7 +720,7 @@ def test_decode_shake_150_types_1_and_9_only():
     recs = _decode_syn(pushes(9, 32, 30, 2, 32) + [4, 150])
     shake = [r for r in recs if "shake" in r]
     assert len(shake) == 1
-    assert shake[0]["shake"] == {"type": 9, "strength": 32, "frames": 30}
+    assert shake[0]["shake"] == {"type": 9, "strength": 32, "frames": 30, "direction": 2}
 
     recs = _decode_syn(pushes(1, 16, 20, 2, 32) + [4, 150])
     assert [r for r in recs if "shake" in r][0]["shake"]["type"] == 1
@@ -466,16 +736,18 @@ def test_decode_calendar_203_computes_dow_and_handles_variants():
     cal = [r for r in recs if "cal" in r]
     assert len(cal) == 1
     assert cal[0]["cal"] == {"year": 2010, "month": 11, "day": 24,
-                             "dow": 3}
+                             "dow": 3, "display": True}
 
-    # Explicit dow is preserved.
+    # Explicit dow 7 is accepted only for non-displaying commands.
     recs = _decode_syn(pushes(2010, 11, 24, 7, 0) + [4, 203])
-    assert [r for r in recs if "cal" in r][0]["cal"]["dow"] == 7
+    assert [r for r in recs if "cal" in r][0]["cal"] == {"year": 2010, "month": 11, "day": 24, "dow": 7, "display": False}
+    assert not [r for r in _decode_syn(pushes(2010, 11, 24, 7, 1) + [4, 203]) if "cal" in r]
+    assert [r for r in _decode_syn(pushes(201, 1, 29, -1, 1) + [4, 203]) if "cal" in r]
 
     # 6-push variant: one trailing unproven word is ignored, not emitted.
-    recs = _decode_syn(pushes(2015, 12, 25, -1, 1, 0) + [4, 203])
+    recs = _decode_syn(pushes(2013, 12, 25, -1, 1, 0) + [4, 203])
     assert [r for r in recs if "cal" in r][0]["cal"] == {
-        "year": 2015, "month": 12, "day": 25, "dow": 5,
+        "year": 2013, "month": 12, "day": 25, "dow": 3, "display": True,
     }
 
 
@@ -488,7 +760,7 @@ def test_decode_calendar_op0_else_header():
         [0, 4] + pushes(2013, 1, 28, -1, 1) + [4, 203],
     )
     assert [r for r in recs if "cal" in r][0]["cal"] == {
-        "year": 2013, "month": 1, "day": 28, "dow": 1,
+        "year": 2013, "month": 1, "day": 28, "dow": 1, "display": True,
     }
 
     # 2014.bnr @55748 has the same shape with 2010-12-18.
@@ -496,7 +768,7 @@ def test_decode_calendar_op0_else_header():
         [0, 4] + pushes(2010, 12, 18, -1, 0) + [4, 203],
     )
     assert [r for r in recs if "cal" in r][0]["cal"] == {
-        "year": 2010, "month": 12, "day": 18, "dow": 6,
+        "year": 2010, "month": 12, "day": 18, "dow": 6, "display": False,
     }
 
 
@@ -519,17 +791,17 @@ def test_corpus_calendar_op0_else_years_2014_3016():
     cals_2014 = [r["cal"] for r in decode_bnr.decode_script(data, "2014")
                  if "cal" in r]
     assert {"year": 2010, "month": 12, "day": 18,
-            "dow": 6} in cals_2014
+            "dow": 6, "display": False} in cals_2014
 
     cals_3016 = [r["cal"] for r in decode_bnr.decode_script(data, "3016")
                  if "cal" in r]
     assert {"year": 2013, "month": 1, "day": 28,
-            "dow": 1} in cals_3016
+            "dow": 1, "display": True} in cals_3016
 
 
 def test_dedupe_preserves_presentation_only_records():
     from decode_bnr import dedupe_recs
-    shake = {"type": 9, "strength": 32, "frames": 30}
+    shake = {"type": 9, "strength": 32, "frames": 30, "direction": 2}
     cal = {"year": 2010, "month": 11, "day": 24, "dow": 3}
     rows = [
         {"ev": 1, "weather": {"sx": 30}, "conf": "high"},
@@ -566,8 +838,17 @@ def test_bmp_load_resolves_string_tokens_and_order():
     rows = decode_bnr.bmp_records(body, ["guitar.tga", "", "grp"], 7)
     assert rows == [{"ev": 7,
                      "bmp": {"id": 0, "file": "guitar.tga", "z": 14,
-                             "folder": "grp"},
+                             "folder": "grp", "independent": True},
                      "conf": "high"}]
+
+    # Arg 7 is positional and explicit zero is meaningful; legacy output may
+    # omit this field, but newly decoded records must never infer it by name.
+    ordinary = [5, 3, 0, 3, 0, 5, 3, 5, 5, 3, 2, 3, 1,
+                5, 3, 256, 3, 2, 5, 3, 0, 4, 176]
+    rows = decode_bnr.bmp_records(ordinary, ["other.tga", "", "grp"], 8)
+    assert rows[0]["bmp"]["independent"] is False
+    ordinary[20] = 2
+    assert decode_bnr.bmp_records(ordinary, ["other.tga", "", "grp"], 8) == []
 
 
 def test_bmp_alpha_move_and_zoom_shapes():
@@ -584,6 +865,10 @@ def test_bmp_alpha_move_and_zoom_shapes():
                                   "w": 283, "h": 199}
     scale = decode_bnr.bmp_records(pushes(0, 640, 360, 8) + [4, 191], None, 2)
     assert scale[0]["bmpScale"] == {"id": 0, "x": 640, "y": 360, "scale": 8}
+    import struct
+    bits = struct.unpack("<I", struct.pack("<f", 1.5))[0]
+    scale = decode_bnr.bmp_records(pushes(0, 640, 360) + [5, 4, bits, 4, 191], None, 2)
+    assert scale[0]["bmpScale"]["scale"] == 1.5
     rel = decode_bnr.bmp_records(pushes(0) + [4, 180], None, 2)
     assert rel[0]["bmpRelease"] == 0
 
@@ -608,7 +893,8 @@ def test_corpus_bmp_samples_1002_1003_1007():
         data = f.read()
     rows = decode_bnr.decode_script(data, "1002")
     loads = [r["bmp"] for r in rows if "bmp" in r]
-    assert {"id": 0, "file": "ギター.tga", "z": 14, "folder": "grp"} in loads
+    assert any(r.get("independent") is True for r in loads)
+    assert any(r.get("independent") is False for r in loads)
     assert any(r.get("bmpAlpha", {}).get("alpha") == 128 for r in rows)
     assert any(r.get("bmpRelease") == 0 for r in rows)
     rows = decode_bnr.decode_script(data, "1003")
@@ -656,3 +942,40 @@ def test_decode_img_ext_225_bails_on_tainted_body():
         [2, 0] + pushes(1, 2006, 0, 120, 0, 0, 0, 0, 0) + [4, 225],
     )
     assert not [r for r in recs if r.get("layer") == "bak"]
+
+
+def test_image_transition_ticks_and_instant_effect():
+    row = _img_row(_decode_syn(pushes(1, 1001, 0, 120, 0, 0, 0) + [4, 146]))
+    assert row["fadeMs"] == 2000
+    row = _img_row(_decode_syn(pushes(-1, 1001, 0, 120, 0, 0, 0) + [4, 146]))
+    assert row["fadeMs"] == 0
+
+
+def test_amp_composes_master_after_channel_tables():
+    from build_luts import decode_lut
+    master = bytes(reversed(range(256)))
+    red = bytes((x + 1) % 256 for x in range(256))
+    identity = bytes(range(256))
+    lut = decode_lut(master + red + identity + identity + identity)
+    assert lut["r"][10] == 244
+    assert lut["g"][10] == 245
+    assert decode_lut(identity)["b"][10] == 10
+
+
+def test_colour_and_chroma_records_require_unambiguous_arguments():
+    from decode_bnr import presentation_records
+
+    assert presentation_records(pushes(3, 40, 300, -5, 64) + [4, 152], 7) == [
+        {"ev": 7, "colour": {"frames": 3, "returnFrames": 40,
+                              "rgb": [255, 0, 64]}, "conf": "high"}]
+    assert presentation_records(pushes(60, 128, 128, 128) + [4, 153], 8) == [
+        {"ev": 8, "colour": {"frames": 60, "returnFrames": None,
+                              "rgb": [128, 128, 128]}, "conf": "high"}]
+    assert presentation_records(pushes(0, 2) + [4, 171], 9) == [
+        {"ev": 9, "chroma": {"value": 0, "selector": 2}, "conf": "high"}]
+    assert presentation_records(pushes(0, 3) + [4, 171], 9) == []
+    assert presentation_records(pushes(257, 0) + [4, 171], 9) == []
+    assert presentation_records(pushes(60, 0, 0) + [4, 153], 9) == []
+    assert presentation_records([2, 1] + pushes(0, 0) + [4, 171], 9) == []
+    assert presentation_records([1, 1] + pushes(0, 0) + [4, 171], 9) == []
+    assert presentation_records(pushes(0, 0) + [4, 171, 4, 173], 9) == []

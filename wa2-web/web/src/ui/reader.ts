@@ -4,15 +4,27 @@ import { audioPreloadStatus, bgmIntroUrl, bgmLoopUrl, bgmSoloUrl, imageUrl, movi
 import { clearCaptionForAudio, clearCaptions, seCaptionCues, setCaptionBar, showCaption, voiceCaptionCues } from "../engine/captions";
 import { isEventInExecutedRanges } from "../engine/cfg-vm";
 import { Router, chapterOfScript } from "../engine/router";
-import { displayDate, plainText, renderText, spanize } from "../engine/text";
-import type { BgmData, BnrData, CaptionData, Flags, Position, SaveData, ScenarioEvent } from "../engine/types";
+import { displayDate, plainText, renderText, spanize, type TextSpan } from "../engine/text";
+import type { BgmData, BnrData, BnrRec, CaptionData, Flags, Position, SaveData, ScenarioEvent } from "../engine/types";
 import { getBrowserStorage, storageKey, writeAutosave } from "../engine/save";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelState } from "../engine/wheel";
 import { createTouchTracker, type TouchAction } from "../engine/touch";
 import { isFullscreenAvailable, syncWakeLock } from "../engine/pwa";
-import { moviePlaying, openMovie, preloadMovieAhead } from "./movie";
-import { applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
-import { clearBmp, paintBmp, pauseBmp } from "./bmp";
+import { movieCanSkip, moviePlaying, openMovie, preloadMovieAhead } from "./movie";
+import { calendarPopupAction, applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
+import { clearBmp, paintBmp, pauseBmp, stageWorldZ } from "./bmp";
+import {
+  advanceSceneColour,
+  chromaMatrix,
+  DEFAULT_CHROMA,
+  reconcileSceneVfx,
+  resolveChromaAt,
+  sceneColourBlocksAdvance,
+  SCENE_FRAME_MS,
+  sceneColourMatrix,
+  settleSceneColour,
+  type SceneVfxPlayback,
+} from "./scene-vfx";
 
 export interface ReaderSettings {
   textSpeed: number; // chars per second, 0 = instant
@@ -22,7 +34,7 @@ export interface ReaderSettings {
   seVol?: number; // 0..1
   bgmVol: number;
   /** Original `ero_voice` setting: true = play every voice during an
-   * EroMode scene; false = heroines only (slots 1..5). Default true. */
+   * EroMode scene; false = mute protagonist in EroMode. Default true. */
   eroVoice?: boolean; // 0..1
   /** Skip mode: "all" skips everything, "read" stops at unread lines. */
   skipRead: boolean;
@@ -51,6 +63,7 @@ export function setReaderLive(live: boolean): void {
   readerLive = live;
   setWeatherLive(live);
   if (!live) {
+    stopSceneColourTimer();
     // The reader DOM is about to be replaced: stop every presentation loop
     // and drop the (soon-detached) weather canvas.
     cancelTouchGesture();
@@ -113,13 +126,27 @@ let captionLineKey: string | null = null;
 /** Last rendered script:event, used to fire transient presentation records
  * (shake) exactly once on a forward step and never on load/backlog re-entry. */
 let presentationCursor: { script: string; ev: number } | null = null;
+let stageSeekPending = true;
 let calendarCursor: { script: string; ev: number; seq: number } | null = null;
+let sceneVfxPlayback: SceneVfxPlayback | null = null;
+let sceneColourTimer: number | null = null;
+let sceneColourStage: HTMLElement | null = null;
+let sceneAmpFilter = "";
+let sceneVfxDefs: {
+  svg: SVGSVGElement;
+  defs: SVGDefsElement;
+  backgroundColour: SVGFEColorMatrixElement;
+  environmentColour: SVGFEColorMatrixElement;
+  chroma: Map<number, SVGFEColorMatrixElement>;
+} | null = null;
 /** Latest high-confidence EroMode state (used by the voice filter). */
 let currentEro = false;
 
 /** Forget the painted line (new game, save load, screen jump): the next
  * render must type the line even if the position string repeats. */
 export function resetPaintState(): void {
+  stopSceneColourTimer();
+  sceneVfxPlayback = null;
   lastPainted = null;
   textHidden = false;
   warmCursor = null;
@@ -128,6 +155,7 @@ export function resetPaintState(): void {
   clearCaptions();
   captionLineKey = null;
   presentationCursor = null;
+  stageSeekPending = true;
   calendarCursor = null;
   clearShake();
   clearBmp();
@@ -194,6 +222,8 @@ export interface ReaderHooks {
   /** Gallery unlock hook: the CG id of a shown grp/v overlay (`h` ids are
    * stored as `1_000_000 + cgId`, the Sys.sav Region B index). Idempotent. */
   onCg?: (id: number) => void;
+  movieSeen?: (flag: number) => boolean;
+  onMovieComplete?: (flag: number) => void;
   onChange(): void;
   open(screen: string): void;
   notify(msg: string): void;
@@ -447,7 +477,9 @@ export function replaceReadKeys(keys: Iterable<string>): boolean {
 
 let autosaveWarned = false;
 function persistAutosave(save: SaveData, notify?: (msg: string) => void): boolean {
-  const ok = writeAutosave(getBrowserStorage(), save);
+  const replay = curHooks?.router.replay;
+  const ok = writeAutosave(getBrowserStorage(), save, { replay });
+  if (replay) return false;
   if (ok) {
     autosaveWarned = false;
   } else if (!autosaveWarned && notify) {
@@ -892,7 +924,7 @@ function positionIs(save: SaveData, script: string, event: number): boolean {
 }
 
 /** Original `ero_voice` filter (pure, test-pinned). `playAll` = true is
- * 通常再生; false is 女性ボイスのみ再生. Unknown character ids stay
+ * 通常再生; false mutes speaker 0 during EroMode. Unknown ids stay
  * audible (never guess). */
 export function eroVoiceAllowed(
   chr: number | undefined,
@@ -900,7 +932,7 @@ export function eroVoiceAllowed(
   playAll: boolean,
 ): boolean {
   if (!ero || playAll || chr === undefined) return true;
-  return ERO_CHARS.has(chr);
+  return chr !== 0;
 }
 
 function eroSuppressed(script: string, event: number): boolean {
@@ -1073,6 +1105,23 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   const pos = save.position;
   const ev = router.at(pos);
   const sc = router.scripts.get(pos.script);
+  sceneVfxPlayback = reconcileSceneVfx(
+    sceneVfxPlayback,
+    pos.script,
+    pos.event,
+    bnrLookup?.(pos.script) ?? null,
+    activeExecutedRanges(save),
+    h.skip.active,
+  );
+  const waitingForColour = sceneColourBlocksAdvance(sceneVfxPlayback.colour, h.skip.active);
+  const movieNext = ev?.t === "movie" && !waitingForColour;
+  if (movieNext && sceneVfxPlayback.colour.active) {
+    sceneVfxPlayback = {
+      ...sceneVfxPlayback,
+      colour: settleSceneColour(sceneVfxPlayback.colour),
+    };
+  }
+  const sceneVfx = sceneVfxPlayback;
   // A new line/scene owns a new caption track. Re-rendering the same line
   // (settings, auto toggle, returning from an overlay) keeps the one that is
   // already running.
@@ -1311,14 +1360,19 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   }
 
   const seVol = h.settings.seVol ?? 0.765;
-  paintStage(el.querySelector("#stage") as HTMLElement, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, ev?.t === "movie");
+  const stage = el.querySelector("#stage") as HTMLElement;
+  paintStage(stage, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, movieNext, sceneVfx);
+  syncSceneColourTimer(stage, movieNext);
   paintPresentation(el.querySelector(".reader") as HTMLElement, save, ev);
   fireSe(save, seVol);
-  updateAmbient(save, seVol, ev?.t === "movie");
+  updateAmbient(save, seVol, movieNext, sc?.events);
   // Hide-text state survives a re-render (Auto toggle, settings) but never
   // leaks in from another screen with no visible way to undo it.
   const shell = el.querySelector(".reader") as HTMLElement;
   shell.classList.toggle("text-hidden", textHidden);
+  shell.querySelectorAll<HTMLButtonElement>('[data-quick], [data-act="saves"]').forEach(button => {
+    button.disabled = router.replay !== 0;
+  });
   const plate = el.querySelector("#textplate") as HTMLElement;
   const box = el.querySelector("#textbox") as HTMLElement;
   const ch = el.querySelector("#choices") as HTMLElement;
@@ -1337,7 +1391,15 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   hint.textContent = "Click, Enter or Space to continue · Ctrl / Shift to skip · H / Right-click hides text · Scroll up / PgUp for backlog";
   advanceHandler = null;
 
+  if (waitingForColour) {
+    box.innerHTML = `<div class="narrate dim beat"></div>`;
+    hint.textContent = "Finishing scene transition…";
+    hint.classList.add("loading");
+    return;
+  }
+
   const recordEndings = (unlocked?: readonly string[], ending?: string, verb = "Ending recorded"): boolean => {
+    if (router.replay !== 0) return false;
     const ids = [...(unlocked ?? []), ...(ending ? [ending] : [])];
     let added = false;
     for (const id of ids) {
@@ -1412,6 +1474,8 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       b.onclick = (e) => {
         e.stopPropagation();
         if (locked) return;
+        if (sceneColourBlocksAdvance(sceneVfxPlayback?.colour, h.skip.active)) return;
+        if (h.skip.active) settleSceneColourForSkip();
         h.onManualInput?.();
         cutVoice();
         const r = router.pick(pos, o.n, save.flags);
@@ -1419,7 +1483,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         recordEndings(r.unlockedEndings, r.ending);
         if (r.ended) {
           persistAutosave(save, h.notify);
-          h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
+          if (router.replay === 0) h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
           h.open("title");
           return;
         }
@@ -1441,11 +1505,13 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     // A re-render from the backlog/settings/chart, or an Auto toggle, must
     // not re-type a line that was already fully shown.
     const alreadyDone = sameLine && lastPainted!.done;
+    const wasRead = sameLine ? currentWasRead : isRead(save);
+    const skippingLine = skipSuppressesVoice(h.skip.active, h.settings.skipRead, wasRead);
     if (!alreadyDone) {
       const voice = voiceUrlFor(pos.script, pos.event, ev);
       // A muted player must not be held on the loading plate for audio they
       // cannot hear; the text is the whole line then.
-      if (h.settings.voiceVol > 0 && !h.skip.active &&
+      if (h.settings.voiceVol > 0 && !skippingLine &&
         !eroSuppressed(pos.script, pos.event) &&
         gateVoice(h, save, voice) === "wait") {
         // Keep the stage and chrome, but do not show text whose voice has
@@ -1462,11 +1528,12 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       }
     }
     plate.removeAttribute("aria-busy");
-    if (!alreadyDone) playVoice(save, ev, h.settings.voiceVol);
+    if (skippingLine) cutVoice();
+    else if (!alreadyDone) playVoice(save, ev, h.settings.voiceVol);
     // Capture whether this line was read BEFORE this display: markRead()
     // runs now, so checking isRead() later in scheduleAuto() always said
     // "read" and Ctrl-skip ignored the read-only setting entirely.
-    currentWasRead = sameLine ? currentWasRead : isRead(save);
+    currentWasRead = wasRead;
     markRead(save);
     const cls = ev.t === "say" ? "say" : "narrate";
     const who = ev.t === "say" && displaySpeaker(save, ev)
@@ -1530,6 +1597,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       url,
       subtitleUrl: url ? subtitleUrl(ev.id) : null,
       volume: h.settings.bgmVol,
+      canSkip: movieCanSkip(ev.movieFlag, ev.movieFlagConf, flag => !!h.movieSeen?.(flag)),
       hooks: {
         onOpen: () => {
           duckForMovie(true);
@@ -1544,12 +1612,13 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
           clearAuto();
         },
         onClose: (advancing) => duckForMovie(false, advancing),
-        onFinish: () => {
+        onFinish: (completed) => {
           // Idempotent inside the module, but a screen change (save load,
           // backlog jump) may have moved the story on meanwhile: only
           // advance if this is still the same save standing on the same
           // movie event.
           if (!currentSaveMatches(movieSave, save, movieKey)) return;
+          if (completed && ev.movieFlagConf === "high" && ev.movieFlag !== undefined && ev.movieFlag >= 200) h.onMovieComplete?.(ev.movieFlag);
           stepForward(h);
         },
       },
@@ -1715,7 +1784,7 @@ function plainLength(s: string): number {
 
 /** Partial-span renderer for the typewriter (exported for unit tests).
  * Mirrors renderText(): escape first, then convert breaks. */
-export function renderSpanPartial(sp: { text: string; whisper?: boolean; ruby?: string }, take: number): string {
+export function renderSpanPartial(sp: TextSpan, take: number): string {
   const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   // Mirror renderText(): escape first, THEN convert breaks (never the reverse).
   let t = esc(sp.text).replace(/\\k/g, "<br><br>").replace(/\\n/g, "<br>");
@@ -1733,6 +1802,15 @@ export function renderSpanPartial(sp: { text: string; whisper?: boolean; ruby?: 
     return out;
   };
   t = cut(t, take);
+  if (sp.rubyBase) {
+    let remaining = take;
+    t = "";
+    for (const part of sp.rubyBase) {
+      if (remaining <= 0) break;
+      t += renderSpanPartial({ text: part.text, whisper: part.whisper }, remaining);
+      remaining -= plainLength(part.text);
+    }
+  }
   if (sp.ruby !== undefined) {
     t = `<ruby>${t}<rt>${esc(sp.ruby)}</rt></ruby>`;
   }
@@ -1757,6 +1835,12 @@ export function skipBlocked(active: boolean, skipRead: boolean, wasRead: boolean
   return active && skipRead && !wasRead;
 }
 
+/** Ordinary voiced lines play when skip is idle or read-only skip is stopped
+ * on unread text. Fast-forward suppresses voice only while it can advance. */
+export function skipSuppressesVoice(active: boolean, skipRead: boolean, wasRead: boolean): boolean {
+  return active && !skipBlocked(true, skipRead, wasRead);
+}
+
 /** Auto-advance scheduling (auto mode + Ctrl-held skip mode).
  * Read-mode skip halts on the first unread line (never advances past it). */
 function scheduleAuto(h: ReaderHooks): void {
@@ -1774,6 +1858,7 @@ function scheduleAuto(h: ReaderHooks): void {
     h.onSkipStop();
     return;
   }
+  if (sceneColourBlocksAdvance(sceneVfxPlayback?.colour, h.skip.active)) return;
   autoTimer = window.setTimeout(() => {
     autoTimer = null;
     if (!readerLive) return;
@@ -1804,6 +1889,7 @@ export function setSkipping(active: boolean): void {
     ? null
     : document.querySelector('.reader [data-act="skip"]'), active);
   if (active) {
+    if (!skipBlocked(true, curHooks.settings.skipRead, currentWasRead)) cutVoice();
     // Ctrl pressed while a voiced line is still on the loading plate:
     // repaint immediately with the gate bypassed, then let skip run.
     if (voiceGate) {
@@ -1832,21 +1918,23 @@ export function stepForward(h: ReaderHooks): void {
   // Nor may auto outrun a voice clip that is still loading; Ctrl-skip opts
   // out of the gate (see voiceGateBlocking).
   if (voiceGateBlocking(h)) return;
-  cutVoice();
+  if (sceneColourBlocksAdvance(sceneVfxPlayback?.colour, h.skip.active)) return;
+  if (h.skip.active) settleSceneColourForSkip();
+  if (h.skip.active) cutVoice();
   lastPainted = null;
   const recordEnding = (id: string, verb = "Ending recorded") => {
-    if (!id || save.endings.includes(id)) return;
+    if (router.replay !== 0 || !id || save.endings.includes(id)) return;
     save.endings.push(id);
     h.notify(`${verb}: ${id}`);
   };
   const r = router.advance(save.position, save.flags);
   if (r.ended) {
     for (const id of r.unlockedEndings ?? []) recordEnding(id, "Ending reached");
-    if (r.ending && !save.endings.includes(r.ending)) {
+    if (router.replay === 0 && r.ending && !save.endings.includes(r.ending)) {
       save.endings.push(r.ending);
     }
     persistAutosave(save, h.notify);
-    h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
+    if (router.replay === 0) h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
     h.open("title");
     return;
   }
@@ -1915,13 +2003,14 @@ function paintStage(
   bgmVol: number,
   demo: boolean,
   dev: boolean,
-  /** The position being rendered IS a movie: never start a BGM cue for the
-   * one frame before `openMovie` silences the mix (back-to-back films such
-   * as mv08 -> mv09 flashed the previous scene's music). */
+  /** Clear bitmap overlays and suspend stage colour updates for movie cues. */
   movieNext = false,
+  vfx?: SceneVfxPlayback,
 ): void {
-  const st = stageImageState(save);
-  paintBackdrop(stage, st, bnrFadeAt(save));
+  const chromaBase = vfx?.chromaBase;
+  const seeking = stageSeekPending;
+  const st = stageImageState(save, chromaBase);
+  paintBackdrop(stage, st, stageTransitionMs(st.fadeMs, stageSeekPending));
   // The demo has no game assets; draw an original placeholder scene rather
   // than an empty stage. It is removed as soon as a real backdrop or an
   // engine clear takes over.
@@ -1957,8 +2046,11 @@ function paintStage(
   } else {
     tag?.remove();
   }
-  stage.style.filter = stageFilter(save);
-  const overlay = paintOverlay(stage, save);
+  // Art filters run in order: chroma, AMP grade, then scene tint.
+  // BMP AMP scope is still unresolved, so the stage itself has no filter.
+  stage.style.removeProperty("filter");
+  const overlay = paintOverlay(stage, save, stageSeekPending, chromaBase);
+  stageSeekPending = false;
   // Gallery unlock: the overlay filename is the engine CG id (v%06d; h%06d
   // is Region B part 1 = 1_000_000 + id). Fire on every paint; the parent
   // hook is idempotent and only writes when the profile actually grows.
@@ -1967,7 +2059,8 @@ function paintStage(
     const id = Number(cg[2]);
     curHooks?.onCg?.(cg[1]!.toLowerCase() === "h" ? 1_000_000 + id : id);
   }
-  paintSprites(stage, save);
+  if (!movieNext) paintSprites(stage, save, seeking);
+  else resetStageSprites(stage);
   if (movieNext) clearBmp(stage);
   else {
     paintBmp(
@@ -1977,9 +2070,135 @@ function paintStage(
       bnrLookup?.(save.position.script) ?? null,
       chapterOfScript(save.position.script),
       activeExecutedRanges(save),
+      record => stageTransitionMs(imageFadeMs(record, bnrVersion), seeking),
     );
   }
-  paintBgm(save, bgmVol, movieNext);
+  sceneAmpFilter = stageFilter(save);
+  if (vfx) paintSceneVfx(stage, vfx, movieNext, sceneAmpFilter);
+  paintBgm(save, bgmVol);
+}
+
+function addVfxMatrixFilter(defs: SVGDefsElement, id: string): SVGFEColorMatrixElement {
+  const filter = document.createElementNS("http://www.w3.org/2000/svg", "filter");
+  filter.setAttribute("id", id);
+  filter.setAttribute("color-interpolation-filters", "sRGB");
+  const matrix = document.createElementNS("http://www.w3.org/2000/svg", "feColorMatrix");
+  matrix.setAttribute("type", "matrix");
+  filter.appendChild(matrix);
+  defs.appendChild(filter);
+  return matrix;
+}
+
+function ensureSceneVfxDefs(): NonNullable<typeof sceneVfxDefs> {
+  if (sceneVfxDefs) return sceneVfxDefs;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("width", "0");
+  svg.setAttribute("height", "0");
+  svg.setAttribute("aria-hidden", "true");
+  svg.style.position = "absolute";
+  const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+  const backgroundColour = addVfxMatrixFilter(defs, "wa2-scene-colour-background");
+  const environmentColour = addVfxMatrixFilter(defs, "wa2-scene-colour-environment");
+  svg.appendChild(defs);
+  document.body.appendChild(svg);
+  sceneVfxDefs = { svg, defs, backgroundColour, environmentColour, chroma: new Map() };
+  return sceneVfxDefs;
+}
+
+function matrixValues(matrix: readonly number[]): string {
+  return matrix.map((value) => Number(value.toFixed(8)).toString()).join(" ");
+}
+
+function chromaFilterUrl(value: number, defs: NonNullable<typeof sceneVfxDefs>): string {
+  const chroma = Math.max(0, Math.min(256, Math.trunc(value)));
+  if (chroma === DEFAULT_CHROMA) return "";
+  let matrix = defs.chroma.get(chroma);
+  if (!matrix) {
+    matrix = addVfxMatrixFilter(defs.defs, `wa2-image-chroma-${chroma}`);
+    matrix.setAttribute("values", matrixValues(chromaMatrix(chroma)));
+    defs.chroma.set(chroma, matrix);
+  }
+  return `url(#wa2-image-chroma-${chroma})`;
+}
+
+function paintSceneVfx(
+  stage: HTMLElement,
+  state: SceneVfxPlayback,
+  movieNext: boolean,
+  ampFilter = "",
+): void {
+  if (movieNext) return;
+  const defs = ensureSceneVfxDefs();
+  defs.backgroundColour.setAttribute("values", matrixValues(sceneColourMatrix(state.colour.current, true)));
+  defs.environmentColour.setAttribute("values", matrixValues(sceneColourMatrix(state.colour.current, false)));
+  const background = "url(#wa2-scene-colour-background)";
+  const environment = "url(#wa2-scene-colour-environment)";
+  stage.querySelectorAll<HTMLImageElement>(":scope > img.stage-bg, :scope > img.stage-ov").forEach((img) => {
+    const chroma = chromaFilterUrl(Number(img.dataset.chroma ?? DEFAULT_CHROMA), defs);
+    img.style.filter = [chroma, ampFilter, background].filter(Boolean).join(" ");
+  });
+  stage.querySelectorAll<HTMLImageElement>(":scope > img:is(.stage-spr, .stage-spr-outgoing)").forEach((img) => {
+    img.dataset.chroma = String(state.chroma.character);
+    const chroma = chromaFilterUrl(state.chroma.character, defs);
+    img.style.filter = [chroma, ampFilter, environment].filter(Boolean).join(" ");
+  });
+  (stage.closest(".reader") as HTMLElement | null)?.style.setProperty("--scene-environment-filter", environment);
+}
+
+function stopSceneColourTimer(): void {
+  if (sceneColourTimer !== null && typeof window !== "undefined") {
+    window.clearInterval(sceneColourTimer);
+  }
+  sceneColourTimer = null;
+  sceneColourStage = null;
+}
+
+function syncSceneColourTimer(stage: HTMLElement, movieNext: boolean): void {
+  sceneColourStage = stage;
+  if (movieNext || !readerLive || !sceneVfxPlayback?.colour.active || typeof window === "undefined") {
+    stopSceneColourTimer();
+    return;
+  }
+  if (sceneColourTimer !== null) return;
+  sceneColourTimer = window.setInterval(() => {
+    const target = sceneColourStage;
+    const state = sceneVfxPlayback;
+    if (!readerLive || !target?.isConnected || !state || moviePlaying()) {
+      stopSceneColourTimer();
+      return;
+    }
+    sceneVfxPlayback = {
+      ...state,
+      colour: curHooks?.skip.active
+        ? settleSceneColour(state.colour)
+        : advanceSceneColour(state.colour),
+    };
+    paintSceneVfx(target, sceneVfxPlayback, false, sceneAmpFilter);
+    if (!sceneVfxPlayback.colour.active) {
+      stopSceneColourTimer();
+      const hooks = curHooks;
+      if (hooks && !hooks.router.at(hooks.save.position)) {
+        if (hooks.skip.active) {
+          clearAuto();
+          stepForward(hooks);
+        } else {
+          hooks.onChange();
+        }
+      } else {
+        hooks?.onChange();
+      }
+    }
+  }, SCENE_FRAME_MS);
+}
+
+/** Skip owns the whole pending native command sequence and settles it once. */
+function settleSceneColourForSkip(): void {
+  if (!sceneVfxPlayback?.colour.active) return;
+  sceneVfxPlayback = {
+    ...sceneVfxPlayback,
+    colour: settleSceneColour(sceneVfxPlayback.colour),
+  };
+  stopSceneColourTimer();
 }
 
 /** NovelMode/EroMode state at `event`: persistent script toggles. EroMode
@@ -2052,7 +2271,9 @@ function paintPresentation(
     // a transient popup, not persistent state. A film owns the frame, so its
     // anchor is recorded without painting over the film.
     if (newRecord && forward && ev?.t !== "movie") {
-      showCalendar(reader, stamp);
+      const action = calendarPopupAction(stamp);
+      if (action === "hide") hideCalendar(reader);
+      else if (action === "show") showCalendar(reader, stamp);
     }
     calendarCursor = { script, ev: stamp.ev, seq: stamp.seq };
   } else {
@@ -2160,7 +2381,8 @@ function scheduleLayerRemoval(l: HTMLImageElement, ms: number): void {
 function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | null): void {
   const layers = [...stage.querySelectorAll(":scope > img.stage-bg")] as HTMLImageElement[];
   const active = layers.find((l) => l.dataset.active === "1") ?? null;
-  const duration = Math.max(0, ms ?? 0);
+  // A cold load or seek with no painted backdrop reconstructs state immediately.
+  const duration = active ? Math.max(0, ms ?? 0) : 0;
   if (!st.url) {
     setStageBusy(stage, false);
     if (duration === 0) {
@@ -2188,6 +2410,9 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
   }
   // A backdrop arriving after a clear: the old layers are already gone.
   if (active?.dataset.cur === st.url) {
+    active.dataset.chroma = String(st.backgroundChroma ?? DEFAULT_CHROMA);
+    active.dataset.cueEv = String(st.cueEv ?? "");
+    setStageImageTransform(active, st.bgTransform);
     if (active.complete && active.naturalWidth > 0) setStageBusy(stage, false);
     return;
   }
@@ -2201,12 +2426,16 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
   }
   cancelLayerRemoval(next);
   next.dataset.cur = st.url;
+  next.dataset.chroma = String(st.backgroundChroma ?? DEFAULT_CHROMA);
+  next.dataset.cueEv = String(st.cueEv ?? "");
+  setStageImageTransform(next, st.bgTransform);
   next.style.transitionDuration = `${duration}ms`;
   next.style.opacity = "0";
   next.style.zIndex = "1";
   let busyToken: string | null = null;
   const reveal = () => {
     if (next!.dataset.cur !== st.url) return;
+    fitStageImage(next!);
     cancelLayerRemoval(next!);
     if (active && active.isConnected && active !== next) {
       active.dataset.active = "";
@@ -2275,14 +2504,26 @@ function indexedEventsBefore(save: SaveData): { e: ScenarioEvent; i: number }[] 
     .filter(({ i }) => !ranges || isEventInExecutedRanges(ranges, i));
 }
 
-function stageImageState(save: SaveData): StageImageState {
-  return resolveStageImageEx(
+function stageImageState(save: SaveData, chromaBase?: SceneVfxPlayback["chromaBase"]): StageImageState {
+  const recs = bnrLookup?.(save.position.script) ?? null;
+  const ranges = activeExecutedRanges(save);
+  const state = resolveStageImageEx(
     indexedEventsBefore(save),
-    bnrLookup?.(save.position.script) ?? null,
+    recs,
     save.position.event,
     chapterOfScript(save.position.script),
-    activeExecutedRanges(save),
+    ranges,
+    bnrVersion,
   );
+  if (state.cueEv === undefined) return state;
+  return {
+    ...state,
+    backgroundChroma: resolveChromaAt(
+      recs, state.cueEv, "background", ranges,
+      chromaBase ?? { background: DEFAULT_CHROMA, character: DEFAULT_CHROMA },
+      state.cueRecordIndex,
+    ),
+  };
 }
 
 /** Pure merged stage resolver (DOM-free; test-pinned).
@@ -2300,9 +2541,53 @@ function stageImageState(save: SaveData): StageImageState {
 export type StageImageState = {
   url: string | null;
   cleared: boolean;
+  /** Source cue location, used to retain the chroma active when it loaded. */
+  cueEv?: number;
+  cueRecordIndex?: number;
+  backgroundChroma?: number;
+  /** Extended BNR camera values belonging to the selected resolvable image. */
+  bgTransform?: StageImageTransform;
   /** Last unresolvable cue's filename (install hint), if that's why. */
   missingFile?: string;
+  fadeMs?: number;
 };
+
+export type StageImageTransform = NonNullable<BnrRec["bgTransform"]>;
+
+/** CSS mapping for the native source-pan, frame scale, and angle transform.
+ * Native geometry crops source at (x,y), then rotates and scales around the
+ * 1280x720 frame center. CSS applies the equivalent operations right to left. */
+export function stageImageTransformCss(
+  transform?: StageImageTransform, imageWidth = 1280, imageHeight = 720,
+): string {
+  if (!transform) return "";
+  const { x, y, scaleX, scaleY, angle } = transform;
+  if (![x, y, scaleX, scaleY, angle].every(Number.isFinite) ||
+      Math.abs(x) > 1_000_000_000 || Math.abs(y) > 1_000_000_000 ||
+      scaleX <= 0 || scaleX > 10000 || scaleY <= 0 || scaleY > 10000 ||
+      Math.abs(angle) > 1_000_000_000 ||
+      x === 10000 || y === 10000 || scaleX === 10000 || scaleY === 10000 || angle === 10000) {
+    return "";
+  }
+  if (x === 0 && y === 0 && scaleX === 1 && scaleY === 1 && angle === 0) return "";
+  return `scale(${scaleX}, ${scaleY}) rotate(${-angle}deg) translate(${-x / imageWidth * 100}%, ${-y / imageHeight * 100}%)`;
+}
+
+const stageImageTransforms = new WeakMap<HTMLImageElement, StageImageTransform>();
+
+function fitStageImage(img: HTMLImageElement): void {
+  const width = img.naturalWidth || 1280;
+  const height = img.naturalHeight || 720;
+  img.style.width = `${width / 1280 * 100}%`;
+  img.style.height = `${height / 720 * 100}%`;
+  img.style.transform = stageImageTransformCss(stageImageTransforms.get(img), width, height);
+}
+
+function setStageImageTransform(img: HTMLImageElement, transform?: StageImageTransform): void {
+  if (transform) stageImageTransforms.set(img, transform);
+  else stageImageTransforms.delete(img);
+  if (img.complete) fitStageImage(img);
+}
 
 export function resolveStageImageEx(
   txt: { e: ScenarioEvent; i: number }[],
@@ -2310,8 +2595,9 @@ export function resolveStageImageEx(
   event: number,
   chapter: string,
   executedRanges?: readonly [number, number][],
+  version = 1,
 ): StageImageState {
-  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; rank: number; seq: number };
+  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; fadeMs?: number; bgTransform?: StageImageTransform; rank: number; seq: number; recordIndex?: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
@@ -2325,12 +2611,15 @@ export function resolveStageImageEx(
       cues.push({ ev: i, file: e.file, rank: 0, seq: seq++ });
     }
   }
-  for (const r of bnr ?? []) {
+  for (const [recordIndex, r] of (bnr ?? []).entries()) {
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
     if (r.layer !== "bak") continue;
-    if (r.clear) cues.push({ ev: r.ev, clear: true, rank: 1, seq: seq++ });
-    else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, rank: 1, seq: seq++ });
+    const fadeMs = imageFadeMs(r, version);
+    if (r.clear) cues.push({ ev: r.ev, clear: true, fadeMs, rank: 1, seq: seq++, recordIndex });
+    else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs,
+      ...(version >= 2 && r.bgTransform && { bgTransform: r.bgTransform }),
+      rank: 1, seq: seq++, recordIndex });
     // bgReuse (X=-2, WA2.exe 0x4168f1) reuses the active backdrop without
     // emitting stems or clear, so it intentionally leaves the stage floor.
   }
@@ -2340,19 +2629,22 @@ export function resolveStageImageEx(
   let missingFile: string | undefined;
   for (const c of cues) {
     if (c.ev > event) continue;
-    if (c.clear) return { url: null, cleared: true };
+    if (c.clear) return { url: null, cleared: true, ...(c.fadeMs !== undefined && { fadeMs: c.fadeMs }) };
     if (c.file) {
       const url = imageUrl(c.file, chapter);
-      if (url) return { url, cleared: false };
+      if (url) return { url, cleared: false, cueEv: c.ev, cueRecordIndex: c.recordIndex };
       missingFile = c.file;
     } else if (c.stems) {
       // Backdrop stems resolve to b* files ONLY: (4,146) and (4,147) both
-      // pass arg3=0 to 0x4167e0 -> "B%04d%1d%1d.tga" (0x4a2a00); 146
-      // wipes standing sprites (arg2=0), 147 keeps them (arg2=1). No
+      // pass the bak-format path to 0x4167e0 -> "B%04d%1d%1d.tga"
+      // (0x4a2a00). Current sprite retention follows the existing cue map;
+      // the WA2 clear-all state gate and 146/147 argument distinction remain
+      // unresolved (PARSING.md, SPR-4). No
       // cross-prefix fall-through — grp uses (4,148) -> v%06d.tga.
       for (const stem of c.stems) {
         const url = imageUrl(`b${stem}.tga`, chapter);
-        if (url) return { url, cleared: false };
+        if (url) return { url, cleared: false, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs,
+          ...(c.bgTransform && { bgTransform: c.bgTransform }) };
       }
       missingFile = `b${c.stems[0]}.tga`;
     }
@@ -2373,14 +2665,31 @@ export function resolveStageImage(
 /** Latest grp-layer overlay at/before position (event CGs, spotlights).
  * Merged timeline like the background: txt grp images + .bnr grp records;
  * any bak cue (txt or .bnr) or clear resets the overlay slate. */
-function stageOverlayHint(save: SaveData): string | null {
-  return resolveStageOverlay(
+export type StageOverlayState = { url: string; fadeMs?: number; cueEv?: number; cueRecordIndex?: number; backgroundChroma?: number; bgTransform?: StageImageTransform };
+
+function stageOverlayHint(
+  save: SaveData,
+  chromaBase?: SceneVfxPlayback["chromaBase"],
+): StageOverlayState | null {
+  const recs = bnrLookup?.(save.position.script) ?? null;
+  const ranges = activeExecutedRanges(save);
+  const state = resolveStageOverlayEx(
     indexedEventsBefore(save),
-    bnrLookup?.(save.position.script) ?? null,
+    recs,
     save.position.event,
     chapterOfScript(save.position.script),
-    activeExecutedRanges(save),
+    ranges,
+    bnrVersion,
   );
+  if (!state || state.cueEv === undefined) return state;
+  return {
+    ...state,
+    backgroundChroma: resolveChromaAt(
+      recs, state.cueEv, "background", ranges,
+      chromaBase ?? { background: DEFAULT_CHROMA, character: DEFAULT_CHROMA },
+      state.cueRecordIndex,
+    ),
+  };
 }
 
 export function resolveStageOverlay(
@@ -2390,7 +2699,16 @@ export function resolveStageOverlay(
   chapter: string,
   executedRanges?: readonly [number, number][],
 ): string | null {
-  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; rank: number; seq: number };
+  return resolveStageOverlayEx(txt, bnr, event, chapter, executedRanges)?.url ?? null;
+}
+
+export function resolveStageOverlayEx(
+  txt: { e: ScenarioEvent; i: number }[],
+  bnr: BnrData["recs"][string] | null | undefined,
+  event: number, chapter: string,
+  executedRanges?: readonly [number, number][], version = 1,
+): StageOverlayState | null {
+  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; fadeMs?: number; bgTransform?: StageImageTransform; rank: number; seq: number; recordIndex?: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
@@ -2399,13 +2717,15 @@ export function resolveStageOverlay(
     if (e.layer === "bak") cues.push({ ev: i, reset: true, rank: 0, seq: seq++ });
     else if (e.layer === "grp") cues.push({ ev: i, file: e.file, rank: 0, seq: seq++ });
   }
-  for (const r of bnr ?? []) {
+  for (const [recordIndex, r] of (bnr ?? []).entries()) {
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.layer === "bak" && !r.bgReuse) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++ });
+    if (r.layer === "bak" && !r.bgReuse) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++, recordIndex });
     else if (r.layer === "grp") {
-      if (r.clear) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++ });
-      else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, rank: 1, seq: seq++ });
+      if (r.clear) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++, recordIndex });
+      else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs: imageFadeMs(r, version),
+        ...(version >= 2 && r.bgTransform && { bgTransform: r.bgTransform }),
+        rank: 1, seq: seq++, recordIndex });
     }
   }
   // Same ordering as the backdrop resolver (newest ev; last statement
@@ -2422,35 +2742,56 @@ export function resolveStageOverlay(
       : (c.stems ?? []).flatMap((s) => [`v${s}.tga`, `tv${s}.tga`]);
     for (const f of files) {
       const url = imageUrl(f, chapter);
-      if (url) return url;
+      if (url) return { url, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs,
+        ...(c.bgTransform && { bgTransform: c.bgTransform }) };
     }
   }
   return null;
 }
 
-function paintOverlay(stage: HTMLElement, save: SaveData): string | null {
+function paintOverlay(
+  stage: HTMLElement,
+  save: SaveData,
+  seeking: boolean,
+  chromaBase?: SceneVfxPlayback["chromaBase"],
+): string | null {
   const prev = stage.querySelector(":scope > img.stage-ov");
-  const url = stageOverlayHint(save);
-  if (!url) {
+  const hint = stageOverlayHint(save, chromaBase);
+  if (!hint) {
     prev?.remove();
     return null;
   }
-  if (prev instanceof HTMLImageElement && prev.dataset.cur === url) return url;
+  const { url } = hint;
+  if (prev instanceof HTMLImageElement && prev.dataset.cur === url) {
+    prev.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
+    prev.dataset.cueEv = String(hint.cueEv ?? "");
+    setStageImageTransform(prev, hint.bgTransform);
+    return url;
+  }
   prev?.remove();
   const img = document.createElement("img");
   img.className = "stage-ov";
   img.dataset.cur = url;
+  img.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
+  img.dataset.cueEv = String(hint.cueEv ?? "");
+  setStageImageTransform(img, hint.bgTransform);
   img.alt = "";
-  const ms = bnrFadeAt(save) ?? 0;
+  const ms = stageTransitionMs(hint.fadeMs, seeking);
   if (ms > 0) {
     img.style.opacity = "0";
     img.style.transition = `opacity ${ms}ms`;
   }
   img.onload = () => {
-    if (img.dataset.cur === url) img.style.opacity = "1";
+    if (img.dataset.cur === url) {
+      fitStageImage(img);
+      img.style.opacity = "1";
+    }
   };
   img.src = url;
-  if (img.complete) img.style.opacity = "1";
+  if (img.complete) {
+    fitStageImage(img);
+    img.style.opacity = "1";
+  }
   stage.appendChild(img);
   return url;
 }
@@ -2459,7 +2800,143 @@ function paintOverlay(stage: HTMLElement, save: SaveData): string | null {
  * Latest cue at/before the event wins; files with no cue inherit prior BGM
  * (sustain); `missing` tracks (no file in BGM.PAKs) also sustain — the
  * player never inserts silence except on explicit stops. */
-export function bgmCueAt(save: SaveData): { kind: "play"; url: string; loopUrl?: string; track?: number; vol?: number } | { kind: "stop" } | { kind: "sustain"; vol?: number } {
+type ResolvedBgmCue =
+  | { kind: "play"; url: string; loopUrl?: string; track?: number; vol?: number; cueEv?: number; fadeMs?: number; outgoingFadeMs?: number }
+  | { kind: "stop"; cueEv?: number; fadeMs?: number }
+  | { kind: "sustain"; vol?: number; cueEv?: number; fadeMs?: number };
+
+/** Convert positive 60 Hz durations. Callers handle opcode-specific sentinel values. */
+export function logicFramesToAudioMs(frames: number | null | undefined): number | undefined {
+  return typeof frames === "number" && Number.isFinite(frames) && frames > 0
+    ? Math.round(frames * 1000 / 60)
+    : undefined;
+}
+
+export function audioCueCrossed(
+  previous: { script: string; ev: number } | null,
+  current: { script: string; ev: number },
+  cueEv: number | undefined,
+): boolean {
+  if (!previous || cueEv === undefined) return false;
+  return previous.script === current.script
+    ? cueEv > previous.ev && cueEv <= current.ev
+    : true;
+}
+
+type AudioRampValue = { gain: number; done: boolean };
+type AudioRampState = { from: number; to: number; start: number; duration: number };
+
+/** Small clock model used by the DOM scheduler and pinned independently so
+ * replacement/seek cancellations cannot let a stale RAF callback win. */
+export class AudioGainRamp {
+  private sequence = 0;
+  private state: AudioRampState | null = null;
+  private value = 0;
+
+  start(from: number, to: number, durationMs: number, nowMs: number): number {
+    const seq = ++this.sequence;
+    this.value = clamp01(from);
+    const duration = Math.max(0, durationMs);
+    if (duration === 0) {
+      this.value = clamp01(to);
+      this.state = null;
+    } else {
+      this.state = { from: this.value, to: clamp01(to), start: nowMs, duration };
+    }
+    return seq;
+  }
+
+  sample(nowMs: number, seq: number): AudioRampValue | null {
+    if (seq !== this.sequence) return null;
+    const state = this.state;
+    if (!state) return { gain: this.value, done: true };
+    const progress = Math.max(0, Math.min(1, (nowMs - state.start) / state.duration));
+    this.value = state.from + (state.to - state.from) * progress;
+    if (progress === 1) this.state = null;
+    return { gain: this.value, done: progress === 1 };
+  }
+
+  cancel(value = this.value): void {
+    this.sequence++;
+    this.state = null;
+    this.value = clamp01(value);
+  }
+
+  targets(value: number): boolean {
+    return !!this.state && Math.abs(this.state.to - clamp01(value)) < 0.000001;
+  }
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
+}
+
+const audioRamps = new WeakMap<HTMLAudioElement, AudioGainRamp>();
+const audioRampFor = (audio: HTMLAudioElement): AudioGainRamp => {
+  let ramp = audioRamps.get(audio);
+  if (!ramp) {
+    ramp = new AudioGainRamp();
+    audioRamps.set(audio, ramp);
+  }
+  return ramp;
+};
+
+const audioClockNow = (): number => typeof performance !== "undefined" ? performance.now() : Date.now();
+
+function setAudioGain(audio: HTMLAudioElement, gain: number, mix: () => number): void {
+  const ramp = audioRampFor(audio);
+  const target = clamp01(gain);
+  ramp.cancel(target);
+  delete audio.dataset.fadeTarget;
+  audio.dataset.vol = String(target);
+  audio.volume = clamp01(target * mix());
+}
+
+function fadeAudioGain(
+  audio: HTMLAudioElement,
+  targetGain: number,
+  durationMs: number,
+  mix: () => number,
+  done?: () => void,
+): void {
+  const ramp = audioRampFor(audio);
+  const target = clamp01(targetGain);
+  const current = clamp01(Number(audio.dataset.vol ?? audio.volume));
+  const start = audioClockNow();
+  const seq = ramp.start(current, target, durationMs, start);
+  if (durationMs <= 0) {
+    setAudioGain(audio, target, mix);
+    done?.();
+    return;
+  }
+  audio.dataset.fadeTarget = String(target);
+  const tick = (now: number) => {
+    const sample = ramp.sample(now, seq);
+    if (!sample) return;
+    audio.dataset.vol = String(sample.gain);
+    audio.volume = clamp01(sample.gain * mix());
+    if (sample.done) {
+      delete audio.dataset.fadeTarget;
+      done?.();
+    } else {
+      requestAnimationFrame(tick);
+    }
+  };
+  requestAnimationFrame(tick);
+}
+
+function audioRampTargets(audio: HTMLAudioElement, gain: number): boolean {
+  return audioRampFor(audio).targets(gain);
+}
+
+function audioFadeForCue(cue: { fade?: number | null; fadeMs?: number }): number | undefined {
+  if (typeof cue.fadeMs === "number") {
+    return Number.isFinite(cue.fadeMs) && cue.fadeMs > 0 ? cue.fadeMs : undefined;
+  }
+  return logicFramesToAudioMs(cue.fade);
+}
+
+export function bgmCueAt(save: SaveData): ResolvedBgmCue {
   const cues = bgmLookup?.(save.position.script);
   if (!cues || cues.length === 0) return { kind: "sustain" };
   const ch = chapterOfScript(save.position.script);
@@ -2490,47 +2967,56 @@ export function bgmCueAt(save: SaveData): { kind: "play"; url: string; loopUrl?:
  * without `track`/`stop`) update the effective track volume (`0..255`); a
  * subsequent play cue resets volume to its own `vol ?? 255`. */
 export function resolveBgmCue(
-  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean }[],
+  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean; fade?: number | null; fadeMs?: number }[],
   event: number,
   resolve: (track: number) => { url: string; loopUrl?: string } | null,
   executedRanges?: readonly [number, number][],
-): { kind: "play"; url: string; loopUrl?: string; vol?: number } | { kind: "stop" } | { kind: "sustain"; vol?: number } {
+): ResolvedBgmCue {
   let pending: { kind: "play"; url: string; loopUrl?: string } | { kind: "stop" } | null = null;
+  let transition: { cueEv?: number; fadeMs?: number; outgoingFadeMs?: number } = {};
   let vol: number | undefined;
   for (const c of cues) {
     if (c.ev > event) break;
     if (!cueInExecutedRanges(executedRanges, c.ev, event)) continue;
     if (c.stop) {
       pending = { kind: "stop" };
+      const fadeMs = audioFadeForCue(c);
+      transition = fadeMs !== undefined ? { cueEv: c.ev, fadeMs } : {};
       vol = undefined;
     } else if (c.track !== undefined && !c.missing) {
       const r = resolve(c.track);
       if (r) {
         pending = { kind: "play", ...r };
+        const fadeMs = audioFadeForCue(c);
+        transition = c.fade === -2
+          ? { cueEv: c.ev, outgoingFadeMs: 250 }
+          : fadeMs !== undefined ? { cueEv: c.ev, fadeMs } : {};
         vol = c.vol !== undefined ? Math.max(0, Math.min(255, c.vol)) : 255;
       }
     } else if (c.track === undefined && c.vol !== undefined) {
       if (pending?.kind !== "stop") {
         vol = Math.max(0, Math.min(255, c.vol));
+        const fadeMs = audioFadeForCue(c);
+        transition = fadeMs !== undefined ? { cueEv: c.ev, fadeMs } : {};
       }
     }
   }
-  const volProp = vol !== undefined && vol !== 255 ? { vol } : {};
-  if (!pending) return { kind: "sustain", ...volProp };
-  if (pending.kind === "stop") return pending;
-  return { ...pending, ...volProp };
+  const volProp = vol !== undefined && (vol !== 255 || !pending) ? { vol } : {};
+  if (!pending) return { kind: "sustain", ...volProp, ...transition };
+  if (pending.kind === "stop") return { kind: "stop", ...transition };
+  return { ...pending, ...volProp, ...transition };
 }
 
 /** Pure BGM timeline resolver (DOM-free; test-pinned).
  * Latest cue at/before `event` wins; stops silence; missing tracks and
  * unresolvable files sustain previous BGM (never silence for a play cue). */
 export function resolveBgmTimeline(
-  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean }[],
+  cues: { ev: number; track?: number; stop?: boolean; vol?: number; missing?: boolean; fade?: number | null; fadeMs?: number }[],
   event: number,
   resolve: (track: number) => string | null,
   executedRanges?: readonly [number, number][],
 ): { kind: "play"; url: string; vol?: number } | { kind: "stop" } | { kind: "sustain"; vol?: number } {
-  return resolveBgmCue(
+  const cue = resolveBgmCue(
     cues,
     event,
     (t) => {
@@ -2539,6 +3025,9 @@ export function resolveBgmTimeline(
     },
     executedRanges,
   );
+  if (cue.kind === "stop") return { kind: "stop" };
+  if (cue.kind === "sustain") return { kind: "sustain", ...(cue.vol !== undefined ? { vol: cue.vol } : {}) };
+  return { kind: "play", url: cue.url, ...(cue.vol !== undefined ? { vol: cue.vol } : {}) };
 }
 
 type BgmLookup = (script: string) => BgmData["cues"][string] | undefined;
@@ -2547,21 +3036,19 @@ export function setBgmLookup(fn: BgmLookup | null): void {
   bgmLookup = fn;
 }
 
-function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
-  const audio = document.getElementById("bgm") as HTMLAudioElement | null;
-  if (!audio) return;
-  applyBgmVolume(bgmVol);
-  // A film or a menu owns the mix right now: track state, make no sound.
-  // `movieNext` covers the frame before a movie opens (the render that
-  // paints `ev.t === "movie"`): starting the previous scene's cue there
-  // made back-to-back films flicker stale BGM for one frame.
-  if (audioSuspended || moviePlaying() || movieNext) {
-    audio.pause();
-    return;
-  }
-  // Loop pairs (engine strings _a/_b): play the intro once, then loop the
-  // body. `data-cue` is the cue identity (so an already-advanced A->B pair
-  // is not restarted); `data-cur` is the file actually loaded.
+/** Resolve a cue's effective volume, preserving the saved gain on sustain. */
+export function bgmTrackVolume(
+  cue: { kind: "play" | "stop" | "sustain"; vol?: number },
+  bgm: SaveData["bgm"],
+): number {
+  return cue.kind === "stop" ? 255 :
+    cue.kind === "play" ? (cue.vol ?? 255) : (cue.vol ?? bgm?.vol ?? 255);
+}
+
+let bgmMixLevel = 1;
+let bgmOutgoing: HTMLAudioElement | null = null;
+
+function installBgmEnded(audio: HTMLAudioElement): void {
   audio.onended = () => {
     const loop = audio.dataset.loopUrl;
     if (loop && audio.dataset.cur !== loop) {
@@ -2571,24 +3058,101 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
       audio.play().catch(() => undefined);
     }
   };
-  const start = (url: string, loopUrl?: string) => {
-    audio.dataset.cue = url;
-    audio.dataset.cur = url;
-    audio.dataset.loopUrl = loopUrl ?? "";
-    audio.loop = !loopUrl || loopUrl === url;
-    audio.src = url;
-    audio.play().catch(() => undefined);
+}
+
+function releaseBgmAudio(audio: HTMLAudioElement): void {
+  setAudioGain(audio, 0, () => bgmMixLevel);
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.loop = false;
+  audio.onended = null;
+  delete audio.dataset.cue;
+  delete audio.dataset.cur;
+  delete audio.dataset.loopUrl;
+  delete audio.dataset.lastBgmTransition;
+  delete audio.dataset.fadeId;
+  delete audio.dataset.stopCue;
+  delete audio.dataset.wasPlaying;
+}
+
+function releaseBgmOutgoing(): void {
+  const outgoing = bgmOutgoing;
+  bgmOutgoing = null;
+  if (outgoing) releaseBgmAudio(outgoing);
+}
+
+function fadeBgmAudio(
+  audio: HTMLAudioElement,
+  target: number,
+  durationMs: number,
+  identity: string,
+  done?: () => void,
+): void {
+  audio.dataset.lastBgmTransition = identity;
+  audio.dataset.fadeId = identity;
+  fadeAudioGain(audio, target, durationMs, () => bgmMixLevel, () => {
+    if (audio.dataset.fadeId === identity) delete audio.dataset.fadeId;
+    done?.();
+  });
+}
+
+function startBgmOutgoing(audio: HTMLAudioElement, durationMs: number): void {
+  releaseBgmOutgoing();
+  const source = audio.currentSrc || audio.getAttribute("src");
+  if (!source || audio.paused || Number(audio.dataset.vol ?? 0) <= 0) return;
+  const outgoing = document.createElement("audio");
+  outgoing.preload = "auto";
+  outgoing.src = source;
+  outgoing.loop = audio.loop;
+  outgoing.dataset.cue = audio.dataset.cue ?? source;
+  outgoing.dataset.cur = audio.dataset.cur ?? source;
+  outgoing.dataset.loopUrl = audio.dataset.loopUrl ?? "";
+  outgoing.dataset.vol = audio.dataset.vol ?? "1";
+  installBgmEnded(outgoing);
+  const position = audio.currentTime;
+  const seekClone = () => {
+    try { outgoing.currentTime = position; } catch { /* metadata may not be ready */ }
   };
-  const stop = () => {
-    delete audio.dataset.vol;
-    if (!audio.dataset.cue) return;
-    delete audio.dataset.cue;
-    delete audio.dataset.cur;
-    delete audio.dataset.loopUrl;
-    audio.loop = false;
+  outgoing.addEventListener("loadedmetadata", seekClone, { once: true });
+  seekClone();
+  outgoing.volume = clamp01(Number(outgoing.dataset.vol) * bgmMixLevel);
+  bgmOutgoing = outgoing;
+  outgoing.play().catch(() => undefined);
+  fadeBgmAudio(outgoing, 0, durationMs, `out:${audio.dataset.lastBgmTransition ?? source}`, () => {
+    if (bgmOutgoing === outgoing) releaseBgmOutgoing();
+  });
+}
+
+function setBgmGainForCue(
+  audio: HTMLAudioElement,
+  target: number,
+  fadeMs: number | undefined,
+  identity: string | undefined,
+  allowTransition: boolean,
+): void {
+  const normalized = clamp01(target);
+  const eligible = allowTransition && identity !== undefined && fadeMs !== undefined;
+  if (eligible && audio.dataset.lastBgmTransition !== identity) {
+    fadeBgmAudio(audio, normalized, fadeMs, identity);
+    return;
+  }
+  if (audioRampTargets(audio, normalized) &&
+      (identity === undefined || audio.dataset.lastBgmTransition === identity)) return;
+  if (eligible && identity) audio.dataset.lastBgmTransition = identity;
+  setAudioGain(audio, normalized, () => bgmMixLevel);
+}
+
+function paintBgm(save: SaveData, bgmVol: number): void {
+  const audio = document.getElementById("bgm") as HTMLAudioElement | null;
+  if (!audio) return;
+  applyBgmVolume(bgmVol);
+  // Menus suspend BGM; movies leave it playing.
+  if (audioSuspended) {
     audio.pause();
-    audio.removeAttribute("src");
-  };
+    bgmOutgoing?.pause();
+    return;
+  }
+  installBgmEnded(audio);
   const trackParts = (track: number) => {
     const ch = chapterOfScript(save.position.script);
     const intro = bgmIntroUrl(track, ch);
@@ -2601,35 +3165,100 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
   };
   const cue0 = bgmCueAt(save);
   let cue = cue0;
-  const trackVol = cue.kind === "stop" ? 255 : (cue.vol ?? 255);
+  const previous = bgmCursor;
+  const rewound = previous?.script === save.position.script && previous.ev > save.position.event;
+  if (rewound) {
+    releaseBgmOutgoing();
+    setAudioGain(audio, Number(audio.dataset.vol ?? 1), () => bgmMixLevel);
+    delete audio.dataset.lastBgmTransition;
+    delete audio.dataset.fadeId;
+    delete audio.dataset.stopCue;
+  }
+  const trackVol = bgmTrackVolume(cue, save.bgm);
   const trackScale = Math.max(0, Math.min(255, trackVol)) / 255;
-  audio.dataset.vol = String(trackScale);
-  audio.volume = Math.max(0, Math.min(1, bgmVol * trackScale));
+  const cueCrossed = audioCueCrossed(previous,
+    { script: save.position.script, ev: save.position.event }, cue.cueEv);
+  const transitionId = cue.cueEv === undefined ? undefined :
+    `${save.position.script}:${cue.cueEv}:${cue.kind}:${cue.kind === "play" ? cue.track ?? "" : ""}:${cue.kind === "stop" ? "" : cue.vol ?? ""}`;
   if (cue.kind === "sustain") {
     // The engine inherits BGM across files. On a fresh page / save load the
     // audio element has no state, and after jumping to another script it may
     // still hold an unrelated track; reconcile it with the save's last track
     // (undefined = legacy save, null = explicit stop).
-    if (save.bgm === null) {
-      stop();
+    if (save.bgm === null && !(audio.dataset.stopCue && audioRampTargets(audio, 0))) {
+      releaseBgmOutgoing();
+      releaseBgmAudio(audio);
     } else if (save.bgm && typeof save.bgm.track === "number") {
       const target = trackParts(save.bgm.track);
-      if (target && audio.dataset.cue !== target.url) {
-        cue = { kind: "play", track: save.bgm.track, ...target, ...(cue.vol !== undefined ? { vol: cue.vol } : {}) };
+      if (target && (audio.dataset.cue !== target.url || audio.dataset.stopCue)) {
+        releaseBgmOutgoing();
+        setAudioGain(audio, (save.bgm.vol ?? 255) / 255, () => bgmMixLevel);
+        audio.dataset.cue = target.url;
+        audio.dataset.cur = target.url;
+        audio.dataset.loopUrl = target.loopUrl ?? "";
+        delete audio.dataset.stopCue;
+        audio.loop = !target.loopUrl || target.loopUrl === target.url;
+        audio.src = target.url;
+        installBgmEnded(audio);
+        audio.play().catch(() => undefined);
+        cue = { ...cue, kind: "play", track: save.bgm.track, ...target };
       }
     }
   }
   if (cue.kind === "play") {
-    if (audio.dataset.cue !== cue.url) start(cue.url, cue.loopUrl);
-    if (cue.track !== undefined && save.bgm?.track !== cue.track) {
-      save.bgm = { track: cue.track };
-      writeAutosave(getBrowserStorage(), save);
+    const fadeMs = cueCrossed ? cue.fadeMs : undefined;
+    if (audio.dataset.cue !== cue.url || audio.dataset.stopCue) {
+      const outgoingFadeMs = cueCrossed ? cue.outgoingFadeMs ?? fadeMs : undefined;
+      if (outgoingFadeMs !== undefined && !audio.dataset.stopCue) startBgmOutgoing(audio, outgoingFadeMs);
+      else releaseBgmOutgoing();
+      setAudioGain(audio, fadeMs !== undefined ? 0 : trackScale, () => bgmMixLevel);
+      audio.dataset.cue = cue.url;
+      audio.dataset.cur = cue.url;
+      audio.dataset.loopUrl = cue.loopUrl ?? "";
+      delete audio.dataset.stopCue;
+      audio.loop = !cue.loopUrl || cue.loopUrl === cue.url;
+      audio.src = cue.url;
+      installBgmEnded(audio);
+      audio.play().catch(() => undefined);
+      if (fadeMs !== undefined && transitionId) {
+        // The new track fades up while the outgoing slot fades down.
+        fadeBgmAudio(audio, trackScale, fadeMs, transitionId);
+      }
+    } else {
+      setBgmGainForCue(audio, trackScale, fadeMs, transitionId, cueCrossed);
+    }
+    if (cue.track !== undefined && (save.bgm?.track !== cue.track || (save.bgm?.vol ?? 255) !== trackVol)) {
+      save.bgm = { track: cue.track, ...(trackVol !== 255 ? { vol: trackVol } : {}) };
+      persistAutosave(save);
+    }
+  } else if (cue.kind === "sustain" && save.bgm) {
+    if (cue.vol !== undefined && (save.bgm.vol ?? 255) !== trackVol) {
+      save.bgm = { track: save.bgm.track, ...(trackVol !== 255 ? { vol: trackVol } : {}) };
+      persistAutosave(save);
+    }
+    const target = trackParts(save.bgm.track);
+    if (target && audio.dataset.cue === target.url) {
+      setBgmGainForCue(audio, trackScale,
+        cue.vol !== undefined ? cue.fadeMs : undefined,
+        transitionId, cueCrossed);
     }
   } else if (cue.kind === "stop") {
-    stop();
+    const identity = transitionId ?? `${save.position.script}:${save.position.event}:stop`;
+    if (audio.dataset.stopCue === identity && audioRampTargets(audio, 0)) {
+      // Continue the stop after the reader advances beyond its cue event.
+    } else if (cueCrossed && cue.fadeMs !== undefined && audio.dataset.cue &&
+               audio.dataset.lastBgmTransition !== identity) {
+      audio.dataset.stopCue = identity;
+      fadeBgmAudio(audio, 0, cue.fadeMs, identity, () => {
+        if (audio.dataset.stopCue === identity) releaseBgmAudio(audio);
+      });
+    } else {
+      releaseBgmOutgoing();
+      releaseBgmAudio(audio);
+    }
     if (save.bgm !== null) {
       save.bgm = null;
-      writeAutosave(getBrowserStorage(), save);
+      persistAutosave(save);
     }
   }
   // sustain: leave the current track playing (engine inherits BGM across
@@ -2640,39 +3269,12 @@ function paintBgm(save: SaveData, bgmVol: number, movieNext = false): void {
   // every render — the next advance is a user gesture and starts the track
   // instead of leaving the session silent forever.
   if (audio.dataset.cur && audio.paused) {
-    if (!audioSuspended && !moviePlaying()) audio.play().catch(() => undefined);
+    if (!audioSuspended) audio.play().catch(() => undefined);
   }
-}
-
-/** Backdrop fade duration from high-confidence .bnr fade records.
- * Capped: a wrong semantic here must degrade to a slightly-off fade, never
- * a stuck stage. No record -> default CSS duration. */
-export function bnrFadeAt(save: SaveData): number | null {
-  const recs = bnrLookup?.(save.position.script);
-  if (!recs) return null;
-  return resolveFade(recs, save.position.event, activeExecutedRanges(save));
-}
-
-/** Pure fade resolver (DOM-free; test-pinned). */
-export function resolveFade(
-  recs: { ev: number; fadeMs?: number; fade?: number | null; stems?: string[]; clear?: boolean; se?: number[]; cam?: unknown; conf: string }[],
-  event: number,
-  executedRanges?: readonly [number, number][],
-): number | null {
-  const cap = (v: number) => Math.max(0, Math.min(2000, v));
-  let pending: number | null = null;
-  for (const r of recs) {
-    if (r.ev > event || r.conf !== "high") continue;
-    if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.fadeMs) {
-      pending = cap(r.fadeMs);
-    } else if (r.stems?.length || r.clear) {
-      // An image change carries its own transition (or the default when 0).
-      pending = r.fade ? cap(r.fade) : null;
-    }
-    // se/cam-only recs are not visual timing: ignored, never reset.
+  if (bgmOutgoing?.paused && !audioSuspended && bgmOutgoing.src) {
+    bgmOutgoing.play().catch(() => undefined);
   }
-  return pending;
+  bgmCursor = { script: save.position.script, ev: save.position.event };
 }
 
 /** Fire-and-forget high-confidence SE triggers (data/bnr.json).
@@ -2716,10 +3318,24 @@ export function resolveSeRec(
   return null;
 }
 
+/** Reconstructing a saved position must not replay its historical transition. */
+export function stageTransitionMs(fadeMs: number | undefined, seeking: boolean): number {
+  return seeking ? 0 : fadeMs ?? 0;
+}
+
+/** Version 1 image timing fields were native frames; version 2 uses ms. */
+export function imageFadeMs(r: { fade?: number | null; fadeMs?: number }, version: number): number | undefined {
+  const value = version >= 2 ? r.fadeMs : (r.fade ?? r.fadeMs);
+  if (value == null || !Number.isFinite(value)) return undefined;
+  return Math.max(0, Math.min(60_000, Math.round(value * (version >= 2 ? 1 : 1000 / 60))));
+}
+
+let bnrVersion = 1;
 type BnrLookup = (script: string) => BnrData["recs"][string] | undefined;
 let bnrLookup: BnrLookup | null = null;
-export function setBnrLookup(fn: BnrLookup | null): void {
+export function setBnrLookup(fn: BnrLookup | null, version = 1): void {
   bnrLookup = fn;
+  bnrVersion = version;
 }
 
 // Last position whose SEs have fired. A render only fires the events
@@ -2727,10 +3343,20 @@ export function setBnrLookup(fn: BnrLookup | null): void {
 // backlog, settings) must not replay its sound, while stepping over skipped
 // directive events must still fire theirs.
 let seCursor: { script: string; ev: number } | null = null;
+let seGeneration = 0;
+const extraSe = new Set<HTMLAudioElement>();
+function stopOrdinarySe(): void {
+  seGeneration++;
+  for (const audio of extraSe) audio.pause();
+  extraSe.clear();
+  (document.getElementById("se") as HTMLAudioElement | null)?.pause();
+}
 
 function playSeUrl(url: string, volume: number, captionId?: number): void {
   const level = Math.max(0, Math.min(1, volume));
+  const generation = seGeneration;
   const start = (src: string) => {
+    if (generation !== seGeneration) return;
     const audio = document.getElementById("se") as HTMLAudioElement | null;
     if (!audio) return;
     if (!audio.paused) {
@@ -2738,7 +3364,9 @@ function playSeUrl(url: string, volume: number, captionId?: number): void {
       // first and play overlaps on a transient element instead of cutting.
       const extra = new Audio(src);
       extra.volume = level;
-      extra.play().catch(() => undefined);
+      extraSe.add(extra);
+      extra.onended = () => extraSe.delete(extra);
+      extra.play().catch(() => extraSe.delete(extra));
       return;
     }
     audio.volume = level;
@@ -2779,7 +3407,7 @@ function fireSe(save: SaveData, seVol = 0.765): void {
 
 /** Pure ambient-channel resolvers (DOM-free; test-pinned). Only
  * high-confidence records drive playback (docs/QA.md). */
-export interface AmbCue { se: number; ch: number; vol: number; loop: boolean }
+export interface AmbCue { se: number; ch: number; vol: number; loop: boolean; fadeMs?: number }
 export function resolveAmbCue(
   recs: { ev: number; amb?: AmbCue; ambStop?: number; conf: string }[],
   event: number,
@@ -2808,56 +3436,68 @@ export function resolveAmbStop(
  * those 114+ same-event cases. */
 export type AmbChannelEvent =
   | { kind: "play"; cue: AmbCue }
-  | { kind: "stop"; ch: number };
+  | { kind: "stop"; ch: number; fadeMs?: number }
+  | { kind: "volume"; ch: number; vol: number; fadeMs?: number };
+
+type AmbientRecord = { ev: number; amb?: AmbCue; ambPrepare?: AmbCue;
+  ambStart?: { ch: number; vol: number; loop: boolean; fadeMs?: number };
+  ambStop?: number; ambStopFadeMs?: number;
+  ambVol?: { ch: number; vol: number; fadeMs?: number }; conf: string };
 
 export function resolveAmbientEvents(
-  recs: { ev: number; amb?: AmbCue; ambStop?: number; conf: string }[],
-  from: number,
-  to: number,
+  recs: AmbientRecord[], from: number, to: number,
   executedRanges?: readonly [number, number][],
 ): AmbChannelEvent[] {
   const out: AmbChannelEvent[] = [];
-  const ordered = [...recs].sort((a, b) => a.ev - b.ev);
-  for (const r of ordered) {
-    if (r.conf !== "high") continue;
-    if (!cueInExecutedRanges(executedRanges, r.ev, to)) continue;
-    if (!(r.ev > from && r.ev <= to)) continue;
-    if (r.amb) out.push({ kind: "play", cue: r.amb });
-    else if (r.ambStop !== undefined) out.push({ kind: "stop", ch: r.ambStop });
+  const prepared = new Map<number, AmbCue>();
+  for (const r of [...recs].sort((a, b) => a.ev - b.ev)) {
+    if (r.ev > to) break;
+    if (r.conf !== "high" || !cueInExecutedRanges(executedRanges, r.ev, to)) continue;
+    let action: AmbChannelEvent | undefined;
+    if (r.ambPrepare) {
+      prepared.set(r.ambPrepare.ch, r.ambPrepare);
+      action = { kind: "stop", ch: r.ambPrepare.ch };
+    } else if (r.ambStart) {
+      const cue = prepared.get(r.ambStart.ch);
+      prepared.delete(r.ambStart.ch);
+      // A start has no sound of its own. Reject an absent handle or loop
+      // mismatch instead of playing an unrelated sound.
+      if (cue && cue.loop === r.ambStart.loop)
+        action = { kind: "play", cue: { ...cue, vol: r.ambStart.vol,
+          ...(r.ambStart.fadeMs !== undefined ? { fadeMs: r.ambStart.fadeMs } : {}) } };
+    } else if (r.amb) {
+      prepared.delete(r.amb.ch);
+      action = { kind: "play", cue: r.amb };
+    } else if (r.ambStop !== undefined) {
+      prepared.delete(r.ambStop);
+      action = { kind: "stop", ch: r.ambStop,
+        ...(r.ambStopFadeMs !== undefined ? { fadeMs: r.ambStopFadeMs } : {}) };
+    } else if (r.ambVol) action = { kind: "volume", ...r.ambVol };
+    if (action && r.ev > from) out.push(action);
   }
   return out;
 }
 
-/** Last persistent (looping) state per ambient channel at/before an event.
- *
- * Only loop=1 cues persist: one-shots are fired by resolveAmbientEvents.
- * A one-shot still claims the engine channel and ends up free, so it clears
- * a previously looping cue on the same channel instead of leaving it alive.
- * A per-event lookup (the old resolveAmbCue/resolveAmbStop pair) loses cues
- * whenever the reader steps over directive events (skipLatches) and starts
- * silent after loading a save mid-scene. The engine keeps channel state, so
- * the player resolves the same lifetime: replay every cue up to the event
- * in statement order, last write per channel wins. */
+/** Resolve persistent loops, including prepared channels started later. */
 export type AmbTimelineEntry = { kind: "play"; cue: AmbCue };
-
 export function resolveAmbientTimeline(
-  recs: { ev: number; amb?: AmbCue; ambStop?: number; ambVol?: { ch: number; vol: number }; conf: string }[],
-  event: number,
+  recs: AmbientRecord[], event: number,
   executedRanges?: readonly [number, number][],
 ): Map<number, AmbTimelineEntry> {
   const out = new Map<number, AmbTimelineEntry>();
-  const ordered = [...recs].sort((a, b) => a.ev - b.ev);
-  for (const r of ordered) {
-    if (r.conf !== "high" || r.ev > event) continue;
-    if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.amb) {
-      if (r.amb.loop) out.set(r.amb.ch, { kind: "play", cue: r.amb });
-      else out.delete(r.amb.ch);
-    } else if (r.ambStop !== undefined) {
-      out.delete(r.ambStop);
-    } else if (r.ambVol) {
-      const cur = out.get(r.ambVol.ch);
-      if (cur) out.set(r.ambVol.ch, { kind: "play", cue: { ...cur.cue, vol: r.ambVol.vol } });
+  for (const action of resolveAmbientEvents(recs, -1, event, executedRanges)) {
+    if (action.kind === "play") {
+      if (action.cue.loop) out.set(action.cue.ch, { kind: "play", cue: action.cue });
+      else out.delete(action.cue.ch);
+    } else if (action.kind === "stop") out.delete(action.ch);
+    else {
+      const cur = out.get(action.ch);
+      if (cur) {
+        const cue = { ...cur.cue, vol: action.vol };
+        // Timeline reconstruction is settled state; do not replay a past ramp.
+        delete cue.fadeMs;
+        out.set(action.ch, { kind: "play", cue });
+      }
     }
   }
   return out;
@@ -2869,28 +3509,99 @@ export function resolveAmbientTimeline(
 // channel was playing and a finished one-shot frees it. A script switch cuts
 // every channel (engine channel state does not carry across scripts).
 const ambEls = new Map<number, HTMLAudioElement>();
+const ambSeq = new Map<number, number>();
 const oneShotEls = new Map<number, HTMLAudioElement>();
 const oneShotSeq = new Map<number, number>();
+const pendingOneShotGains = new Map<number, { from: number; target: number; fadeMs: number }>();
 let ambScript: string | null = null;
+let seMixLevel = 0.765;
+
+export function nextAudioSequence(sequences: Map<number, number>, channel: number): number {
+  const next = (sequences.get(channel) ?? 0) + 1;
+  sequences.set(channel, next);
+  return next;
+}
+
+export function audioSequenceIsCurrent(
+  sequences: Map<number, number>, channel: number, sequence: number,
+): boolean {
+  return (sequences.get(channel) ?? 0) === sequence;
+}
+
+function setAmbientGain(audio: HTMLAudioElement, gain: number, fadeMs?: number): void {
+  if (fadeMs !== undefined && fadeMs > 0) fadeAudioGain(audio, gain, fadeMs, () => seMixLevel);
+  else setAudioGain(audio, gain, () => seMixLevel);
+  delete audio.dataset.stopAfterFade;
+}
+
+export function setOneShotChannelGain(ch: number, vol: number, fadeMs = 0): boolean {
+  const pending = pendingOneShotGains.get(ch);
+  const target = vol / 255;
+  if (pending) {
+    pending.target = target;
+    pending.fadeMs = fadeMs;
+    if (fadeMs <= 0) pending.from = target;
+    return true;
+  }
+  const audio = oneShotEls.get(ch);
+  if (!audio?.dataset.cur) return false;
+  setAmbientGain(audio, target, fadeMs);
+  return true;
+}
 
 function stopAmbChannel(ch: number): void {
+  nextAudioSequence(ambSeq, ch);
   const a = ambEls.get(ch);
   if (a) {
+    setAudioGain(a, 0, () => seMixLevel);
     clearCaptionForAudio(a);
     a.pause();
     a.removeAttribute("src");
     delete a.dataset.cur;
+    delete a.dataset.stopAfterFade;
+    delete a.dataset.pendingGain;
+    delete a.dataset.pendingFadeMs;
+    delete a.dataset.wasPlaying;
   }
 }
 
 function stopOneShotChannel(ch: number): void {
-  oneShotSeq.set(ch, (oneShotSeq.get(ch) ?? 0) + 1);
+  nextAudioSequence(oneShotSeq, ch);
+  pendingOneShotGains.delete(ch);
   const a = oneShotEls.get(ch);
   if (a) {
+    setAudioGain(a, 0, () => seMixLevel);
     clearCaptionForAudio(a);
     a.pause();
     a.removeAttribute("src");
+    delete a.dataset.cur;
+    delete a.dataset.stopAfterFade;
   }
+}
+
+function fadeStopAmbChannel(ch: number, fadeMs: number): void {
+  const looping = ambEls.get(ch);
+  if (looping?.dataset.cur) {
+    const seq = ambSeq.get(ch) ?? 0;
+    looping.dataset.stopAfterFade = "1";
+    fadeAudioGain(looping, 0, fadeMs, () => seMixLevel, () => {
+      if (audioSequenceIsCurrent(ambSeq, ch, seq) && ambEls.get(ch) === looping) stopAmbChannel(ch);
+    });
+    return;
+  }
+  const oneShot = oneShotEls.get(ch);
+  if (oneShot?.dataset.cur) {
+    const seq = oneShotSeq.get(ch) ?? 0;
+    oneShot.dataset.stopAfterFade = "1";
+    fadeAudioGain(oneShot, 0, fadeMs, () => seMixLevel, () => {
+      if (audioSequenceIsCurrent(oneShotSeq, ch, seq) && oneShotEls.get(ch) === oneShot) stopOneShotChannel(ch);
+    });
+    return;
+  }
+  // A not-yet-resolved asset has no audible channel to fade; invalidate its
+  // pending promise so it cannot start after this end command.
+  stopAmbChannel(ch);
+  stopOneShotChannel(ch);
 }
 
 function stopAllAmb(): void {
@@ -2909,12 +3620,17 @@ function stopAllOneShots(): void {
 /** Play a one-shot channel cue, replacing whatever the channel played.
  * The resolved blob may arrive after the story moved on; the per-channel
  * sequence makes that stale result a no-op. */
-function playChannelOneShot(cue: AmbCue, url: string, seVol = 0.765): void {
+export function playChannelOneShot(cue: AmbCue, url: string): void {
   const ch = cue.ch;
   stopOneShotChannel(ch);
-  const seq = oneShotSeq.get(ch) ?? 0;
+  const seq = nextAudioSequence(oneShotSeq, ch);
+  const fadeMs = cue.fadeMs ?? 0;
+  const target = cue.vol / 255;
+  const gain = { from: fadeMs > 0 ? 0 : target, target, fadeMs };
+  pendingOneShotGains.set(ch, gain);
   const start = (src: string) => {
-    if ((oneShotSeq.get(ch) ?? 0) !== seq) return;
+    if (!audioSequenceIsCurrent(oneShotSeq, ch, seq)) return;
+    pendingOneShotGains.delete(ch);
     let a = oneShotEls.get(ch);
     if (!a) {
       a = document.createElement("audio");
@@ -2923,13 +3639,14 @@ function playChannelOneShot(cue: AmbCue, url: string, seVol = 0.765): void {
     }
     a.pause();
     a.loop = false;
-    a.dataset.vol = String(cue.vol / 255);
-    a.volume = Math.max(0, Math.min(1, (cue.vol / 255) * seVol));
+    setAudioGain(a, gain.from, () => seMixLevel);
+    a.dataset.cur = url;
     a.src = src;
     const cues = seCaptionCues(currentCaptions, cue.se);
     if (cues) showCaption(a, cues);
     else clearCaptionForAudio(a);
     a.play().catch(() => undefined);
+    if (gain.fadeMs > 0) fadeAudioGain(a, gain.target, gain.fadeMs, () => seMixLevel);
   };
   if (!url.includes("#")) {
     start(url);
@@ -2937,6 +3654,7 @@ function playChannelOneShot(cue: AmbCue, url: string, seVol = 0.765): void {
   }
   void resolveAudioUrl(url).then((resolved) => {
     if (resolved) start(resolved);
+    else if (audioSequenceIsCurrent(oneShotSeq, ch, seq)) pendingOneShotGains.delete(ch);
   });
 }
 
@@ -2948,16 +3666,39 @@ let ambCursor: { script: string; ev: number } | null = null;
 export function resetAudioCursors(): void {
   seCursor = null;
   ambCursor = null;
+  bgmCursor = null;
+  releaseBgmOutgoing();
+  const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
+  if (bgm) {
+    setAudioGain(bgm, Number(bgm.dataset.vol ?? 1), () => bgmMixLevel);
+    delete bgm.dataset.lastBgmTransition;
+    delete bgm.dataset.stopCue;
+  }
   // A save load/new game starts a different channel scene: never leave the
   // previous scene's ambience or a one-shot ringing under it. updateAmbient
   // rebuilds the loops from the loaded position.
   stopAllAmb();
   stopAllOneShots();
   ambScript = null;
-  (document.getElementById("se") as HTMLAudioElement | null)?.pause();
+  stopOrdinarySe();
 }
 
-function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
+/** Drop effects cleared by the latest executed movie, including on save load. */
+export function effectsAfterMovie<T extends { ev: number }>(
+  recs: T[],
+  events: ScenarioEvent[] | undefined,
+  event: number,
+  ranges?: readonly [number, number][],
+): T[] {
+  let afterMovie = -1;
+  for (let i = 0; events && i < event; i++) {
+    if (events[i]?.t === "movie" && cueInExecutedRanges(ranges, i, event)) afterMovie = i;
+  }
+  return recs.filter(r => r.ev > afterMovie);
+}
+
+function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?: ScenarioEvent[]): void {
+  seMixLevel = Math.max(0, Math.min(1, seVol));
   if (audioSuspended || moviePlaying() || movieNext) {
     for (const a of ambElsPlaying()) if (!a.paused) a.pause();
     return;
@@ -2972,23 +3713,46 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
   const script = save.position.script;
   const ev = save.position.event;
   const ch = chapterOfScript(script);
+  const ranges = activeExecutedRanges(save);
+  const effectRecs = effectsAfterMovie(recs, events, ev, ranges);
   const prev = ambCursor;
   const sameEvent = prev !== null && prev.script === script && prev.ev === ev;
+  const rewound = prev?.script === script && prev.ev > ev;
+  const startFadeByChannel = new Map<number, number | undefined>();
   if (!sameEvent) {
+    if (rewound) stopAllOneShots();
     // Forward inside one script: fire the crossed range. First render /
     // save load / backward seek: fire only the current event.
     const from = prev && prev.script === script && ev > prev.ev ? prev.ev : ev - 1;
-    for (const item of resolveAmbientEvents(recs, from, ev, activeExecutedRanges(save))) {
+    for (const item of resolveAmbientEvents(effectRecs, from, ev, ranges)) {
       if (item.kind === "stop") {
-        stopAmbChannel(item.ch);
-        stopOneShotChannel(item.ch);
+        if (!rewound && item.fadeMs !== undefined && item.fadeMs > 0) {
+          fadeStopAmbChannel(item.ch, item.fadeMs);
+        } else {
+          stopAmbChannel(item.ch);
+          stopOneShotChannel(item.ch);
+        }
         continue;
       }
-      const cue = item.cue;
+      if (item.kind === "volume") {
+        const fadeMs = rewound ? undefined : item.fadeMs;
+        if (fadeMs !== undefined) startFadeByChannel.set(item.ch, fadeMs);
+        if (!setOneShotChannelGain(item.ch, item.vol, fadeMs)) {
+          const a = ambEls.get(item.ch);
+          if (a?.dataset.pendingGain !== undefined) {
+            a.dataset.pendingGain = String(item.vol / 255);
+            a.dataset.pendingFadeMs = String(fadeMs ?? 0);
+          } else if (a?.dataset.cur) setAmbientGain(a, item.vol / 255, fadeMs);
+        }
+        continue;
+      }
+      const cue = rewound ? { ...item.cue, fadeMs: undefined } : item.cue;
       // A loop is started by the persistent timeline below; it still claims
       // the channel now, so a one-shot that is resolving must be cancelled.
       if (cue.loop) {
         stopOneShotChannel(cue.ch);
+        stopAmbChannel(cue.ch);
+        startFadeByChannel.set(cue.ch, cue.fadeMs);
         continue;
       }
       const url = seUrl(cue.se, ch);
@@ -3000,16 +3764,21 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
         stopOneShotChannel(cue.ch);
         continue;
       }
-      playChannelOneShot(cue, url, seVol);
+      playChannelOneShot(cue, url);
     }
     ambCursor = { script, ev };
   }
-  const timeline = resolveAmbientTimeline(recs, ev, activeExecutedRanges(save));
+  // A crossed movie clears effect channels, including after loading a save.
+  const timeline = resolveAmbientTimeline(effectRecs, ev, ranges);
   // A backward seek/load may land before a channel's cue: anything the
   // timeline does not keep alive must stop (engine channel state is
   // positional, not "whatever was playing last").
   for (const activeCh of [...ambEls.keys()]) {
-    if (!timeline.has(activeCh)) stopAmbChannel(activeCh);
+    if (!timeline.has(activeCh)) {
+      const audio = ambEls.get(activeCh);
+      if (!rewound && audio?.dataset.stopAfterFade === "1" && audioRampTargets(audio, 0)) continue;
+      stopAmbChannel(activeCh);
+    }
   }
   for (const [chan, state] of timeline) {
     const cue = state.cue;
@@ -3027,31 +3796,52 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false): void {
       continue;
     }
     if (a.dataset.cur === url) {
-      // Same loop still active: never restart it on a re-render.
+      // Same loop still active: re-renders do not restart playback or an
+      // in-flight ramp. A new play event does replace it above.
       a.loop = true;
-      a.dataset.vol = String(cue.vol / 255);
-      a.volume = Math.max(0, Math.min(1, (cue.vol / 255) * seVol));
+      if (a.dataset.pendingGain !== undefined) continue;
+      const target = clamp01(cue.vol / 255);
+      const requestedFade = startFadeByChannel.get(chan);
+      if (requestedFade !== undefined && requestedFade > 0) setAmbientGain(a, target, requestedFade);
+      else if (!audioRampTargets(a, target)) setAmbientGain(a, target);
       if (a.paused && a.src) a.play().catch(() => undefined);
       continue;
     }
     // The engine closes whatever the channel was playing before a new
     // play (0x40f400), including a one-shot that may still be resolving.
     stopOneShotChannel(chan);
+    const seq = nextAudioSequence(ambSeq, chan);
     a.dataset.cur = url;
     a.loop = true;
-    a.dataset.vol = String(cue.vol / 255);
-    a.volume = Math.max(0, Math.min(1, (cue.vol / 255) * seVol));
+    const target = clamp01(cue.vol / 255);
+    const requestedFade = startFadeByChannel.get(chan);
+    const fadeMs = requestedFade !== undefined && requestedFade > 0 ? requestedFade : undefined;
+    setAmbientGain(a, fadeMs !== undefined ? 0 : target);
     if (!url.includes("#")) {
       a.src = url;
       a.play().catch(() => undefined);
+      if (fadeMs !== undefined) fadeAudioGain(a, target, fadeMs, () => seMixLevel);
     } else {
       a.pause();
       a.removeAttribute("src");
+      a.dataset.pendingGain = String(target);
+      a.dataset.pendingFadeMs = String(fadeMs ?? 0);
       const elAudio = a;
       void resolveAudioUrl(url).then((resolved) => {
-        if (!resolved || elAudio.dataset.cur !== url) return;
+        if (elAudio.dataset.cur !== url || !audioSequenceIsCurrent(ambSeq, chan, seq)) return;
+        if (!resolved) {
+          stopAmbChannel(chan);
+          return;
+        }
+        const gain = Number(elAudio.dataset.pendingGain ?? target);
+        const duration = Number(elAudio.dataset.pendingFadeMs ?? 0);
+        delete elAudio.dataset.pendingGain;
+        delete elAudio.dataset.pendingFadeMs;
+        if (duration > 0) fadeAudioGain(elAudio, gain, duration, () => seMixLevel);
+        else setAmbientGain(elAudio, gain);
         elAudio.src = resolved;
-        elAudio.play().catch(() => undefined);
+        if (audioSuspended || moviePlaying()) elAudio.dataset.wasPlaying = "1";
+        else elAudio.play().catch(() => undefined);
       });
     }
   }
@@ -3099,6 +3889,7 @@ export function installLutFilters(luts: Record<string, { r: number[]; g: number[
   for (const [name, lut] of Object.entries(luts)) {
     const f = document.createElementNS(NS, "filter");
     f.setAttribute("id", `wa2lut-${name.toLowerCase()}`);
+    f.setAttribute("color-interpolation-filters", "sRGB");
     const t = document.createElementNS(NS, "feComponentTransfer");
     for (const [tag, ch] of [["feFuncR", lut.r], ["feFuncG", lut.g], ["feFuncB", lut.b]] as const) {
       const fn = document.createElementNS(NS, tag);
@@ -3142,8 +3933,6 @@ let voiceChrLookup: VoiceChrLookup | null = null;
 export function setVoiceChrLookup(fn: VoiceChrLookup | null): void {
   voiceChrLookup = fn;
 }
-/** Wa2Def.EroChar: kazusa, setsuna, koharu, izumi, mari. */
-const ERO_CHARS = new Set([1, 2, 3, 4, 5]);
 
 /** Display-name overrides (data/speakers.json, built from the MAO
  * manuscript's speakerEn): JP speaker labels map to EN names by
@@ -3163,9 +3952,11 @@ function displaySpeaker(save: SaveData, ev: ScenarioEvent): string {
 /** Engine-faithful standing sprites: (4,154)/(4,155) shows + (4,156)/(4,157)
  * hides decoded by tools/decode_bnr.py. Slot records are keyed by character
  * id (exe 0x402220 scans the 8 slot records by id): a show of the same char
- * replaces its pose/position; a hide clears the char; face 4000 hides too.
- * Ops (4,146)/(4,148) wipe standing sprites (0x4167e0 arg2=0 -> 0x402680);
- * (4,147) keeps sprites (arg2=1). recs carry sprClear; applied in
+ * replaces its pose/position; dedicated hide ops clear that id. The raw
+ * 4000 value in 1008_030 is not a hide sentinel.
+ * Current cue mapping treats (4,146)/(4,148) as wipes and (4,147) as keep.
+ * WA2.exe gates clear-all through 0x437db0(); see PARSING.md SPR-4. Recs carry
+ * sprClear and are applied in
  * statement order so same-event
  * re-shows after the wipe survive. Draw order = show order (Map insertion
  * order), matching the engine's slot-allocation draw order.
@@ -3174,8 +3965,24 @@ export function resolveSprites(
   recs: BnrData["recs"][string] | null | undefined,
   event: number,
   executedRanges?: readonly [number, number][],
-): { id: number; stem: string; pos: number | null }[] {
-  const active = new Map<number, { stem: string; pos: number | null }>();
+): { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition?: { effect: number; durationMs: number } }[] {
+  return resolveSpriteFrame(recs, event, executedRanges).sprites;
+}
+
+/** Timed retirements are returned only on their cue event. A seek into a
+ * later event reconstructs the settled stage instead of replaying a fade. */
+export function resolveSpriteFrame(
+  recs: BnrData["recs"][string] | null | undefined,
+  event: number,
+  executedRanges?: readonly [number, number][],
+  version = 1,
+): {
+  sprites: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition?: { effect: number; durationMs: number } }[];
+  retiring: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition: { effect: number; durationMs: number } }[];
+} {
+  type Sprite = { stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition?: { effect: number; durationMs: number } };
+  const active = new Map<number, Sprite>();
+  const retiring: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition: { effect: number; durationMs: number } }[] = [];
   // Event numbers are non-decreasing in statement order (engine invariant,
   // enforced by decode_bnr's stream clamp); stable-sort guards against any
   // out-of-order input so a late-listed sprClear can't wipe every scene.
@@ -3183,11 +3990,31 @@ export function resolveSprites(
   for (const r of ordered) {
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
-    if (r.sprClear) active.clear();
-    if (r.spr) active.set(r.spr.id, { stem: r.spr.stem, pos: r.spr.pos ?? null });
-    else if (r.sprHide !== undefined) active.delete(r.sprHide);
+    if (r.sprClear) {
+      const durationMs = imageFadeMs(r, version) ?? 0;
+      if (r.ev === event && durationMs > 0) {
+        for (const [id, sprite] of active) retiring.push({ ...sprite, id,
+          transition: { effect: 0, durationMs } });
+      }
+      active.clear();
+    }
+    if (r.spr) active.set(r.spr.id, { stem: r.spr.stem, pos: r.spr.pos ?? null,
+      ...(r.sprStyle ? { style: r.sprStyle } : {}),
+      ...(r.sprTransition ? { transition: r.sprTransition } : {}) });
+    else if (r.sprHide !== undefined) {
+      const sprite = active.get(r.sprHide);
+      if (sprite && r.ev === event && r.sprHideTransition?.durationMs) {
+        retiring.push({ ...sprite, id: r.sprHide, transition: r.sprHideTransition });
+      }
+      active.delete(r.sprHide);
+    }
   }
-  return [...active.entries()].map(([id, s]) => ({ id, stem: s.stem, pos: s.pos }));
+  const byLayer = (a: Sprite, b: Sprite): number =>
+    (a.style?.layer ?? 0) - (b.style?.layer ?? 0);
+  return {
+    sprites: [...active.entries()].map(([id, s]) => ({ id, ...s })).sort(byLayer),
+    retiring: retiring.sort(byLayer),
+  };
 }
 
 /** Sprite screen-x table (exe 0x4be0bc): px offsets from centre on the
@@ -3204,14 +4031,59 @@ export function spriteLeftPct(pos: number | null): number {
 /** Paint standing sprites below the grp overlay, reconciled per character
  * id so advance/rollback never flickers. Position: engine x-table; sprites
  * are exactly stage-height and bottom-anchored (720px art on 720px stage). */
-function paintSprites(stage: HTMLElement, save: SaveData): void {
-  const active = resolveSprites(
+function resetStageSprites(stage: HTMLElement): void {
+  delete stage.dataset.spriteScript;
+  delete stage.dataset.spriteEvent;
+  stage.querySelectorAll(":scope > img:is(.stage-spr, .stage-spr-outgoing)").forEach(img => img.remove());
+}
+
+function paintSprites(stage: HTMLElement, save: SaveData, seeking: boolean): void {
+  if (seeking) resetStageSprites(stage);
+  const frame = resolveSpriteFrame(
     bnrLookup?.(save.position.script),
     save.position.event,
     activeExecutedRanges(save),
+    bnrVersion,
   );
+  const active = frame.sprites;
   const chapter = chapterOfScript(save.position.script);
+  const previousEvent = Number(stage.dataset.spriteEvent);
+  const sameScript = stage.dataset.spriteScript === save.position.script;
+  const canAnimate = stage.dataset.spriteScript === save.position.script &&
+    Number.isFinite(previousEvent) && save.position.event >= previousEvent &&
+    save.position.event - previousEvent <= 1 && !curHooks?.skip.active;
+  const discontinuity = stage.dataset.spriteScript !== undefined &&
+    (!sameScript || save.position.event < previousEvent ||
+      save.position.event - previousEvent > 1 || !!curHooks?.skip.active);
+  if (discontinuity) {
+    stage.querySelectorAll(":scope > img.stage-spr-outgoing").forEach((el) => el.remove());
+  }
   const seen = new Set<number>();
+  const fadeOut = (img: HTMLImageElement, effect: number, durationMs: number): void => {
+    // WA2's common corpus mode is 0. Other effect values carry timed state,
+    // but their native spatial behavior has not been recovered yet.
+    if (effect !== 0 || !canAnimate || durationMs <= 0) return;
+    const outgoing = img.cloneNode(false) as HTMLImageElement;
+    outgoing.className = "stage-spr-outgoing";
+    outgoing.removeAttribute("data-id");
+    outgoing.setAttribute("aria-hidden", "true");
+    outgoing.style.opacity = window.getComputedStyle(img).opacity;
+    outgoing.style.transition = `opacity ${durationMs}ms ease`;
+    stage.appendChild(outgoing);
+    // Commit the starting opacity before the next animation frame.
+    outgoing.getBoundingClientRect();
+    requestAnimationFrame(() => { outgoing.style.opacity = "0"; });
+    window.setTimeout(() => outgoing.remove(), durationMs + 50);
+  };
+  for (const sprite of frame.retiring) {
+    const img = stage.querySelector(
+      `:scope > img.stage-spr[data-id="${sprite.id}"]`,
+    ) as HTMLImageElement | null;
+    if (img) {
+      fadeOut(img, sprite.transition.effect, sprite.transition.durationMs);
+      img.remove();
+    }
+  }
   active.forEach((s, i) => {
     const url = imageUrl(`${s.stem}.tga`, chapter);
     let img = stage.querySelector(
@@ -3221,7 +4093,14 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
       img?.remove();
       return;
     }
-    const fresh = !img;
+    let fresh = !img;
+    if (img && img.getAttribute("src") !== url &&
+        s.transition?.effect === 0 && s.transition.durationMs > 0 && canAnimate) {
+      fadeOut(img, s.transition.effect, s.transition.durationMs);
+      img.remove();
+      img = null;
+      fresh = true;
+    }
     if (!img) {
       img = document.createElement("img");
       img.className = "stage-spr";
@@ -3232,30 +4111,51 @@ function paintSprites(stage: HTMLElement, save: SaveData): void {
       else stage.appendChild(img);
     }
     if (img.getAttribute("src") !== url) img.setAttribute("src", url);
+    if (s.transition?.effect === 0 && s.transition.durationMs > 0) {
+      img.style.transition = canAnimate
+        ? `opacity ${s.transition.durationMs}ms ease`
+        : "none";
+    } else if (s.style || s.transition || !canAnimate) {
+      img.style.transition = "none";
+    } else {
+      img.style.transition = "";
+    }
     img.style.left = `${spriteLeftPct(s.pos)}%`;
-    img.style.zIndex = String(10 + i);
-    if (fresh) {
+    img.style.zIndex = String(stageWorldZ(2 + (s.style?.layer ?? 0), 64 + i));
+    img.dataset.spriteStyled = s.style ? "1" : "0";
+    if (fresh && !s.style && !s.transition && canAnimate) {
       // Fade/rise in like the engine's sprite entrance.
       img.style.opacity = "0";
       img.style.translate = "0 2%";
       requestAnimationFrame(() => {
-        img!.style.opacity = "";
+        if (img!.dataset.spriteStyled === "0") img!.style.opacity = "";
         img!.style.translate = "";
       });
     }
+    const targetOpacity = s.style ? String(s.style.alpha / 255) : "";
+    if (fresh && s.transition?.effect === 0 && s.transition.durationMs > 0 && canAnimate) {
+      img.style.opacity = "0";
+      requestAnimationFrame(() => {
+        img!.style.opacity = targetOpacity;
+        img!.style.translate = "";
+      });
+    } else img.style.opacity = targetOpacity;
     seen.add(s.id);
   });
   stage.querySelectorAll(":scope > img.stage-spr").forEach((el) => {
     const id = Number((el as HTMLElement).dataset.id);
     if (!seen.has(id)) el.remove();
   });
+  stage.dataset.spriteScript = save.position.script;
+  stage.dataset.spriteEvent = String(save.position.event);
 }
 
 let voicePlaySeq = 0;
+let bgmCursor: { script: string; ev: number } | null = null;
 
 /** ---- Global audio coordination ---------------------------------------- */
-// A movie carries its own score: BGM, voice and ambience must fall silent
-// while it plays. Returning to the title must silence everything too, and
+// Movies leave BGM running and stop the main voice and effect channels.
+// Returning to the title must silence everything, and
 // returning to the reader must restore exactly what the save says belongs
 // on stage (never "whatever was playing before the menus").
 
@@ -3269,10 +4169,13 @@ function ambElsPlaying(): HTMLAudioElement[] {
  * `(4,161)` volume ducking stored in `data-vol`. */
 export function applyBgmVolume(vol: number): void {
   const level = Math.max(0, Math.min(1, vol));
+  bgmMixLevel = level;
   const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
   if (!bgm) return;
-  const base = Number(bgm.dataset.vol ?? 1);
-  bgm.volume = Math.max(0, Math.min(1, (Number.isFinite(base) ? base : 1) * level));
+  for (const audio of bgmOutgoing ? [bgm, bgmOutgoing] : [bgm]) {
+    const base = Number(audio.dataset.vol ?? 1);
+    audio.volume = Math.max(0, Math.min(1, (Number.isFinite(base) ? base : 1) * level));
+  }
 }
 
 /** Apply a new sound-effect gain to everything already playing. Each
@@ -3280,6 +4183,7 @@ export function applyBgmVolume(vol: number): void {
  * scales the current mix without losing per-cue volume. */
 export function applySeVolume(vol: number): void {
   const level = Math.max(0, Math.min(1, vol));
+  seMixLevel = level;
   const se = document.getElementById("se") as HTMLAudioElement | null;
   if (se) se.volume = level;
   for (const a of [...ambEls.values(), ...oneShotEls.values()]) {
@@ -3294,13 +4198,23 @@ export function suspendAudio(): void {
   const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
   if (bgm && !bgm.paused) bgm.dataset.wasPlaying = "1";
   bgm?.pause();
+  if (bgmOutgoing && !bgmOutgoing.paused) bgmOutgoing.dataset.wasPlaying = "1";
+  bgmOutgoing?.pause();
   cutVoice();
   stopAllOneShots();
-  (document.getElementById("se") as HTMLAudioElement | null)?.pause();
+  stopOrdinarySe();
   for (const a of ambElsPlaying()) {
     if (!a.paused) a.dataset.wasPlaying = "1";
     a.pause();
   }
+}
+
+/** Discard the detached scene mix before returning to Extras. */
+export function stopSceneAudio(): void {
+  suspendAudio();
+  resetAudioCursors();
+  const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
+  if (bgm) releaseBgmAudio(bgm);
 }
 
 /** Resume what suspendAudio() paused (BGM re-syncs via paintBgm anyway). */
@@ -3310,6 +4224,10 @@ export function resumeAudio(): void {
   if (bgm?.dataset.wasPlaying) {
     delete bgm.dataset.wasPlaying;
     if (bgm.src) bgm.play().catch(() => undefined);
+  }
+  if (bgmOutgoing?.dataset.wasPlaying) {
+    delete bgmOutgoing.dataset.wasPlaying;
+    if (bgmOutgoing.src) bgmOutgoing.play().catch(() => undefined);
   }
   for (const a of ambElsPlaying()) {
     if (a.dataset.wasPlaying) {
@@ -3323,44 +4241,13 @@ export function audioIsSuspended(): boolean {
   return audioSuspended;
 }
 
-/** Movie open/close: duck the session audio and restore it afterwards.
- * When the film *advances* the story, the restore is skipped — the next
- * render paints whatever BGM the new position owns, and resuming the old
- * cue first would audibly flash the previous scene's music. */
-function duckForMovie(enter: boolean, advancing = false): void {
-  if (enter) {
-    const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
-    if (bgm && !bgm.paused) bgm.dataset.wasPlaying = "1";
-    bgm?.pause();
-    cutVoice();
-    stopAllOneShots();
-    (document.getElementById("se") as HTMLAudioElement | null)?.pause();
-    for (const a of ambElsPlaying()) {
-      if (!a.paused) a.dataset.wasPlaying = "1";
-      a.pause();
-    }
-    return;
-  }
-  // Advancing: drop the remembered flags so nothing resumes behind the
-  // next line. paintBgm/updateAmbient start the right cue on the re-render.
-  if (advancing) {
-    const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
-    if (bgm?.dataset.wasPlaying) delete bgm.dataset.wasPlaying;
-    for (const a of ambElsPlaying()) delete a.dataset.wasPlaying;
-    return;
-  }
-  if (audioSuspended) return;
-  const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
-  if (bgm?.dataset.wasPlaying) {
-    delete bgm.dataset.wasPlaying;
-    if (bgm.src) bgm.play().catch(() => undefined);
-  }
-  for (const a of ambElsPlaying()) {
-    if (a.dataset.wasPlaying) {
-      delete a.dataset.wasPlaying;
-      if (a.src) a.play().catch(() => undefined);
-    }
-  }
+/** Native SetMovie stops the main voice and all effect channels; BGM stays live. */
+function duckForMovie(enter: boolean, _advancing = false): void {
+  if (!enter) return;
+  cutVoice();
+  stopAllOneShots();
+  stopAllAmb();
+  stopOrdinarySe();
 }
 
 /** Play the voice clip for a displayed line, if the archive has it. */
@@ -3372,10 +4259,7 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
     return;
   }
   audio.volume = Math.max(0, Math.min(1, vol));
-  if (eroSuppressed(save.position.script, save.position.event)) {
-    cutVoice();
-    return;
-  }
+  if (eroSuppressed(save.position.script, save.position.event)) return;
   const url = voiceUrlFor(save.position.script, save.position.event, ev);
   const cues = voiceCaptionCues(
     currentCaptions,
@@ -3405,8 +4289,6 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
         });
       }
     }
-  } else {
-    cutVoice();
   }
 }
 
