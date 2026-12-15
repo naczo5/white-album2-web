@@ -218,6 +218,9 @@ export interface BnrRec {
    * source image; scale is relative to the 1280x720 frame and angle is in
    * degrees. Absent for legacy BNR and values that retain prior camera state. */
   bgTransform?: { x: number; y: number; scaleX: number; scaleY: number; angle: number };
+  /** Extended (4,225..227) arg 10 == 0 runs asynchronously (only yields until
+   * image load completes rather than blocking for the dissolve duration). */
+  bgAsync?: boolean;
   /** Version 1 image transition duration in native frames (version 2 uses fadeMs). */
   fade?: number | null;
   /** Stage clear (engine wipe to black, X=0 Y=0 -> B00000{tod}.tga): barrier for older cues. */
@@ -256,8 +259,10 @@ export interface BnrRec {
   bmpRect?: { id: number; x: number; y: number; w: number; h: number };
   /** BMP zoom (4,191) [id, pivotX, pivotY, scale]. */
   bmpScale?: { id: number; x: number; y: number; scale: number };
-  /** Engine wait (4,194) [frames,0,0] used to sequence BMP fades. */
+  /** Engine wait (4,194) [frames,0,flag] in 60 Hz frames. */
   wait?: number;
+  /** True when (4,194) arg 2 is non-zero (skip does not bypass this wait). */
+  waitUninterruptible?: boolean;
   /** NovelMode (4,220) [flag] and EroMode (4,221) [flag] state. */
   novel?: boolean;
   ero?: boolean;

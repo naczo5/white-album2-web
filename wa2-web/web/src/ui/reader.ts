@@ -15,6 +15,8 @@ import { calendarPopupAction, applyShake, clearShake, disposeWeather, hideCalend
 import { clearBmp, paintBmp, paintBmpPhase, pauseBmp, stageWorldZ } from "./bmp";
 import {
   collectTransitionSlice,
+  hasUninterruptiblePhase,
+  isPhaseUninterruptible,
   needsTransitionSequence,
   planTransitionPhases,
   resolveOverlayClearFadeMs,
@@ -22,6 +24,7 @@ import {
 } from "./transition";
 import {
   advanceSceneColour,
+  applySceneVfxPhase,
   chromaMatrix,
   DEFAULT_CHROMA,
   reconcileSceneVfx,
@@ -74,6 +77,8 @@ export function setReaderLive(live: boolean): void {
     transitionCursor = null;
     transitionCompletedFor = null;
     stopSceneColourTimer();
+    sceneVfxDefs?.svg.remove();
+    sceneVfxDefs = null;
     // The reader DOM is about to be replaced: stop every presentation loop
     // and drop the (soon-detached) weather canvas.
     cancelTouchGesture();
@@ -95,11 +100,22 @@ export function setReaderLive(live: boolean): void {
 export function pauseReader(): void {
   if (activeTransition) {
     const tr = activeTransition;
+    const remaining = tr.phases.slice(Math.max(0, tr.phaseIndex - 1));
     cancelActiveTransition();
+    stopSettledTransitionAudio(tr, remaining);
+    sceneVfxPlayback = reconcileSceneVfx(
+      sceneVfxPlayback,
+      tr.script,
+      tr.ev,
+      tr.fullRecs,
+      activeExecutedRanges(tr.hooks.save),
+      true,
+    );
     transitionCursor = { script: tr.script, ev: tr.ev };
     transitionCompletedFor = { script: tr.script, ev: tr.ev };
     ambCursor = { script: tr.script, ev: tr.ev };
     seCursor = { script: tr.script, ev: tr.ev };
+    presentationCursor = { script: tr.script, ev: tr.ev };
     stageSeekPending = true;
   }
   clearAuto();
@@ -162,11 +178,16 @@ interface ActiveTransition {
   startedOneShots: Set<number>;
   prepared: Map<number, AmbCue>;
   hadInlineBgm: boolean;
+  /** True when `fullRecs` has no inline `bgm` cues (legacy v1/v2 packs),
+   * so `paintBgm` fires on phase 0 instead of waiting until the end. */
+  legacyBgm: boolean;
+  legacyBgmApplied: boolean;
 }
 let activeTransition: ActiveTransition | null = null;
 let sceneVfxPlayback: SceneVfxPlayback | null = null;
 let sceneColourTimer: number | null = null;
 let sceneColourStage: HTMLElement | null = null;
+let sceneColourOnDone: (() => void) | null = null;
 let sceneAmpFilter = "";
 let sceneVfxDefs: {
   svg: SVGSVGElement;
@@ -1144,23 +1165,6 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   const pos = save.position;
   const ev = router.at(pos);
   const sc = router.scripts.get(pos.script);
-  sceneVfxPlayback = reconcileSceneVfx(
-    sceneVfxPlayback,
-    pos.script,
-    pos.event,
-    bnrLookup?.(pos.script) ?? null,
-    activeExecutedRanges(save),
-    h.skip.active,
-  );
-  const waitingForColour = sceneColourBlocksAdvance(sceneVfxPlayback.colour, h.skip.active);
-  const movieNext = ev?.t === "movie" && !waitingForColour;
-  if (movieNext && sceneVfxPlayback.colour.active) {
-    sceneVfxPlayback = {
-      ...sceneVfxPlayback,
-      colour: settleSceneColour(sceneVfxPlayback.colour),
-    };
-  }
-  const sceneVfx = sceneVfxPlayback;
   // A new line/scene owns a new caption track. Re-rendering the same line
   // (settings, auto toggle, returning from an overlay) keeps the one that is
   // already running.
@@ -1406,25 +1410,26 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   const ch = el.querySelector("#choices") as HTMLElement;
   const hint = el.querySelector("#hint") as HTMLElement;
 
-  // Sequenced inter-event transitions (Wait (4,194), WaitSE (4,168), and
-  // multi-phase backdrop/BGM/SE cues between lines). Only runs on forward
-  // play (never on save load, seek, skip, or same-line re-render).
+  // Sequenced inter-event transitions (Wait (4,194), WaitSE (4,168), blocking
+  // colour/backdrop fades, and multi-phase BGM/SE cues between lines). Only
+  // runs on forward play (never on save load, seek, or same-line re-render).
   if (activeTransition) {
     if (activeTransition.script === pos.script && activeTransition.ev === pos.event) {
       activeTransition.el = el;
       activeTransition.hooks = h;
-      if (h.skip.active) {
-        settleActiveTransition();
+      const curPhase = activeTransition.phases[Math.max(0, activeTransition.phaseIndex - 1)];
+      if (h.skip.active && (!curPhase || !isPhaseUninterruptible(curPhase))) {
+        settleActiveTransition(true);
         return;
       }
       shell.classList.toggle("text-hidden", textHidden);
-      advanceHandler = () => settleActiveTransition();
+      advanceHandler = () => settleActiveTransition(false);
       return;
     }
     cancelActiveTransition();
   }
 
-  if (!h.skip.active && !stageSeekPending && !movieNext && transitionCursor) {
+  if (!stageSeekPending && transitionCursor) {
     const sameScriptForward = transitionCursor.script === pos.script && pos.event > transitionCursor.ev;
     const freshScriptEntry = transitionCursor.script !== pos.script && pos.event <= 2;
     if (sameScriptForward || freshScriptEntry) {
@@ -1440,22 +1445,43 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         const fromEv = sameScriptForward ? transitionCursor.ev : -1;
         const slice = collectTransitionSlice(fullRecs, fromEv, pos.event, ranges, afterMovieEv);
         const phases = planTransitionPhases(slice, bnrVersion);
+        const canRunUnderSkip = !h.skip.active || hasUninterruptiblePhase(phases);
         const onlyIdleAmbWait = phases.length === 1 && phases[0]!.waitMs === 0 &&
+          !phases[0]!.waitsForImage && !phases[0]!.waitsForColour &&
           phases[0]!.waitAmbCh !== undefined &&
+          !phases[0]!.startsWaitedAmb &&
           !(seVol > 0 && isAmbChannelActive(phases[0]!.waitAmbCh));
-        if (needsTransitionSequence(phases) && !onlyIdleAmbWait) {
+        if (canRunUnderSkip && needsTransitionSequence(phases) && !onlyIdleAmbWait) {
           startActiveTransition(el, h, fullRecs, fromEv, phases);
           return;
         }
       }
     }
   }
-  const bmpSettled = transitionCompletedFor?.script === pos.script &&
+  const justCompletedTransition = transitionCompletedFor?.script === pos.script &&
     transitionCompletedFor.ev === pos.event;
   transitionCompletedFor = null;
   transitionCursor = { script: pos.script, ev: pos.event };
 
-  paintStage(stage, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, movieNext, sceneVfx, undefined, undefined, bmpSettled);
+  sceneVfxPlayback = reconcileSceneVfx(
+    sceneVfxPlayback,
+    pos.script,
+    pos.event,
+    bnrLookup?.(pos.script) ?? null,
+    activeExecutedRanges(save),
+    h.skip.active,
+  );
+  const waitingForColour = sceneColourBlocksAdvance(sceneVfxPlayback.colour, h.skip.active);
+  const movieNext = ev?.t === "movie" && !waitingForColour;
+  if (movieNext && sceneVfxPlayback.colour.active) {
+    sceneVfxPlayback = {
+      ...sceneVfxPlayback,
+      colour: settleSceneColour(sceneVfxPlayback.colour),
+    };
+  }
+  const sceneVfx = sceneVfxPlayback;
+
+  paintStage(stage, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, movieNext, sceneVfx, undefined, undefined, justCompletedTransition);
   syncSceneColourTimer(stage, movieNext);
   paintPresentation(shell, save, ev);
   fireSe(save, seVol);
@@ -1934,7 +1960,7 @@ export function skipSuppressesVoice(active: boolean, skipRead: boolean, wasRead:
  * Read-mode skip halts on the first unread line (never advances past it). */
 function scheduleAuto(h: ReaderHooks): void {
   clearAuto();
-  if (!readerLive || textHidden) return;
+  if (!readerLive || textHidden || activeTransition) return;
   const delay = h.skip.active ? 120 : h.settings.autoDelay;
   if (delay <= 0) return;
   const ev = h.router.at(h.save.position);
@@ -1979,7 +2005,10 @@ export function setSkipping(active: boolean): void {
     : document.querySelector('.reader [data-act="skip"]'), active);
   if (active) {
     if (activeTransition) {
-      settleActiveTransition();
+      const curPhase = activeTransition.phases[Math.max(0, activeTransition.phaseIndex - 1)];
+      if (!curPhase || !isPhaseUninterruptible(curPhase)) {
+        settleActiveTransition(true);
+      }
       return;
     }
     if (!skipBlocked(true, curHooks.settings.skipRead, currentWasRead)) cutVoice();
@@ -2005,6 +2034,9 @@ function clearAuto(): void {
 
 export function stepForward(h: ReaderHooks): void {
   const { router, save } = h;
+  // Never advance past an active inter-event transition (Auto or hide/reveal
+  // re-arming scheduleAuto must not skip the pending destination line).
+  if (activeTransition) return;
   // Ctrl-skip must never blast through a movie: a 5-minute film would be
   // over in 120 ms. The viewer presses Skip explicitly instead.
   if (moviePlaying()) return;
@@ -2101,12 +2133,26 @@ function paintStage(
   vfx?: SceneVfxPlayback,
   recsOverride?: BnrRec[] | null,
   transitionPhaseRecs?: readonly BnrRec[],
-  bmpSettled = false,
+  justCompletedTransition = false,
+  onImageReady?: () => void,
 ): void {
   const chromaBase = vfx?.chromaBase;
   const seeking = stageSeekPending;
   const st = stageImageState(save, chromaBase, recsOverride);
-  paintBackdrop(stage, st, stageTransitionMs(st.fadeMs, stageSeekPending));
+  let lastImageLayer: "bak" | "grp" | null = null;
+  if (transitionPhaseRecs) {
+    for (const r of transitionPhaseRecs) {
+      if ((r.layer === "bak" || r.layer === "grp") && !r.clear && !r.bgReuse && r.stems?.length) {
+        lastImageLayer = r.layer;
+      }
+    }
+  }
+  paintBackdrop(
+    stage,
+    st,
+    stageTransitionMs(st.fadeMs, stageSeekPending),
+    lastImageLayer === "bak" ? onImageReady : undefined,
+  );
   // The demo has no game assets; draw an original placeholder scene rather
   // than an empty stage. It is removed as soon as a real backdrop or an
   // engine clear takes over.
@@ -2145,7 +2191,16 @@ function paintStage(
   // Art filters run in order: chroma, AMP grade, then scene tint.
   // BMP AMP scope is still unresolved, so the stage itself has no filter.
   stage.style.removeProperty("filter");
-  const overlay = paintOverlay(stage, save, stageSeekPending, chromaBase, recsOverride, st.url);
+  const overlay = paintOverlay(
+    stage,
+    save,
+    stageSeekPending,
+    chromaBase,
+    recsOverride,
+    st.url,
+    lastImageLayer === "grp" ? onImageReady : undefined,
+  );
+  if (onImageReady && !lastImageLayer) onImageReady();
   stageSeekPending = false;
   // Gallery unlock: the overlay filename is the engine CG id (v%06d; h%06d
   // is Region B part 1 = 1_000_000 + id). Fire on every paint; the parent
@@ -2155,7 +2210,12 @@ function paintStage(
     const id = Number(cg[2]);
     curHooks?.onCg?.(cg[1]!.toLowerCase() === "h" ? 1_000_000 + id : id);
   }
-  if (!movieNext) paintSprites(stage, save, seeking, recsOverride);
+  const spriteRetireSet = transitionPhaseRecs !== undefined
+    ? new Set(transitionPhaseRecs)
+    : justCompletedTransition
+      ? new Set<BnrRec>()
+      : undefined;
+  if (!movieNext) paintSprites(stage, save, seeking, recsOverride, spriteRetireSet, transitionPhaseRecs !== undefined);
   else resetStageSprites(stage);
   if (movieNext) clearBmp(stage);
   else if (transitionPhaseRecs !== undefined) {
@@ -2177,7 +2237,7 @@ function paintStage(
       chapterOfScript(save.position.script),
       activeExecutedRanges(save),
       record => stageTransitionMs(imageFadeMs(record, bnrVersion), seeking),
-      bmpSettled,
+      justCompletedTransition,
     );
   }
   sceneAmpFilter = stageFilter(save);
@@ -2258,12 +2318,20 @@ function stopSceneColourTimer(): void {
   }
   sceneColourTimer = null;
   sceneColourStage = null;
+  sceneColourOnDone = null;
 }
 
-function syncSceneColourTimer(stage: HTMLElement, movieNext: boolean): void {
+function syncSceneColourTimer(
+  stage: HTMLElement,
+  movieNext: boolean,
+  onDone?: () => void,
+): void {
   sceneColourStage = stage;
+  sceneColourOnDone = onDone ?? null;
   if (movieNext || !readerLive || !sceneVfxPlayback?.colour.active || typeof window === "undefined") {
+    const done = sceneColourOnDone;
     stopSceneColourTimer();
+    done?.();
     return;
   }
   if (sceneColourTimer !== null) return;
@@ -2282,7 +2350,12 @@ function syncSceneColourTimer(stage: HTMLElement, movieNext: boolean): void {
     };
     paintSceneVfx(target, sceneVfxPlayback, false, sceneAmpFilter);
     if (!sceneVfxPlayback.colour.active) {
+      const done = sceneColourOnDone;
       stopSceneColourTimer();
+      if (done) {
+        done();
+        return;
+      }
       const hooks = curHooks;
       if (hooks && !hooks.router.at(hooks.save.position)) {
         if (hooks.skip.active) {
@@ -2485,11 +2558,53 @@ function scheduleLayerRemoval(l: HTMLImageElement, ms: number): void {
  * engine's own dissolve), then drops the element: hard-removing the <img>
  * popped the stage to black in one frame on every spotlight scene.
  */
-function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | null): void {
+function paintPresentationPhase(
+  reader: HTMLElement,
+  save: SaveData,
+  recsUpTo: readonly BnrRec[],
+  phaseRecs: readonly BnrRec[],
+): void {
+  const script = save.position.script;
+  const event = save.position.event;
+  const ranges = activeExecutedRanges(save);
+  const modes = resolveModes(recsUpTo as BnrData["recs"][string], event, ranges);
+  currentEro = modes.ero;
+  reader.classList.toggle("novel-mode", modes.novel);
+  reader.classList.toggle("ero-mode", modes.ero);
+  if (phaseRecs.some((r) => r.cal !== undefined)) {
+    const stamp = resolveCalendar(recsUpTo as BnrData["recs"][string], event, ranges);
+    if (stamp) {
+      const newRecord = !calendarCursor ||
+        calendarCursor.script !== script ||
+        calendarCursor.ev !== stamp.ev ||
+        calendarCursor.seq !== stamp.seq;
+      if (newRecord) {
+        const action = calendarPopupAction(stamp);
+        if (action === "hide") hideCalendar(reader);
+        else if (action === "show") showCalendar(reader, stamp);
+      }
+      calendarCursor = { script, ev: stamp.ev, seq: stamp.seq };
+    }
+  }
+  if (phaseRecs.some((r) => r.weather !== undefined || r.weatherStop || r.layer === "bak")) {
+    mountWeather(reader, resolveWeather(recsUpTo as BnrData["recs"][string], event, ranges));
+  }
+  for (const r of phaseRecs) {
+    if (r.shake) applyShake(reader, r.shake);
+  }
+}
+
+function paintBackdrop(
+  stage: HTMLElement,
+  st: StageImageState,
+  ms: number | null,
+  onReady?: () => void,
+): void {
   const layers = [...stage.querySelectorAll(":scope > img.stage-bg")] as HTMLImageElement[];
   const active = layers.find((l) => l.dataset.active === "1") ?? null;
-  // A cold load or seek with no painted backdrop reconstructs state immediately.
-  const duration = active ? Math.max(0, ms ?? 0) : 0;
+  // A cold load or seek with no painted backdrop reconstructs state immediately;
+  // a forward fade-in from a cleared black stage still dissolves in over `ms`.
+  const duration = (active || stage.classList.contains("stage-black")) ? Math.max(0, ms ?? 0) : 0;
   if (!st.url) {
     setStageBusy(stage, false);
     if (duration === 0) {
@@ -2499,6 +2614,7 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
       }
       stage.style.backgroundImage = "none";
       stage.style.backgroundColor = "#000";
+      onReady?.();
       return;
     }
     // Dissolve to black: keep the frame visible while it fades.
@@ -2513,6 +2629,7 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
       l.style.opacity = "0";
       scheduleLayerRemoval(l, duration + 60);
     }
+    onReady?.();
     return;
   }
   // A backdrop arriving after a clear: the old layers are already gone.
@@ -2521,6 +2638,7 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
     active.dataset.cueEv = String(st.cueEv ?? "");
     setStageImageTransform(active, st.bgTransform);
     if (active.complete && active.naturalWidth > 0) setStageBusy(stage, false);
+    onReady?.();
     return;
   }
   // Reuse the inactive buffer; if both are absent create one.
@@ -2540,8 +2658,17 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
   next.style.opacity = "0";
   next.style.zIndex = "1";
   let busyToken: string | null = null;
+  let notifiedReady = false;
+  const notifyReady = () => {
+    if (notifiedReady) return;
+    notifiedReady = true;
+    onReady?.();
+  };
   const reveal = () => {
-    if (next!.dataset.cur !== st.url) return;
+    if (next!.dataset.cur !== st.url) {
+      notifyReady();
+      return;
+    }
     fitStageImage(next!);
     cancelLayerRemoval(next!);
     if (active && active.isConnected && active !== next) {
@@ -2556,12 +2683,17 @@ function paintBackdrop(stage: HTMLElement, st: StageImageState, ms: number | nul
       if (next!.dataset.cur === st.url) next!.style.opacity = "1";
     });
     clearStageBusy(stage, busyToken);
+    notifyReady();
   };
   next.onload = reveal;
   next.onerror = () => {
-    if (next!.dataset.cur !== st.url) return;
+    if (next!.dataset.cur !== st.url) {
+      notifyReady();
+      return;
+    }
     clearStageBusy(stage, busyToken);
     next!.remove();
+    notifyReady();
   };
   if (next.getAttribute("src") !== st.url) next.src = st.url;
   if (next.complete && next.naturalWidth > 0) {
@@ -2868,6 +3000,7 @@ function paintOverlay(
   chromaBase?: SceneVfxPlayback["chromaBase"],
   recsOverride?: BnrRec[] | null,
   backdropUrl?: string | null,
+  onReady?: () => void,
 ): string | null {
   if (seeking) {
     stage.querySelectorAll(':scope > img.stage-ov[data-retiring="1"]').forEach((el) => {
@@ -2895,15 +3028,20 @@ function paintOverlay(
           });
         }
         prev.dataset.retiring = "1";
+        prev.onload = null;
+        prev.onerror = null;
         prev.style.transitionDuration = `${clearMs}ms`;
         prev.style.transitionProperty = "opacity";
         void prev.offsetWidth;
         prev.style.opacity = "0";
         scheduleLayerRemoval(prev, clearMs + 60);
       } else {
+        prev.onload = null;
+        prev.onerror = null;
         prev.remove();
       }
     }
+    onReady?.();
     return null;
   }
   const { url } = hint;
@@ -2911,9 +3049,14 @@ function paintOverlay(
     prev.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
     prev.dataset.cueEv = String(hint.cueEv ?? "");
     setStageImageTransform(prev, hint.bgTransform);
+    onReady?.();
     return url;
   }
-  prev?.remove();
+  if (prev) {
+    prev.onload = null;
+    prev.onerror = null;
+    prev.remove();
+  }
   const img = document.createElement("img");
   img.className = "stage-ov";
   img.dataset.cur = url;
@@ -2926,16 +3069,29 @@ function paintOverlay(
     img.style.opacity = "0";
     img.style.transition = `opacity ${ms}ms`;
   }
+  let notifiedReady = false;
+  const notifyReady = () => {
+    if (notifiedReady) return;
+    notifiedReady = true;
+    onReady?.();
+  };
   img.onload = () => {
-    if (img.dataset.cur === url) {
+    if (img.dataset.cur === url && img.dataset.retiring !== "1") {
       fitStageImage(img);
       img.style.opacity = "1";
     }
+    notifyReady();
+  };
+  img.onerror = () => {
+    notifyReady();
   };
   img.src = url;
   if (img.complete) {
-    fitStageImage(img);
-    img.style.opacity = "1";
+    if (img.dataset.retiring !== "1") {
+      fitStageImage(img);
+      img.style.opacity = "1";
+    }
+    notifyReady();
   }
   stage.appendChild(img);
   return url;
@@ -3268,6 +3424,17 @@ function startBgmOutgoing(audio: HTMLAudioElement, durationMs: number): void {
   });
 }
 
+function bgmTransitionId(
+  script: string,
+  cueEv: number | undefined,
+  kind: "play" | "stop" | "sustain",
+  track?: number,
+  vol?: number,
+): string | undefined {
+  if (cueEv === undefined) return undefined;
+  return `${script}:${cueEv}:${kind}:${kind === "play" ? track ?? "" : ""}:${kind === "stop" ? "" : vol ?? ""}`;
+}
+
 function setBgmGainForCue(
   audio: HTMLAudioElement,
   target: number,
@@ -3281,8 +3448,11 @@ function setBgmGainForCue(
     fadeBgmAudio(audio, normalized, fadeMs, identity);
     return;
   }
+  // Preserve an active ramp heading to the exact same target gain across
+  // transition handoffs and same-line re-renders (rewinds clear fade state
+  // explicitly in paintBgm before reaching this helper).
   if (audioRampTargets(audio, normalized) &&
-      (identity === undefined || audio.dataset.lastBgmTransition === identity)) return;
+      (!allowTransition || identity === undefined || audio.dataset.lastBgmTransition === identity)) return;
   if (eligible && identity) audio.dataset.lastBgmTransition = identity;
   setAudioGain(audio, normalized, () => bgmMixLevel);
 }
@@ -3323,8 +3493,13 @@ function paintBgm(save: SaveData, bgmVol: number): void {
   const trackScale = Math.max(0, Math.min(255, trackVol)) / 255;
   const cueCrossed = audioCueCrossed(previous,
     { script: save.position.script, ev: save.position.event }, cue.cueEv);
-  const transitionId = cue.cueEv === undefined ? undefined :
-    `${save.position.script}:${cue.cueEv}:${cue.kind}:${cue.kind === "play" ? cue.track ?? "" : ""}:${cue.kind === "stop" ? "" : cue.vol ?? ""}`;
+  const transitionId = bgmTransitionId(
+    save.position.script,
+    cue.cueEv,
+    cue.kind,
+    cue.kind === "play" ? cue.track : undefined,
+    cue.kind === "stop" ? undefined : cue.vol,
+  );
   if (cue.kind === "sustain") {
     // The engine inherits BGM across files. On a fresh page / save load the
     // audio element has no state, and after jumping to another script it may
@@ -3389,8 +3564,10 @@ function paintBgm(save: SaveData, bgmVol: number): void {
     }
   } else if (cue.kind === "stop") {
     const identity = transitionId ?? `${save.position.script}:${save.position.event}:stop`;
-    if (audio.dataset.stopCue === identity && audioRampTargets(audio, 0)) {
-      // Continue the stop after the reader advances beyond its cue event.
+    if (audio.dataset.stopCue && audioRampTargets(audio, 0) &&
+        (!cueCrossed || audio.dataset.stopCue === identity)) {
+      // Continue an in-flight fade-out across transition handoffs, line
+      // advances, and same-line re-renders instead of hard-cutting it.
     } else if (cueCrossed && cue.fadeMs !== undefined && audio.dataset.cue &&
                audio.dataset.lastBgmTransition !== identity) {
       audio.dataset.stopCue = identity;
@@ -3874,6 +4051,8 @@ export function resetAudioCursors(): void {
   // rebuilds the loops from the loaded position.
   stopAllAmb();
   stopAllOneShots();
+  ambEls.clear();
+  oneShotEls.clear();
   ambScript = null;
   stopOrdinarySe();
 }
@@ -4107,9 +4286,9 @@ function startTransitionLoopCue(cue: AmbCue, chName: string): void {
 
 function applyInlineBgmCue(
   rawCue: NonNullable<BnrRec["bgm"]>,
+  rawCueEv: number,
   save: SaveData,
   bgmVol: number,
-  identity: string,
 ): void {
   const audio = document.getElementById("bgm") as HTMLAudioElement | null;
   if (!audio) return;
@@ -4122,6 +4301,8 @@ function applyInlineBgmCue(
   installBgmEnded(audio);
   const fadeMs = audioFadeForCue(rawCue);
   if (rawCue.stop) {
+    const identity = bgmTransitionId(save.position.script, rawCueEv, "stop") ??
+      `${save.position.script}:${rawCueEv}:stop`;
     if (fadeMs !== undefined && fadeMs > 0 && audio.dataset.cue) {
       audio.dataset.stopCue = identity;
       fadeBgmAudio(audio, 0, fadeMs, identity, () => {
@@ -4147,6 +4328,9 @@ function applyInlineBgmCue(
     const loopUrl = intro ? (loop ?? intro) : (loop ?? solo ?? url);
     const vol = rawCue.vol !== undefined ? Math.max(0, Math.min(255, rawCue.vol)) : 255;
     const scale = vol / 255;
+    const volTag = vol !== 255 ? vol : undefined;
+    const identity = bgmTransitionId(save.position.script, rawCueEv, "play", rawCue.track, volTag) ??
+      `${save.position.script}:${rawCueEv}:play:${rawCue.track}:${volTag ?? ""}`;
     const outgoingFadeMs = rawCue.fade === -2 ? 250 : fadeMs;
     if (audio.dataset.cue !== url || audio.dataset.stopCue) {
       if (outgoingFadeMs !== undefined && !audio.dataset.stopCue) startBgmOutgoing(audio, outgoingFadeMs);
@@ -4172,6 +4356,8 @@ function applyInlineBgmCue(
   }
   if (rawCue.vol !== undefined && save.bgm !== null && audio.dataset.cue) {
     const vol = Math.max(0, Math.min(255, rawCue.vol));
+    const identity = bgmTransitionId(save.position.script, rawCueEv, "sustain", undefined, vol) ??
+      `${save.position.script}:${rawCueEv}:sustain::${vol}`;
     setBgmGainForCue(audio, vol / 255, fadeMs, identity, true);
     if (save.bgm && (save.bgm.vol ?? 255) !== vol) {
       save.bgm = { track: save.bgm.track, ...(vol !== 255 ? { vol } : {}) };
@@ -4197,6 +4383,44 @@ function seedPreparedAmb(
   return prepared;
 }
 
+function stopSettledTransitionAudio(
+  tr: ActiveTransition,
+  remaining: readonly TransitionPhase[],
+): void {
+  const oneShotsToStop = new Set<number>();
+  const loopsToStop = new Set<number>();
+  for (const p of remaining) {
+    if (p.waitAmbCh !== undefined) oneShotsToStop.add(p.waitAmbCh);
+    for (const r of p.recs) {
+      if (r.ambStop !== undefined) {
+        oneShotsToStop.add(r.ambStop);
+        loopsToStop.add(r.ambStop);
+      }
+      if (r.amb) {
+        oneShotsToStop.add(r.amb.ch);
+        if (!r.amb.loop) loopsToStop.add(r.amb.ch);
+      }
+      if (r.ambPrepare) {
+        oneShotsToStop.add(r.ambPrepare.ch);
+        loopsToStop.add(r.ambPrepare.ch);
+      }
+      if (r.ambStart) {
+        oneShotsToStop.add(r.ambStart.ch);
+      }
+    }
+  }
+  // Stop every affected one-shot (both inherited from earlier lines and
+  // started by earlier phases of this transition), invalidating any pending
+  // packed `.vpk` resolution promises via `stopOneShotChannel`.
+  for (const ch of oneShotsToStop) stopOneShotChannel(ch);
+  for (const ch of loopsToStop) stopAmbChannel(ch);
+  // Also cancel any intermediate one-shot started by this transition that
+  // would otherwise linger after fast-forwarding past a multi-phase sequence.
+  for (const ch of tr.startedOneShots) {
+    if (remaining.length > 1) stopOneShotChannel(ch);
+  }
+}
+
 function startActiveTransition(
   el: HTMLElement,
   h: ReaderHooks,
@@ -4214,6 +4438,7 @@ function startActiveTransition(
   }
   ambScript = pos.script;
   const ranges = activeExecutedRanges(save);
+  const legacyBgm = !fullRecs.some((r) => r.conf === "high" && r.bgm !== undefined);
   const tr: ActiveTransition = {
     script: pos.script,
     ev: pos.event,
@@ -4227,6 +4452,8 @@ function startActiveTransition(
     startedOneShots: new Set(),
     prepared: fromEv >= 0 ? seedPreparedAmb(fullRecs, fromEv, ranges) : new Map(),
     hadInlineBgm: false,
+    legacyBgm,
+    legacyBgmApplied: false,
   };
   activeTransition = tr;
   const shell = el.querySelector(".reader") as HTMLElement;
@@ -4243,7 +4470,7 @@ function startActiveTransition(
   hint.style.display = "";
   hint.classList.add("loading");
   hint.textContent = "Scene transition… (click or Skip to continue)";
-  advanceHandler = () => settleActiveTransition();
+  advanceHandler = () => settleActiveTransition(false);
   runTransitionPhase(tr);
 }
 
@@ -4253,12 +4480,34 @@ function runTransitionPhase(tr: ActiveTransition): void {
     const phase = tr.phases[idx]!;
     const { el, hooks } = tr;
     const { save } = hooks;
+    const skippingNow = hooks.skip.active;
+    const phaseUninterruptible = isPhaseUninterruptible(phase);
     const seVol = hooks.settings.seVol ?? 0.765;
     seMixLevel = Math.max(0, Math.min(1, seVol));
+    const shell = el.querySelector(".reader") as HTMLElement;
     const stage = el.querySelector("#stage") as HTMLElement;
     const hint = el.querySelector("#hint") as HTMLElement;
     const chName = chapterOfScript(tr.script);
     const recsUpTo = tr.fullRecs.slice(0, phase.cutoffIndex + 1);
+
+    // Apply this phase's chroma & colour incrementally (not future phases).
+    sceneVfxPlayback = applySceneVfxPhase(
+      sceneVfxPlayback,
+      tr.script,
+      tr.ev,
+      phase.recs,
+      skippingNow && !phaseUninterruptible,
+    );
+
+    let imageReady = !phase.waitsForImage || (skippingNow && !phaseUninterruptible);
+    let onImageReadyCallback: (() => void) | null = null;
+    const markImageReady = () => {
+      if (imageReady) return;
+      imageReady = true;
+      const cb = onImageReadyCallback;
+      onImageReadyCallback = null;
+      cb?.();
+    };
 
     paintStage(
       stage,
@@ -4270,9 +4519,18 @@ function runTransitionPhase(tr: ActiveTransition): void {
       sceneVfxPlayback ?? undefined,
       recsUpTo,
       phase.recs,
+      false,
+      phase.waitsForImage && !imageReady ? markImageReady : undefined,
     );
+    paintPresentationPhase(shell, save, recsUpTo, phase.recs);
 
-    let bgmSeq = 0;
+    // Legacy v1/v2 packs without inline `bgm` cues still apply `bgm.json`
+    // immediately on phase 0 instead of delaying until the final render.
+    if (tr.legacyBgm && !tr.legacyBgmApplied) {
+      tr.legacyBgmApplied = true;
+      paintBgm(save, hooks.settings.bgmVol);
+    }
+
     for (const r of phase.recs) {
       if (r.se?.length && !audioSuspended && !moviePlaying()) {
         for (const id of r.se) {
@@ -4341,13 +4599,24 @@ function runTransitionPhase(tr: ActiveTransition): void {
       }
       if (r.bgm) {
         tr.hadInlineBgm = true;
-        applyInlineBgmCue(
-          r.bgm,
-          save,
-          hooks.settings.bgmVol,
-          `${tr.script}:${tr.ev}:tr:${idx}:${bgmSeq++}`,
-        );
+        applyInlineBgmCue(r.bgm, r.ev, save, hooks.settings.bgmVol);
       }
+    }
+
+    // Under Skip, interruptible phases settle without sleeping; uninterruptible
+    // waits (`arg2!=0`) still run to completion.
+    if (skippingNow && !phaseUninterruptible) {
+      if (phase.waitAmbCh !== undefined) stopOneShotChannel(phase.waitAmbCh);
+      continue;
+    }
+
+    // Blocking scene colour command in this phase: tick at 60 Hz until done.
+    if (phase.waitsForColour && sceneVfxPlayback?.colour.active) {
+      hint.textContent = "Scene transition… (click or Skip to continue)";
+      syncSceneColourTimer(stage, false, () => {
+        if (activeTransition === tr) runTransitionPhase(tr);
+      });
+      return;
     }
 
     if (phase.waitAmbCh !== undefined && seMixLevel > 0 && isAmbChannelActive(phase.waitAmbCh)) {
@@ -4380,12 +4649,45 @@ function runTransitionPhase(tr: ActiveTransition): void {
       return;
     }
 
+    const startPhaseDelay = () => {
+      if (activeTransition !== tr) return;
+      if (phase.waitMs > 0) {
+        hint.textContent = "Scene transition… (click or Skip to continue)";
+        tr.timer = window.setTimeout(() => {
+          tr.timer = null;
+          if (activeTransition === tr) runTransitionPhase(tr);
+        }, phase.waitMs);
+      } else {
+        runTransitionPhase(tr);
+      }
+    };
+
+    if (!imageReady) {
+      hint.textContent = "Loading next scene…";
+      let readyFired = false;
+      const onReady = () => {
+        if (readyFired || activeTransition !== tr) return;
+        readyFired = true;
+        tr.waitCleanup?.();
+        tr.waitCleanup = null;
+        if (tr.timer !== null) {
+          clearTimeout(tr.timer);
+          tr.timer = null;
+        }
+        startPhaseDelay();
+      };
+      onImageReadyCallback = onReady;
+      const loadSafety = window.setTimeout(onReady, 12_000);
+      tr.timer = loadSafety;
+      tr.waitCleanup = () => {
+        onImageReadyCallback = null;
+        clearTimeout(loadSafety);
+      };
+      return;
+    }
+
     if (phase.waitMs > 0) {
-      hint.textContent = "Scene transition… (click or Skip to continue)";
-      tr.timer = window.setTimeout(() => {
-        tr.timer = null;
-        if (activeTransition === tr) runTransitionPhase(tr);
-      }, phase.waitMs);
+      startPhaseDelay();
       return;
     }
   }
@@ -4396,36 +4698,46 @@ function runTransitionPhase(tr: ActiveTransition): void {
     transitionCompletedFor = { script: tr.script, ev: tr.ev };
     ambCursor = { script: tr.script, ev: tr.ev };
     seCursor = { script: tr.script, ev: tr.ev };
+    presentationCursor = { script: tr.script, ev: tr.ev };
     if (tr.hadInlineBgm) bgmCursor = { script: tr.script, ev: tr.ev };
     if (readerLive) renderReader(tr.el, tr.hooks);
   }
 }
 
-function settleActiveTransition(): void {
+function settleActiveTransition(fromSkip = false): void {
   if (!activeTransition) return;
   const tr = activeTransition;
+  // When triggered by Skip, honor any upcoming uninterruptible Wait/WaitSE by
+  // fast-forwarding only up to the uninterruptible phase instead of dropping it.
+  if (fromSkip && hasUninterruptiblePhase(tr.phases, Math.max(0, tr.phaseIndex - 1))) {
+    const curPhase = tr.phases[Math.max(0, tr.phaseIndex - 1)];
+    if (curPhase && isPhaseUninterruptible(curPhase)) return;
+    if (tr.timer !== null) {
+      clearTimeout(tr.timer);
+      tr.timer = null;
+    }
+    tr.waitCleanup?.();
+    tr.waitCleanup = null;
+    if (curPhase?.waitAmbCh !== undefined) stopOneShotChannel(curPhase.waitAmbCh);
+    runTransitionPhase(tr);
+    return;
+  }
   const remaining = tr.phases.slice(Math.max(0, tr.phaseIndex - 1));
   cancelActiveTransition();
-  const channelsToStop = new Set<number>();
-  for (const p of remaining) {
-    if (p.waitAmbCh !== undefined) channelsToStop.add(p.waitAmbCh);
-    for (const r of p.recs) {
-      if (r.ambStop !== undefined && tr.startedOneShots.has(r.ambStop)) {
-        channelsToStop.add(r.ambStop);
-      }
-      if (r.amb && tr.startedOneShots.has(r.amb.ch)) {
-        channelsToStop.add(r.amb.ch);
-      }
-      if (r.ambPrepare && tr.startedOneShots.has(r.ambPrepare.ch)) {
-        channelsToStop.add(r.ambPrepare.ch);
-      }
-    }
-  }
-  for (const ch of channelsToStop) stopOneShotChannel(ch);
+  stopSettledTransitionAudio(tr, remaining);
+  sceneVfxPlayback = reconcileSceneVfx(
+    sceneVfxPlayback,
+    tr.script,
+    tr.ev,
+    tr.fullRecs,
+    activeExecutedRanges(tr.hooks.save),
+    true,
+  );
   transitionCursor = { script: tr.script, ev: tr.ev };
   transitionCompletedFor = { script: tr.script, ev: tr.ev };
   ambCursor = { script: tr.script, ev: tr.ev };
   seCursor = { script: tr.script, ev: tr.ev };
+  presentationCursor = { script: tr.script, ev: tr.ev };
   stageSeekPending = true;
   if (readerLive) renderReader(tr.el, tr.hooks);
 }
@@ -4559,6 +4871,7 @@ export function resolveSpriteFrame(
   event: number,
   executedRanges?: readonly [number, number][],
   version = 1,
+  retireRecs?: ReadonlySet<BnrRec>,
 ): {
   sprites: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition?: { effect: number; durationMs: number } }[];
   retiring: { id: number; stem: string; pos: number | null; style?: { layer: number; alpha: number }; transition: { effect: number; durationMs: number } }[];
@@ -4573,9 +4886,10 @@ export function resolveSpriteFrame(
   for (const r of ordered) {
     if (r.conf !== "high" || r.ev > event) continue;
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
+    const mayRetire = retireRecs !== undefined ? retireRecs.has(r) : r.ev === event;
     if (r.sprClear) {
       const durationMs = imageFadeMs(r, version) ?? 0;
-      if (r.ev === event && durationMs > 0) {
+      if (mayRetire && durationMs > 0) {
         for (const [id, sprite] of active) retiring.push({ ...sprite, id,
           transition: { effect: 0, durationMs } });
       }
@@ -4586,7 +4900,7 @@ export function resolveSpriteFrame(
       ...(r.sprTransition ? { transition: r.sprTransition } : {}) });
     else if (r.sprHide !== undefined) {
       const sprite = active.get(r.sprHide);
-      if (sprite && r.ev === event && r.sprHideTransition?.durationMs) {
+      if (sprite && mayRetire && r.sprHideTransition?.durationMs) {
         retiring.push({ ...sprite, id: r.sprHide, transition: r.sprHideTransition });
       }
       active.delete(r.sprHide);
@@ -4594,9 +4908,11 @@ export function resolveSpriteFrame(
   }
   const byLayer = (a: Sprite, b: Sprite): number =>
     (a.style?.layer ?? 0) - (b.style?.layer ?? 0);
+  // Never emit a retirement for a sprite that was reintroduced in the same phase.
+  const finalRetiring = retiring.filter((r) => !active.has(r.id));
   return {
     sprites: [...active.entries()].map(([id, s]) => ({ id, ...s })).sort(byLayer),
-    retiring: retiring.sort(byLayer),
+    retiring: finalRetiring.sort(byLayer),
   };
 }
 
@@ -4625,6 +4941,8 @@ function paintSprites(
   save: SaveData,
   seeking: boolean,
   recsOverride?: BnrRec[] | null,
+  retireRecs?: ReadonlySet<BnrRec>,
+  inTransitionPhase = false,
 ): void {
   if (seeking) resetStageSprites(stage);
   const frame = resolveSpriteFrame(
@@ -4632,14 +4950,15 @@ function paintSprites(
     save.position.event,
     activeExecutedRanges(save),
     bnrVersion,
+    retireRecs,
   );
   const active = frame.sprites;
   const chapter = chapterOfScript(save.position.script);
   const previousEvent = Number(stage.dataset.spriteEvent);
   const sameScript = stage.dataset.spriteScript === save.position.script;
-  const canAnimate = stage.dataset.spriteScript === save.position.script &&
+  const canAnimate = (inTransitionPhase || (stage.dataset.spriteScript === save.position.script &&
     Number.isFinite(previousEvent) && save.position.event >= previousEvent &&
-    save.position.event - previousEvent <= 1 && !curHooks?.skip.active;
+    save.position.event - previousEvent <= 1)) && !curHooks?.skip.active;
   const discontinuity = stage.dataset.spriteScript !== undefined &&
     (!sameScript || save.position.event < previousEvent ||
       save.position.event - previousEvent > 1 || !!curHooks?.skip.active);

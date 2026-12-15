@@ -1061,3 +1061,74 @@ def test_corpus_1001_waits_and_1002_transition_sequence(monkeypatch):
     ]
     # 1002 ev 215 carries ambWait on ch 2 (waiting for SE_9764 lecture to finish).
     assert any(r.get("ambWait") == 2 for r in r1002 if r["ev"] == 215)
+
+
+def test_inline_bgm_gates_tainted_and_folds_unary_minus():
+    import decode_bnr
+    # 3008:66 shape: variable read (2,1) + literal 0 + (6,27) -> must NOT emit a stop.
+    tainted_body = [2, 1, 5, 3, 0, 6, 27, 5, 3, 0xFFFFFFFE, 5, 3, 1, 5, 3, 255, 4, 158]
+    assert decode_bnr.inline_bgm_records(tainted_body, 66) == []
+    # 1003 shape: fade=2 followed by unary minus (6,23) -> fade=-2 (no 33ms ramp!).
+    neg_fade_body = [5, 3, 28, 5, 3, 2, 6, 23, 5, 3, 0, 5, 3, 0, 4, 158]
+    assert decode_bnr.inline_bgm_records(neg_fade_body, 10) == [
+        {"ev": 10, "bgm": {"fade": -2, "track": 28, "vol": 0}, "conf": "high"},
+    ]
+    # Untainted literal track 0 still emits a stop.
+    zero_body = pushes(0, 60, 1, 255) + [4, 158]
+    assert decode_bnr.inline_bgm_records(zero_body, 12) == [
+        {"ev": 12, "bgm": {"fade": 60, "fadeMs": 1000, "stop": True}, "conf": "high"},
+    ]
+
+
+def test_wait_uninterruptible_and_bg_async_flags():
+    import decode_bnr
+    # Wait [frames, 0, 1] preserves waitUninterruptible; ms-mode [frames, 1, 0] is gated.
+    assert decode_bnr.mode_records(pushes(60, 0, 1) + [4, 194], 5) == [
+        {"ev": 5, "wait": 60, "waitUninterruptible": True, "conf": "high"},
+    ]
+    assert decode_bnr.mode_records(pushes(1000, 1, 0) + [4, 194], 5) == []
+
+    # Extended (4,225) with arg10==0 emits bgAsync: True; arg10==1 omits it.
+    import struct
+    f2 = struct.unpack("<I", struct.pack("<f", 2.0))[0]
+    ext_async = (
+        pushes(1, 2001, 1, 120, 0, 120, 0)
+        + [5, 4, f2, 5, 4, f2]
+        + pushes(0, 0)
+        + [4, 225]
+    )
+    row_async = _img_row(_decode_syn(ext_async))
+    assert row_async.get("bgAsync") is True
+    assert row_async.get("fadeMs") == 2000
+
+    ext_block = (
+        pushes(1, 2001, 1, 120, 0, 120, 0)
+        + [5, 4, f2, 5, 4, f2]
+        + pushes(0, 1)
+        + [4, 225]
+    )
+    row_block = _img_row(_decode_syn(ext_block))
+    assert "bgAsync" not in row_block
+
+
+@pytest.mark.skipif(not os.path.isfile(SCRIPT_PAK),
+                    reason="BYOA JP script.pak not present")
+def test_corpus_1013_movie_wait_boundaries_and_2001_bg_async(monkeypatch):
+    import decode_bnr
+    with open(SCRIPT_PAK, "rb") as f:
+        data = f.read()
+    monkeypatch.setattr(decode_bnr, "JPGAME", data)
+
+    # 1013: post-movie Wait(240) after mv08 (ev 479) must anchor to ev 480,
+    # NOT clamp backwards to ev 478 before movie 1.
+    r1013 = decode_bnr.decode_script(data, "1013")
+    assert not any(r.get("wait") == 240 for r in r1013 if r["ev"] == 478)
+    assert any(r.get("wait") == 240 for r in r1013 if r["ev"] >= 480)
+
+    # 2001 ev 5: extended (4,225) with arg10==0 carries bgAsync: True.
+    r2001 = decode_bnr.decode_script(data, "2001")
+    assert any(r.get("bgAsync") is True and r.get("fadeMs") == 2000 for r in r2001 if r["ev"] == 5)
+
+    # 2010: uninterruptible Wait(frames, 0, 1) preserves waitUninterruptible.
+    r2010 = decode_bnr.decode_script(data, "2010")
+    assert any(r.get("waitUninterruptible") is True for r in r2010)

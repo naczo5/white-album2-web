@@ -52,7 +52,7 @@ def next_event_map(events: list[dict]) -> list[int]:
     return out
 
 
-_LABEL_OPS = (131, 144)
+_LABEL_OPS = (131, 144, 193)
 
 
 def anchor_stmts(payload, next_ev: list[int]) -> list[int]:
