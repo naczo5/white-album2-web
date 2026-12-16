@@ -5,9 +5,14 @@
 // high-confidence .bnr presentation records only (docs/QA.md).
 
 import "./effects.css";
+import { animationSpec, imageUrl } from "../engine/assets";
 import { isEventInExecutedRanges } from "../engine/cfg-vm";
+import type { InasAnimation } from "../engine/types";
+import { advanceInasPlayer, createInasPlayer, type InasPlayerState } from "./bmp";
 
 const UNCHANGED = -1000;
+const WEATHER_CURVE = Array.from({ length: 256 }, (_, i) => Math.round(Math.sin((i * Math.PI) / 128) * 4096));
+const PROVEN_SHAKE_TYPES = new Set([0, 1, 2, 9, 12, 13, 15]);
 
 /** Shake `frames` are engine frames at 60 Hz. The peer's
  * `AddShakeAnimation` builds `frame/2` two-segment tweens of `FrameTime`
@@ -25,6 +30,11 @@ export interface WeatherState {
   sy: number;
   count: number;
   turb?: number;
+  /** Native weather layer priority (`0 | 1 | 2`). Controls z-ordering
+   * relative to overlays and the text window when specified. */
+  flag2?: number;
+  /** High bits (`code & 0xe00`) from SetWeather/SetWeather2 (perspective/mixed snow). */
+  flags?: number;
   /** Native weather scope (0/1/2). Selects the tint group, while depth
    * ordering still uses one canvas above the stage. */
   index?: number;
@@ -39,6 +49,7 @@ export interface WeatherRec {
     sy?: number;
     count?: number;
     turb?: number;
+    flag2?: number;
     index?: number;
   };
   weatherStop?: boolean;
@@ -56,11 +67,15 @@ export interface ShakeCue {
   strength: number;
   frames: number;
   direction?: number;
+  speed?: number;
+  scope?: number;
+  wait?: boolean;
 }
 
 export interface ShakeRec {
   ev: number;
   shake?: ShakeCue;
+  shakeStop?: boolean;
   conf: string;
 }
 
@@ -136,6 +151,10 @@ function mergeWeather(
   };
   const turb = mergedOptional(w.turb, mode === null ? prev?.turb : prev?.turb === undefined ? undefined : 0);
   if (turb !== undefined) next.turb = turb;
+  const flag2 = mergedOptional(w.flag2, prev?.flag2);
+  if (flag2 !== undefined) next.flag2 = flag2;
+  const rawFlags = rawMode === null ? prev?.flags : ((rawMode & 0xe00) || undefined);
+  if (rawFlags !== undefined && rawFlags !== 0) next.flags = rawFlags;
   const index = mergedOptional(w.index, prev?.index);
   if (index !== undefined) next.index = index;
   return next;
@@ -179,6 +198,23 @@ export function resolveWeather(
   };
 }
 
+/** Whether a `ResetWeather` `(4,175)` high-confidence record crosses `(from, to]`. */
+export function hasWeatherStop(
+  recs: readonly WeatherRec[] | null | undefined,
+  from: number,
+  to: number,
+  executedRanges?: readonly [number, number][],
+): boolean {
+  if (!recs?.length || to <= from) return false;
+  for (const r of recs) {
+    if (r.conf !== "high" || !r.weatherStop) continue;
+    if (r.ev <= from || r.ev > to) continue;
+    if (!inExecutedRanges(executedRanges, r.ev, to)) continue;
+    return true;
+  }
+  return false;
+}
+
 /** Latest calendar stamp at/before the event. The reader only shows a stamp
  * when this record is *new* (forward step / skip), never on a re-render or a
  * loaded save, so the badge behaves like the transient engine popup. */
@@ -220,17 +256,33 @@ export function formatCalendar(c: { year: number; month: number; day: number; do
   return weekday ? `${date} · ${weekday}` : date;
 }
 
+/** Native shake frame count after resolving -1 (15f) / -2 (30f) sentinels. */
+export function normalizeShakeFrames(frames: number): number {
+  if (!Number.isFinite(frames)) return 0;
+  if (frames === -1) return 15;
+  if (frames === -2) return 30;
+  return frames > 0 ? Math.min(600, Math.round(frames)) : 0;
+}
+
 /** Shake duration in ms: `frames * 1000/60` (engine 60 Hz frame).
  * Capped so a corrupt frame count cannot wedge the frame. */
 export function shakeDurationMs(frames: number): number {
-  if (!Number.isFinite(frames) || frames <= 0) return 0;
-  return Math.min(10_000, Math.round(frames * SCRIPT_FRAME_MS));
+  if (!Number.isFinite(frames) || (frames <= 0 && frames !== -1 && frames !== -2)) return 0;
+  const norm = normalizeShakeFrames(frames);
+  if (norm <= 0) return 0;
+  return Math.min(10_000, Math.round(norm * SCRIPT_FRAME_MS));
+}
+
+export function isValidShakeCue(cue: ShakeCue | undefined): cue is ShakeCue {
+  if (!cue || !PROVEN_SHAKE_TYPES.has(cue.type)) return false;
+  if (cue.scope !== undefined && cue.scope !== 0 && cue.scope !== 0x100 && cue.scope !== 0x200) return false;
+  if ((cue.type === 2 || cue.type === 15) && cue.strength === 0) return false;
+  return true;
 }
 
 /** Latest valid shake crossing `(from, to]`. Same-step re-renders pass
  * from === to and never replay; skipped directive events are crossed, so their
- * shake still fires once. Types other than 1 (horizontal) and 9 (2D) are
- * ignored (the decoder emits other handlers as hypothesis). */
+ * shake still fires once. `shakeStop` cancels prior crossed cues. */
 export function resolveShakeCue(
   recs: readonly ShakeRec[] | null | undefined,
   from: number,
@@ -243,13 +295,58 @@ export function resolveShakeCue(
     .map((r, i) => ({ r, i }))
     .sort((a, b) => a.r.ev - b.r.ev || a.i - b.i);
   for (const { r } of ordered) {
-    if (r.conf !== "high" || !r.shake) continue;
+    if (r.conf !== "high") continue;
     if (r.ev <= from || r.ev > to) continue;
     if (!inExecutedRanges(executedRanges, r.ev, to)) continue;
-    if (r.shake.type !== 1 && r.shake.type !== 9) continue;
+    if (r.shakeStop) {
+      out = null;
+      continue;
+    }
+    if (!isValidShakeCue(r.shake)) continue;
     out = { ...r.shake, ev: r.ev };
   }
   return out;
+}
+
+/** Whether a `StopShake` `(4,151)` high-confidence record crosses `(from, to]`. */
+export function hasShakeStop(
+  recs: readonly ShakeRec[] | null | undefined,
+  from: number,
+  to: number,
+  executedRanges?: readonly [number, number][],
+): boolean {
+  if (!recs?.length || to <= from) return false;
+  for (const r of recs) {
+    if (r.conf !== "high" || !r.shakeStop) continue;
+    if (r.ev <= from || r.ev > to) continue;
+    if (!inExecutedRanges(executedRanges, r.ev, to)) continue;
+    return true;
+  }
+  return false;
+}
+
+/** Active continuous (`frames === 0`) shake at `event`, if any, for load/seek parity. */
+export function resolveActiveShake(
+  recs: readonly ShakeRec[] | null | undefined,
+  event: number,
+  executedRanges?: readonly [number, number][],
+): (ShakeCue & { ev: number; seq: number }) | null {
+  if (!recs?.length) return null;
+  let active: (ShakeCue & { ev: number; seq: number }) | null = null;
+  const ordered = recs
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => a.r.ev - b.r.ev || a.i - b.i);
+  for (const { r, i } of ordered) {
+    if (r.conf !== "high" || r.ev > event) continue;
+    if (!inExecutedRanges(executedRanges, r.ev, event)) continue;
+    if (r.shakeStop) {
+      active = null;
+      continue;
+    }
+    if (!isValidShakeCue(r.shake)) continue;
+    active = r.shake.frames === 0 ? { ...r.shake, ev: r.ev, seq: i } : null;
+  }
+  return active;
 }
 
 // ---- Weather canvas layer ------------------------------------------------
@@ -274,6 +371,10 @@ class WeatherLayer {
   readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D | null;
   private state: WeatherState | null = null;
+  private renderState: WeatherState | null = null;
+  private stopping = false;
+  private chapter = "";
+  private rainAni: { file: string; spec: InasAnimation; textures: (HTMLImageElement | null)[]; player: InasPlayerState; elapsed: number } | null = null;
   private particles: Particle[] = [];
   private w = 1280;
   private h = 720;
@@ -368,28 +469,95 @@ class WeatherLayer {
 
   private sameState(a: WeatherState | null, b: WeatherState | null): boolean {
     if (!a || !b) return a === b;
-    // `index` is a layer/z-order hint, not a particle identity: the 121
-    // index-only ChangeWeather statements must not reseed the field.
+    // `index` / `flag2` are layer/z-order hints, not a particle identity:
+    // index/priority-only ChangeWeather calls must not reseed the field.
     return a.mode === b.mode && a.sx === b.sx && a.sy === b.sy &&
-      a.count === b.count && a.turb === b.turb;
+      a.count === b.count && a.turb === b.turb && (a.flags ?? 0) === (b.flags ?? 0);
   }
 
-  setState(next: WeatherState | null): void {
-    if (this.sameState(this.state, next)) {
+  private syncLayerOrder(cfg: WeatherState | null): void {
+    if (!cfg) {
+      this.canvas.classList.remove("weather-environment");
+      this.canvas.style.removeProperty("z-index");
+      return;
+    }
+    this.canvas.classList.toggle("weather-environment", cfg.mode !== 0 && !cfg.index);
+    if (cfg.flag2 === 0) this.canvas.style.zIndex = "10";
+    else if (cfg.flag2 === 1) this.canvas.style.zIndex = "65";
+    else if (cfg.flag2 === 2) this.canvas.style.zIndex = "82";
+    else this.canvas.style.removeProperty("z-index");
+  }
+
+  private loadRainAnimation(chapter: string): void {
+    const spec = animationSpec("雨640x360.ani", chapter);
+    if (!spec || typeof Image === "undefined") {
+      this.rainAni = null;
+      return;
+    }
+    const key = `${chapter}:雨640x360.ani`;
+    if (this.rainAni?.file === key) return;
+    const entry = {
+      file: key,
+      spec,
+      textures: new Array<HTMLImageElement | null>(spec.textures.length).fill(null),
+      player: advanceInasPlayer(createInasPlayer(), spec, 60),
+      elapsed: 0,
+    };
+    this.rainAni = entry;
+    spec.textures.forEach((texName, idx) => {
+      const url = imageUrl(texName, chapter);
+      if (!url) return;
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        if (this.rainAni === entry) entry.textures[idx] = img;
+      };
+      img.src = url;
+    });
+  }
+
+  setState(next: WeatherState | null, opts?: { gradual?: boolean; chapter?: string }): void {
+    const chapter = opts?.chapter ?? this.chapter;
+    this.chapter = chapter;
+    if (!next && opts?.gradual && (this.state || this.stopping) && !this.reduced && this.particles.length > 0 && this.state?.mode !== 0) {
+      // Forward ResetWeather (4,175): retire active particles naturally off-screen.
+      this.stopping = true;
+      this.renderState = { ...(this.state ?? this.renderState!) };
+      this.state = null;
       this.sync();
       return;
     }
+    if (this.sameState(this.state, next) && !this.stopping) {
+      if (next && this.state) {
+        this.state.index = next.index;
+        this.state.flag2 = next.flag2;
+        if (this.renderState) {
+          this.renderState.index = next.index;
+          this.renderState.flag2 = next.flag2;
+        }
+        this.syncLayerOrder(this.state);
+        if (next.mode === 0) this.loadRainAnimation(chapter);
+      }
+      this.sync();
+      return;
+    }
+    this.stopping = false;
     this.state = next ? { ...next } : null;
+    this.renderState = this.state ? { ...this.state } : null;
     this.time = 0;
     if (!this.state) {
+      this.rainAni = null;
       this.particles = [];
+      this.syncLayerOrder(null);
       this.stop();
       this.canvas.hidden = true;
       this.clear();
       return;
     }
+    if (this.state.mode === 0) this.loadRainAnimation(chapter);
+    else this.rainAni = null;
     this.canvas.hidden = false;
-    this.canvas.classList.toggle("weather-environment", this.state.mode !== 0 && !this.state.index);
+    this.syncLayerOrder(this.state);
     this.measure();
     this.seed();
     this.draw();
@@ -402,13 +570,14 @@ class WeatherLayer {
   }
 
   private sync(): void {
-    if (!this.state) {
+    const active = this.state ?? (this.stopping ? this.renderState : null);
+    if (!active) {
       this.stop();
       this.canvas.hidden = true;
       return;
     }
     this.canvas.hidden = false;
-    if (this.state.count <= 0) {
+    if (!this.stopping && active.count <= 0 && active.mode !== 0) {
       this.clear();
       this.stop();
       return;
@@ -426,7 +595,8 @@ class WeatherLayer {
 
   private readonly frame = (now: number) => {
     this.raf = null;
-    if (!this.state || !this.live || this.reduced ||
+    const active = this.state ?? (this.stopping ? this.renderState : null);
+    if (!active || !this.live || this.reduced ||
       (typeof document !== "undefined" && document.hidden) ||
       this.canvas.isConnected === false) {
       return;
@@ -435,7 +605,15 @@ class WeatherLayer {
     this.last = now;
     this.step(dt);
     this.draw();
-    this.raf = requestAnimationFrame(this.frame);
+    if (this.state || (this.stopping && this.particles.length > 0)) {
+      this.raf = requestAnimationFrame(this.frame);
+    } else if (this.stopping) {
+      this.stopping = false;
+      this.renderState = null;
+      this.syncLayerOrder(null);
+      this.canvas.hidden = true;
+      this.clear();
+    }
   };
 
   private stop(): void {
@@ -450,7 +628,7 @@ class WeatherLayer {
   }
 
   private seed(): void {
-    const cfg = this.state;
+    const cfg = this.state ?? (this.stopping ? this.renderState : null);
     this.particles = [];
     if (!cfg) return;
     const scale = this.h / 720;
@@ -459,16 +637,23 @@ class WeatherLayer {
     const isRain = cfg.mode === 4 || cfg.mode === 0;
     const cap = isRain ? 420 : cfg.mode === 1 ? 260 : 520;
     const maxCount = this.reduced ? Math.min(120, cap) : cap;
-    const count = Math.min(maxCount, Math.max(0, Math.round(cfg.count)));
+    const rawCount = cfg.mode === 0 && cfg.count <= 0 ? 180 : cfg.count;
+    const count = Math.min(maxCount, Math.max(0, Math.round(rawCount)));
     const turb = Math.max(0, Math.min(100, cfg.turb ?? 0));
+    const flags = cfg.flags ?? 0;
     for (let i = 0; i < count; i++) {
       const rand = Math.random;
       const snow = cfg.mode === 3 || cfg.mode === 6;
       const petal = cfg.mode === 1;
+      const snowTier = snow && (flags & 0x600) ? rand() : 1;
       const size = petal
         ? 2.4 + rand() * 3.2
         : snow
-          ? (cfg.mode === 6 ? 1.6 : 1) + rand() * (cfg.mode === 6 ? 2.4 : 1.5)
+          ? snowTier < 0.08 && (flags & 0x200)
+            ? 3.2 + rand() * 2.2
+            : snowTier < 0.22 && (flags & 0x400)
+              ? 2.0 + rand() * 1.8
+              : (cfg.mode === 6 ? 1.6 : 1) + rand() * (cfg.mode === 6 ? 2.4 : 1.5)
           : 1;
       this.particles.push({
         x: rand() * this.w,
@@ -477,7 +662,7 @@ class WeatherLayer {
         vy: (baseVy === 0 ? 0 : baseVy) * (0.62 + rand() * 0.76),
         size,
         len: isRain ? 8 + rand() * 14 : 0,
-        alpha: isRain ? 0.25 + rand() * 0.3 : 0.35 + rand() * 0.5,
+        alpha: isRain ? 0.25 + rand() * 0.3 : snow && (flags & 0x800) ? 0.55 + rand() * 0.3 : 0.35 + rand() * 0.5,
         angle: rand() * Math.PI * 2,
         spin: (rand() - 0.5) * 2.6,
         sway: 0.5 + rand() * 1.6,
@@ -492,16 +677,34 @@ class WeatherLayer {
   }
 
   private step(dt: number): void {
-    const cfg = this.state;
+    const cfg = this.state ?? (this.stopping ? this.renderState : null);
     if (!cfg) return;
+    if (cfg.mode === 0 && this.rainAni && this.rainAni.spec.frames.length > 0 && this.rainAni.spec.clips.length > 0) {
+      this.rainAni.elapsed += dt * 60;
+      while (this.rainAni.elapsed >= 1) {
+        this.rainAni.elapsed -= 1;
+        this.rainAni.player = advanceInasPlayer(this.rainAni.player, this.rainAni.spec, 60);
+      }
+    }
     this.time += dt;
+    const persp = cfg.mode === 3 && ((cfg.flags ?? 0) & 0x800) !== 0;
+    const keep: Particle[] = this.stopping ? [] : this.particles;
     for (const p of this.particles) {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
+      if (persp) {
+        p.x += ((p.x - this.w * 0.5) / Math.max(1, this.w * 0.5)) * 18 * (p.size / 2) * dt;
+      }
       if (p.swayAmp > 0) {
         p.x += Math.sin(this.time * p.sway + p.phase) * p.swayAmp * dt;
       }
       if (cfg.mode === 1) p.angle += p.spin * dt;
+      const outY = p.y > this.h + 48 || p.y < -48;
+      const outX = p.x > this.w + 48 || p.x < -48;
+      if (this.stopping) {
+        if (!outY && !outX) keep.push(p);
+        continue;
+      }
       // Wrap with a small margin so particles re-enter rather than pop at an
       // edge. Upward-moving systems (negative sy) wrap the other way too.
       if (p.y > this.h + 48) {
@@ -514,13 +717,30 @@ class WeatherLayer {
       if (p.x > this.w + 48) p.x = -48;
       else if (p.x < -48) p.x = this.w + 48;
     }
+    if (this.stopping) this.particles = keep;
   }
 
   private draw(): void {
     const ctx = this.ctx;
-    const cfg = this.state;
+    const cfg = this.state ?? (this.stopping ? this.renderState : null);
     if (!ctx || !cfg) return;
     ctx.clearRect(0, 0, this.w, this.h);
+    if (cfg.mode === 0 && this.rainAni && this.rainAni.spec.frames.length > 0 && this.rainAni.player.frame !== null) {
+      const framePieces = this.rainAni.spec.frames[this.rainAni.player.frame];
+      if (framePieces && framePieces.some((pc) => this.rainAni!.textures[pc[0]!]?.complete)) {
+        const sx = this.w / 1280;
+        const sy = this.h / 720;
+        for (const pc of framePieces) {
+          const [texIdx = 0, srcX = 0, srcY = 0, pw = 0, ph = 0, px = 0, py = 0] = pc;
+          const tex = this.rainAni.textures[texIdx];
+          if (!tex || !tex.complete || pw <= 0 || ph <= 0) continue;
+          const dx = (640 + px * 2) * sx;
+          const dy = (360 + py * 2) * sy;
+          ctx.drawImage(tex, srcX, srcY, pw, ph, dx, dy, pw * 2 * sx, ph * 2 * sy);
+        }
+        return;
+      }
+    }
     if (cfg.mode === 4 || cfg.mode === 0) {
       ctx.lineCap = "round";
       ctx.lineWidth = 1.1;
@@ -583,7 +803,11 @@ let weatherLive = false;
 /** Mount/update the one weather layer for `reader`. A null state clears it
  * (weather stop, movie, or a script with no cue). Re-renders with the same
  * state do not recreate the canvas or restart the rAF loop. */
-export function mountWeather(reader: HTMLElement, state: WeatherState | null): void {
+export function mountWeather(
+  reader: HTMLElement,
+  state: WeatherState | null,
+  opts?: { gradual?: boolean; chapter?: string },
+): void {
   if (typeof document === "undefined") return;
   if (activeWeather && (activeWeather.reader !== reader || !activeWeather.canvas.isConnected)) {
     activeWeather.dispose();
@@ -591,7 +815,7 @@ export function mountWeather(reader: HTMLElement, state: WeatherState | null): v
   }
   if (!activeWeather) activeWeather = new WeatherLayer(reader);
   activeWeather.live = weatherLive;
-  activeWeather.setState(state);
+  activeWeather.setState(state, opts);
 }
 
 /** Reader live state (main.ts screen changes). Hiding the document pauses on
@@ -652,8 +876,15 @@ export function hideCalendar(reader?: HTMLElement | null): void {
 
 // ---- Screen shake --------------------------------------------------------
 
+/** Screen shake engine matching `SceneShake::update` at 60 Hz across all 7
+ * proven types `{0, 1, 2, 9, 12, 13, 15}`, scopes `{0, 0x100, 0x200}`,
+ * `frames == 0` continuous shakes, and `-1=15f`/`-2=30f` sentinels. Uses the
+ * independent CSS `translate`/`scale`/`rotate` properties so `transform` camera
+ * animations on child elements stay intact. */
 let shakeCleanup: (() => void) | null = null;
 let shakeTimer: number | null = null;
+let shakeRandomDir = 0;
+let shakeRandomHalf = false;
 
 /** Native compass vectors; older decoded records default to horizontal. */
 export function shakeDirection(direction?: number): [number, number] {
@@ -662,51 +893,171 @@ export function shakeDirection(direction?: number): [number, number] {
     ? vectors[direction] : [1, 0];
 }
 
-/** Apply a type 1 (horizontal) / 9 (2D) shake to the stage. The animation
- * drives the CSS `translate` property, never `transform`, so a camera/zoom
- * transform on the same element still composes. Duration is
- * `frames * 1000/60 ms` (engine 60 Hz frame). The dialogue box is a sibling
- * and never shakes. */
+export interface ShakePose {
+  x: number;
+  y: number;
+  scale: number;
+  angle: number;
+}
+
+/** Pure single-tick `SceneShake::update` evaluator for unit & runtime use. */
+export function computeShakePose(
+  cue: ShakeCue,
+  elapsed: number,
+  ticks: number,
+  state: { dir: number; randomHalf: boolean },
+): ShakePose {
+  const amp = Math.max(0, Math.min(46340, Math.abs(Math.round(cue.strength))));
+  const speed = cue.speed ?? 128;
+  const pose: ShakePose = { x: 0, y: 0, scale: 1, angle: 0 };
+  const wave = (): number => {
+    const phase = Math.trunc((speed * elapsed) / 8);
+    let amount = Math.trunc((WEATHER_CURVE[phase & 255] * amp) / 4096);
+    if (ticks !== 0) amount = Math.trunc((amount * (ticks - elapsed)) / ticks);
+    return amount;
+  };
+  if (cue.type === 0) {
+    const [dx, dy] = shakeDirection(state.dir);
+    const amount = wave();
+    pose.x = amount * dx;
+    pose.y = amount * dy;
+  } else if (cue.type === 1) {
+    const [dx, dy] = shakeDirection(cue.direction);
+    const amount = (elapsed % 8) >= 4 ? 1 : -1;
+    pose.x = amount * amp * dx;
+    pose.y = amount * amp * dy;
+  } else if (cue.type === 9) {
+    if (!state.randomHalf) {
+      let nextDir = Math.floor(Math.random() * 8);
+      for (let i = 0; i < 8 && nextDir === state.dir; i++) nextDir = (nextDir + 1) % 8;
+      state.dir = nextDir;
+    }
+    state.randomHalf = !state.randomHalf;
+    const [dx, dy] = shakeDirection(state.dir);
+    pose.x = amp * dx;
+    pose.y = amp * dy;
+  } else if (cue.type === 2 || cue.type === 15) {
+    if (amp > 0) {
+      let tri = (elapsed * 2) % (amp * 2);
+      if (tri >= amp) tri = amp * 2 - tri;
+      const gain = cue.type === 2 ? 1 : (speed - 100) / 100;
+      pose.scale = Math.max(0.05, 1 + gain * ((tri * tri) / (amp * amp)));
+    }
+  } else if (cue.type === 12) {
+    const dirOdd = (state.dir % 2) !== 0;
+    if (ticks !== 0) {
+      const remaining = 360 - Math.trunc((elapsed * 360) / ticks);
+      const phase = 360 - Math.trunc((remaining * remaining) / 360);
+      const angle = Math.trunc((phase * amp) / 2) % 360;
+      pose.angle = dirOdd ? angle : 360 - angle;
+    } else {
+      pose.angle = ((elapsed * amp) * (dirOdd ? 1 : -1)) / 100;
+      if (cue.speed !== undefined && cue.speed > 0) pose.scale = cue.speed / 4096;
+    }
+  } else if (cue.type === 13) {
+    pose.angle = -wave();
+  }
+  return pose;
+}
+
+function setPoseOnElement(el: HTMLElement | null, pose: ShakePose | null, pxScale: number): void {
+  if (!el) return;
+  if (!pose) {
+    el.style.removeProperty("translate");
+    el.style.removeProperty("scale");
+    el.style.removeProperty("rotate");
+    return;
+  }
+  const tx = pose.x * pxScale;
+  const ty = pose.y * pxScale;
+  if (tx !== 0 || ty !== 0) el.style.translate = `${tx.toFixed(2)}px ${ty.toFixed(2)}px`;
+  else el.style.removeProperty("translate");
+  if (pose.scale !== 1) el.style.scale = String(Number(pose.scale.toFixed(4)));
+  else el.style.removeProperty("scale");
+  if (pose.angle !== 0) el.style.rotate = `${pose.angle.toFixed(2)}deg`;
+  else el.style.removeProperty("rotate");
+}
+
 export function applyShake(reader: HTMLElement, cue: ShakeCue): void {
   if (typeof document === "undefined") return;
-  if (cue.type !== 1 && cue.type !== 9) return;
+  if (!isValidShakeCue(cue)) return;
   const stage = reader.querySelector(".stage") as HTMLElement | null;
-  if (!stage) return;
-  const ms = shakeDurationMs(cue.frames);
-  if (ms <= 0) return;
+  const bottom = reader.querySelector(".reader-bottom") as HTMLElement | null;
+  if (!stage && !bottom) return;
+  const isContinuous = cue.frames === 0;
+  const ticks = isContinuous ? 0 : normalizeShakeFrames(cue.frames);
+  if (!isContinuous && ticks <= 0) return;
+
   shakeCleanup?.();
-  const amplitude = Math.max(1, Math.min(48, Math.abs(Math.round(cue.strength)) || 1));
-  const [dx, dy] = shakeDirection(cue.direction);
-  stage.style.setProperty("--shake-x", `${amplitude * dx}px`);
-  stage.style.setProperty("--shake-y", `${amplitude * dy}px`);
-  const cls = cue.type === 1 ? "stage-shake-x" : "stage-shake-2d";
-  stage.style.setProperty("--shake-amp", `${amplitude}px`);
-  stage.style.setProperty("--shake-ms", `${ms}ms`);
-  stage.classList.remove("stage-shake-x", "stage-shake-2d");
-  void stage.offsetWidth;
-  stage.classList.add(cls);
-  let done = false;
-  const onEnd = (e: AnimationEvent) => {
-    if (e.target === stage) cleanup();
+
+  const reduced = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    : false;
+  const scope = cue.scope ?? 0;
+  const affectWorld = scope === 0 || scope === 0x200;
+  const affectDialogue = scope === 0x100 || scope === 0x200;
+
+  if (reduced) {
+    // Still honor timing cleanup boundary without vestibular motion.
+    if (!isContinuous) {
+      shakeTimer = window.setTimeout(() => {
+        shakeCleanup?.();
+      }, Math.round(ticks * SCRIPT_FRAME_MS));
+    }
+    shakeCleanup = () => {
+      if (shakeTimer !== null) {
+        clearInterval(shakeTimer);
+        clearTimeout(shakeTimer);
+        shakeTimer = null;
+      }
+      shakeCleanup = null;
+    };
+    return;
+  }
+
+  let elapsed = 0;
+  shakeRandomDir = cue.direction !== undefined && Number.isInteger(cue.direction) && cue.direction >= 0 && cue.direction < 8
+    ? cue.direction
+    : 6;
+  const state = { dir: shakeRandomDir, randomHalf: shakeRandomHalf };
+  const pxScale = Math.max(0.25, Math.min(2, ((stage?.clientHeight || reader.clientHeight || 720) / 720)));
+  if (affectWorld) stage?.classList.add("stage-shaking");
+  if (affectDialogue) bottom?.classList.add("stage-shaking");
+
+  const tick = () => {
+    elapsed += 1;
+    if (ticks !== 0 && elapsed >= ticks) {
+      cleanup();
+      return;
+    }
+    const pose = computeShakePose(cue, elapsed, ticks, state);
+    shakeRandomDir = state.dir;
+    shakeRandomHalf = state.randomHalf;
+    if (affectWorld) setPoseOnElement(stage, pose, pxScale);
+    if (affectDialogue) setPoseOnElement(bottom, pose, pxScale);
   };
+
+  let done = false;
   const cleanup = () => {
     if (done) return;
     done = true;
-    stage.classList.remove("stage-shake-x", "stage-shake-2d");
-    stage.style.removeProperty("--shake-amp");
-    stage.style.removeProperty("--shake-x");
-    stage.style.removeProperty("--shake-y");
-    stage.style.removeProperty("--shake-ms");
-    stage.removeEventListener("animationend", onEnd);
+    stage?.classList.remove("stage-shaking");
+    bottom?.classList.remove("stage-shaking");
+    setPoseOnElement(stage, null, 1);
+    setPoseOnElement(bottom, null, 1);
     if (shakeTimer !== null) {
+      clearInterval(shakeTimer);
       clearTimeout(shakeTimer);
       shakeTimer = null;
     }
     if (shakeCleanup === cleanup) shakeCleanup = null;
   };
-  stage.addEventListener("animationend", onEnd);
-  shakeTimer = window.setTimeout(cleanup, ms + 80);
+
   shakeCleanup = cleanup;
+  tick();
+  if (!done) {
+    shakeTimer = window.setInterval(tick, SCRIPT_FRAME_MS);
+  }
 }
 
 export function clearShake(): void {

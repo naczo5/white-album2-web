@@ -6,33 +6,40 @@ import { isEventInExecutedRanges } from "../engine/cfg-vm";
 import { Router, chapterOfScript } from "../engine/router";
 import { displayDate, plainText, renderText, spanize, type TextSpan } from "../engine/text";
 import type { BgmData, BnrData, BnrRec, CaptionData, Flags, Position, SaveData, ScenarioEvent } from "../engine/types";
-import { getBrowserStorage, storageKey, writeAutosave } from "../engine/save";
+import { effectiveChannelGain, getBrowserStorage, storageKey, writeAutosave } from "../engine/save";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelState } from "../engine/wheel";
 import { createTouchTracker, type TouchAction } from "../engine/touch";
 import { isFullscreenAvailable, syncWakeLock } from "../engine/pwa";
 import { movieCanSkip, moviePlaying, openMovie, preloadMovieAhead } from "./movie";
-import { calendarPopupAction, applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
+import { calendarPopupAction, applyShake, clearShake, disposeWeather, hasShakeStop, hasWeatherStop, hideCalendar, mountWeather, pauseWeather, resolveActiveShake, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
 import { clearBmp, paintBmp, paintBmpPhase, pauseBmp, stageWorldZ } from "./bmp";
 import {
   collectTransitionSlice,
+  decodeMaskEffect,
+  evaluateBackgroundEffect,
   hasUninterruptiblePhase,
   isPhaseUninterruptible,
+  maskBiasAndGain,
   needsTransitionSequence,
   planTransitionPhases,
   resolveOverlayClearFadeMs,
   type TransitionPhase,
 } from "./transition";
 import {
+  advanceSceneCamera,
   advanceSceneColour,
   applySceneVfxPhase,
   chromaMatrix,
   DEFAULT_CHROMA,
   reconcileSceneVfx,
   resolveChromaAt,
+  sceneCameraBusy,
   sceneColourBlocksAdvance,
   SCENE_FRAME_MS,
   sceneColourMatrix,
+  settleSceneCamera,
   settleSceneColour,
+  type SceneCameraPose,
   type SceneVfxPlayback,
 } from "./scene-vfx";
 
@@ -43,6 +50,10 @@ export interface ReaderSettings {
   /** Sound-effect/ambience gain; engine default se_vol = 195/255. */
   seVol?: number; // 0..1
   bgmVol: number;
+  /** Engine master volume `all_vol`; optional in unit test callers (defaults to 1). */
+  allVol?: number;
+  /** Native movie stream tier (0=720p, 1=480p, 2=360p). */
+  movieQuality?: 0 | 1 | 2;
   /** Original `ero_voice` setting: true = play every voice during an
    * EroMode scene; false = mute protagonist in EroMode. Default true. */
   eroVoice?: boolean; // 0..1
@@ -77,6 +88,8 @@ export function setReaderLive(live: boolean): void {
     transitionCursor = null;
     transitionCompletedFor = null;
     stopSceneColourTimer();
+    stopSceneCameraTimer();
+    cancelAllLayerEffects();
     sceneVfxDefs?.svg.remove();
     sceneVfxDefs = null;
     // The reader DOM is about to be replaced: stop every presentation loop
@@ -110,14 +123,18 @@ export function pauseReader(): void {
       tr.fullRecs,
       activeExecutedRanges(tr.hooks.save),
       true,
+      knownLuts,
     );
     transitionCursor = { script: tr.script, ev: tr.ev };
     transitionCompletedFor = { script: tr.script, ev: tr.ev };
     ambCursor = { script: tr.script, ev: tr.ev };
     seCursor = { script: tr.script, ev: tr.ev };
+    vxCursor = { script: tr.script, ev: tr.ev };
     presentationCursor = { script: tr.script, ev: tr.ev };
     stageSeekPending = true;
   }
+  stopSceneCameraTimer();
+  cancelAllLayerEffects();
   clearAuto();
   if (curHooks && curHooks.skip.active) {
     curHooks.skip.active = false;
@@ -136,6 +153,7 @@ export function pauseReader(): void {
     ? document.querySelector(".reader") as HTMLElement | null
     : null);
   clearShake();
+  continuousShakeKey = null;
 }
 
 /** Reset skip state and stop a running typewriter without losing the line
@@ -176,6 +194,7 @@ interface ActiveTransition {
   timer: number | null;
   waitCleanup: (() => void) | null;
   startedOneShots: Set<number>;
+  startedVoiceOneShots: Set<number>;
   prepared: Map<number, AmbCue>;
   hadInlineBgm: boolean;
   /** True when `fullRecs` has no inline `bgm` cues (legacy v1/v2 packs),
@@ -188,6 +207,9 @@ let sceneVfxPlayback: SceneVfxPlayback | null = null;
 let sceneColourTimer: number | null = null;
 let sceneColourStage: HTMLElement | null = null;
 let sceneColourOnDone: (() => void) | null = null;
+let sceneCameraTimer: number | null = null;
+let sceneCameraStage: HTMLElement | null = null;
+let sceneCameraOnDone: (() => void) | null = null;
 let sceneAmpFilter = "";
 let sceneVfxDefs: {
   svg: SVGSVGElement;
@@ -196,8 +218,10 @@ let sceneVfxDefs: {
   environmentColour: SVGFEColorMatrixElement;
   chroma: Map<number, SVGFEColorMatrixElement>;
 } | null = null;
-/** Latest high-confidence EroMode state (used by the voice filter). */
+/** Latest high-confidence EroMode & DemoMode state. */
 let currentEro = false;
+let currentDemoMode = false;
+let continuousShakeKey: string | null = null;
 
 /** Forget the painted line (new game, save load, screen jump): the next
  * render must type the line even if the position string repeats. */
@@ -206,7 +230,10 @@ export function resetPaintState(): void {
   transitionCursor = null;
   transitionCompletedFor = null;
   stopSceneColourTimer();
+  stopSceneCameraTimer();
+  cancelAllLayerEffects();
   sceneVfxPlayback = null;
+  currentDemoMode = false;
   lastPainted = null;
   textHidden = false;
   warmCursor = null;
@@ -217,6 +244,7 @@ export function resetPaintState(): void {
   presentationCursor = null;
   stageSeekPending = true;
   calendarCursor = null;
+  continuousShakeKey = null;
   clearShake();
   clearBmp();
   hideCalendar(typeof document !== "undefined"
@@ -1402,7 +1430,12 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     fsBtn.style.display = fsAvailable ? "" : "none";
   }
 
-  const seVol = h.settings.seVol ?? 0.765;
+  const allVol = h.settings.allVol ?? 1;
+  const seVol = effectiveChannelGain(allVol, h.settings.seVol ?? 0.765);
+  const voiceVol = effectiveChannelGain(allVol, h.settings.voiceVol);
+  const bgmVol = effectiveChannelGain(allVol, h.settings.bgmVol);
+  const movieQuality = h.settings.movieQuality ?? 0;
+  voiceMixLevel = voiceVol;
   const stage = el.querySelector("#stage") as HTMLElement;
   const shell = el.querySelector(".reader") as HTMLElement;
   const plate = el.querySelector("#textplate") as HTMLElement;
@@ -1423,7 +1456,9 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         return;
       }
       shell.classList.toggle("text-hidden", textHidden);
-      advanceHandler = () => settleActiveTransition(false);
+      if (!curPhase?.waitKey) {
+        advanceHandler = () => settleActiveTransition(false);
+      }
       return;
     }
     cancelActiveTransition();
@@ -1446,12 +1481,13 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         const slice = collectTransitionSlice(fullRecs, fromEv, pos.event, ranges, afterMovieEv);
         const phases = planTransitionPhases(slice, bnrVersion);
         const canRunUnderSkip = !h.skip.active || hasUninterruptiblePhase(phases);
-        const onlyIdleAmbWait = phases.length === 1 && phases[0]!.waitMs === 0 &&
-          !phases[0]!.waitsForImage && !phases[0]!.waitsForColour &&
-          phases[0]!.waitAmbCh !== undefined &&
-          !phases[0]!.startsWaitedAmb &&
-          !(seVol > 0 && isAmbChannelActive(phases[0]!.waitAmbCh));
-        if (canRunUnderSkip && needsTransitionSequence(phases) && !onlyIdleAmbWait) {
+        const only = phases.length === 1 ? phases[0]! : null;
+        const onlyIdleWait = !!only && only.waitMs === 0 &&
+          !only.waitsForImage && !only.waitsForColour && !only.waitKey &&
+          ((only.waitAmbCh !== undefined && !only.startsWaitedAmb && !(seVol > 0 && isAmbChannelActive(only.waitAmbCh))) ||
+           (only.waitVoiceCh !== undefined && !only.startsWaitedVoice && !(voiceVol > 0 && isVoiceChannelActive(only.waitVoiceCh))) ||
+           (only.waitsForCamera && !sceneCameraBusy(sceneVfxPlayback?.camera)));
+        if (canRunUnderSkip && needsTransitionSequence(phases) && !onlyIdleWait) {
           startActiveTransition(el, h, fullRecs, fromEv, phases);
           return;
         }
@@ -1470,6 +1506,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     bnrLookup?.(pos.script) ?? null,
     activeExecutedRanges(save),
     h.skip.active,
+    knownLuts,
   );
   const waitingForColour = sceneColourBlocksAdvance(sceneVfxPlayback.colour, h.skip.active);
   const movieNext = ev?.t === "movie" && !waitingForColour;
@@ -1479,13 +1516,21 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       colour: settleSceneColour(sceneVfxPlayback.colour),
     };
   }
+  if (movieNext && sceneCameraBusy(sceneVfxPlayback.camera)) {
+    sceneVfxPlayback = {
+      ...sceneVfxPlayback,
+      camera: settleSceneCamera(sceneVfxPlayback.camera),
+    };
+  }
   const sceneVfx = sceneVfxPlayback;
 
-  paintStage(stage, save, h.settings.bgmVol, !!h.demo, !!h.settings.dev, movieNext, sceneVfx, undefined, undefined, justCompletedTransition);
+  paintStage(stage, save, bgmVol, !!h.demo, !!h.settings.dev, movieNext, sceneVfx, undefined, undefined, justCompletedTransition);
   syncSceneColourTimer(stage, movieNext);
+  syncSceneCameraTimer(stage, movieNext);
   paintPresentation(shell, save, ev);
   fireSe(save, seVol);
   updateAmbient(save, seVol, movieNext, sc?.events);
+  updateExternalVoices(save, voiceVol, movieNext, sc?.events, h.skip.active);
   // Hide-text state survives a re-render (Auto toggle, settings) but never
   // leaks in from another screen with no visible way to undo it.
   shell.classList.toggle("text-hidden", textHidden);
@@ -1626,7 +1671,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       const voice = voiceUrlFor(pos.script, pos.event, ev);
       // A muted player must not be held on the loading plate for audio they
       // cannot hear; the text is the whole line then.
-      if (h.settings.voiceVol > 0 && !skippingLine &&
+      if (voiceVol > 0 && !skippingLine &&
         !eroSuppressed(pos.script, pos.event) &&
         gateVoice(h, save, voice) === "wait") {
         // Keep the stage and chrome, but do not show text whose voice has
@@ -1644,7 +1689,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     }
     plate.removeAttribute("aria-busy");
     if (skippingLine) cutVoice();
-    else if (!alreadyDone) playVoice(save, ev, h.settings.voiceVol);
+    else if (!alreadyDone) playVoice(save, ev, voiceVol);
     // Capture whether this line was read BEFORE this display: markRead()
     // runs now, so checking isRead() later in scheduleAuto() always said
     // "read" and Ctrl-skip ignored the read-only setting entirely.
@@ -1706,12 +1751,12 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     // happens to stand on the same script:event would still let a stale
     // onended advance the newly loaded story one line.
     const movieSave = save;
-    const url = movieUrl(ev.id);
+    const url = movieUrl(ev.id, movieQuality);
     openMovie(el.querySelector(".reader") as HTMLElement, {
       id: ev.id,
       url,
-      subtitleUrl: url ? subtitleUrl(ev.id) : null,
-      volume: h.settings.bgmVol,
+      subtitleUrl: url ? subtitleUrl(ev.id, movieQuality) : null,
+      volume: bgmVol,
       canSkip: movieCanSkip(ev.movieFlag, ev.movieFlagConf, flag => !!h.movieSeen?.(flag)),
       hooks: {
         onOpen: () => {
@@ -1831,14 +1876,19 @@ export function currentSaveMatches(
  * cost more than the buffer it saves. The default window covers the longest
  * directive run between two films (a scene change can be ~90 events), so a
  * back-to-back chain (1013, mv08 -> mv09) still warms its second film. */
-export function nextMovieUrl(h: { router: Router; save: SaveData }, pos: Position, lookahead = 120): string | null {
+export function nextMovieUrl(
+  h: { router: Router; save: SaveData; settings?: { movieQuality?: 0 | 1 | 2 } },
+  pos: Position,
+  lookahead = 120,
+): string | null {
   const sc = h.router.scripts.get(pos.script);
   if (!sc) return null;
   const from = pos.event + 1;
   const to = Math.min(sc.events.length, from + Math.max(0, lookahead));
+  const quality = h.settings?.movieQuality ?? 0;
   for (let i = from; i < to; i++) {
     const e = sc.events[i];
-    if (e.t === "movie") return movieUrl(e.id);
+    if (e.t === "movie") return movieUrl(e.id, quality);
   }
   return null;
 }
@@ -1961,7 +2011,13 @@ export function skipSuppressesVoice(active: boolean, skipRead: boolean, wasRead:
 function scheduleAuto(h: ReaderHooks): void {
   clearAuto();
   if (!readerLive || textHidden || activeTransition) return;
-  const delay = h.skip.active ? 120 : h.settings.autoDelay;
+  const delay = h.skip.active
+    ? 120
+    : h.settings.autoDelay > 0
+      ? h.settings.autoDelay
+      : currentDemoMode
+        ? 1800
+        : 0;
   if (delay <= 0) return;
   const ev = h.router.at(h.save.position);
   if (!ev || ev.t === "choice") return; // never auto-pick
@@ -2152,6 +2208,7 @@ function paintStage(
     st,
     stageTransitionMs(st.fadeMs, stageSeekPending),
     lastImageLayer === "bak" ? onImageReady : undefined,
+    chapterOfScript(save.position.script),
   );
   // The demo has no game assets; draw an original placeholder scene rather
   // than an empty stage. It is removed as soon as a real backdrop or an
@@ -2241,7 +2298,10 @@ function paintStage(
     );
   }
   sceneAmpFilter = stageFilter(save);
-  if (vfx) paintSceneVfx(stage, vfx, movieNext, sceneAmpFilter);
+  if (vfx) {
+    paintSceneVfx(stage, vfx, movieNext, sceneAmpFilter);
+    applySceneCameraOnStage(stage, vfx.camera, movieNext, recsOverride ?? bnrLookup?.(save.position.script) ?? null, transitionPhaseRecs ? undefined : save.position.event, activeExecutedRanges(save), transitionPhaseRecs);
+  }
   if (transitionPhaseRecs === undefined) paintBgm(save, bgmVol);
 }
 
@@ -2288,6 +2348,13 @@ function chromaFilterUrl(value: number, defs: NonNullable<typeof sceneVfxDefs>):
   return `url(#wa2-image-chroma-${chroma})`;
 }
 
+function resolveLutFilterCss(stem: string): string {
+  const low = stem.trim().toLowerCase();
+  if (!low) return "";
+  if (lutAvailable(low)) return `url(#wa2lut-${low})`;
+  return FILTER_CSS[low] ?? "";
+}
+
 function paintSceneVfx(
   stage: HTMLElement,
   state: SceneVfxPlayback,
@@ -2300,16 +2367,22 @@ function paintSceneVfx(
   defs.environmentColour.setAttribute("values", matrixValues(sceneColourMatrix(state.colour.current, false)));
   const background = "url(#wa2-scene-colour-background)";
   const environment = "url(#wa2-scene-colour-environment)";
+  const bgEffct = state.effct?.background ? resolveLutFilterCss(state.effct.background) : ampFilter;
+  const charEffct = state.effct?.character
+    ? resolveLutFilterCss(state.effct.character)
+    : (!state.effct?.background ? ampFilter : "");
+  const autoEffct = state.effct?.autoCharacter ? resolveLutFilterCss(state.effct.autoCharacter) : "";
   stage.querySelectorAll<HTMLImageElement>(":scope > img.stage-bg, :scope > img.stage-ov").forEach((img) => {
     const chroma = chromaFilterUrl(Number(img.dataset.chroma ?? DEFAULT_CHROMA), defs);
-    img.style.filter = [chroma, ampFilter, background].filter(Boolean).join(" ");
+    img.style.filter = [chroma, bgEffct, background].filter(Boolean).join(" ");
   });
   stage.querySelectorAll<HTMLImageElement>(":scope > img:is(.stage-spr, .stage-spr-outgoing)").forEach((img) => {
     img.dataset.chroma = String(state.chroma.character);
     const chroma = chromaFilterUrl(state.chroma.character, defs);
-    img.style.filter = [chroma, ampFilter, environment].filter(Boolean).join(" ");
+    img.style.filter = [chroma, autoEffct, charEffct, environment].filter(Boolean).join(" ");
   });
-  (stage.closest(".reader") as HTMLElement | null)?.style.setProperty("--scene-environment-filter", environment);
+  const envChain = [autoEffct, charEffct, environment].filter(Boolean).join(" ") || environment;
+  (stage.closest(".reader") as HTMLElement | null)?.style.setProperty("--scene-environment-filter", envChain);
 }
 
 function stopSceneColourTimer(): void {
@@ -2319,6 +2392,97 @@ function stopSceneColourTimer(): void {
   sceneColourTimer = null;
   sceneColourStage = null;
   sceneColourOnDone = null;
+}
+
+function stopSceneCameraTimer(): void {
+  if (sceneCameraTimer !== null && typeof window !== "undefined") {
+    window.clearInterval(sceneCameraTimer);
+  }
+  sceneCameraTimer = null;
+  sceneCameraStage = null;
+  sceneCameraOnDone = null;
+}
+
+function stageHasDynamicCamera(
+  recs: readonly BnrRec[] | null | undefined,
+  cueEv: number | undefined,
+  event: number | undefined,
+  ranges?: readonly [number, number][],
+  phaseRecs?: readonly BnrRec[],
+): boolean {
+  if (phaseRecs?.some((r) => !!r.bgCam)) return true;
+  if (!recs?.length || cueEv === undefined) return false;
+  const limit = event ?? Infinity;
+  for (const r of recs) {
+    if (r.conf !== "high" || !r.bgCam) continue;
+    if (r.ev < cueEv || r.ev > limit) continue;
+    if (event !== undefined && !cueInExecutedRanges(ranges, r.ev, event)) continue;
+    return true;
+  }
+  return false;
+}
+
+function applySceneCameraOnStage(
+  stage: HTMLElement,
+  camera: SceneVfxPlayback["camera"] | undefined,
+  movieNext: boolean,
+  recs?: readonly BnrRec[] | null,
+  event?: number,
+  ranges?: readonly [number, number][],
+  phaseRecs?: readonly BnrRec[],
+): void {
+  if (movieNext || !camera) return;
+  const ov = stage.querySelector(':scope > img.stage-ov:not([data-retiring="1"])') as HTMLImageElement | null;
+  const bg = stage.querySelector(':scope > img.stage-bg[data-active="1"]') as HTMLImageElement | null;
+  const busy = sceneCameraBusy(camera) || camera.paused;
+  const target = ov ?? bg;
+  if (!target) return;
+  const cueEvStr = target.dataset.cueEv;
+  const cueEv = cueEvStr ? Number(cueEvStr) : undefined;
+  const active = busy || stageHasDynamicCamera(recs, Number.isFinite(cueEv) ? cueEv : undefined, event, ranges, phaseRecs);
+  if (!active) return;
+  const pose = camera.pose;
+  setStageImageTransform(target, {
+    x: pose.x,
+    y: pose.y,
+    scaleX: pose.scaleX,
+    scaleY: pose.scaleY,
+    angle: pose.angle,
+  }, pose.pivotX, pose.pivotY);
+}
+
+function syncSceneCameraTimer(
+  stage: HTMLElement,
+  movieNext: boolean,
+  onDone?: () => void,
+): void {
+  sceneCameraStage = stage;
+  sceneCameraOnDone = onDone ?? null;
+  if (movieNext || !readerLive || !sceneVfxPlayback || !sceneCameraBusy(sceneVfxPlayback.camera) || typeof window === "undefined") {
+    const done = sceneCameraOnDone;
+    stopSceneCameraTimer();
+    done?.();
+    return;
+  }
+  if (sceneCameraTimer !== null) return;
+  sceneCameraTimer = window.setInterval(() => {
+    const target = sceneCameraStage;
+    const state = sceneVfxPlayback;
+    if (!readerLive || !target?.isConnected || !state || moviePlaying()) {
+      stopSceneCameraTimer();
+      return;
+    }
+    const nextCam = curHooks?.skip.active
+      ? settleSceneCamera(state.camera)
+      : advanceSceneCamera(state.camera);
+    sceneVfxPlayback = { ...state, camera: nextCam };
+    applySceneCameraOnStage(target, nextCam, false);
+    if (!sceneCameraBusy(nextCam)) {
+      const done = sceneCameraOnDone;
+      stopSceneCameraTimer();
+      done?.();
+    }
+  }, SCENE_FRAME_MS);
 }
 
 function syncSceneColourTimer(
@@ -2381,16 +2545,19 @@ function settleSceneColourForSkip(): void {
   stopSceneColourTimer();
 }
 
-/** NovelMode/EroMode state at `event`: persistent script toggles. EroMode
+/** NovelMode/EroMode/DemoMode state at `event`: persistent script toggles. EroMode
  * feeds `eroVoiceAllowed` (the original `ero_voice` filter using
  * `voicemap.chars`); the CSS class is also available for presentation. */
 export function resolveModes(
   recs: BnrData["recs"][string] | null | undefined,
   event: number,
   ranges?: readonly [number, number][],
-): { novel: boolean; ero: boolean } {
+): { novel: boolean; ero: boolean; novelHidden?: boolean; novelHideMs?: number; demo?: boolean } {
   let novel = false;
   let ero = false;
+  let novelHidden = false;
+  let novelHideMs = 0;
+  let demo = false;
   // Persistent state at/before the line. When a seek provides executed
   // ranges, ignore setters in untaken branches; an empty ranges list (demo/
   // legacy packs) falls back to replaying every record.
@@ -2398,10 +2565,24 @@ export function resolveModes(
     if (r.conf !== "high" || r.ev > event) continue;
     if (ranges && ranges.length > 0 &&
       !isEventInExecutedRanges(ranges, Math.floor(r.ev))) continue;
-    if (r.novel !== undefined) novel = r.novel;
+    if (r.novel !== undefined) {
+      novel = r.novel;
+      if (!novel) novelHidden = false;
+    }
+    if (r.novelHide !== undefined) {
+      novelHidden = r.novelHide.hide;
+      const frames = r.novelHide.frames === -1 ? 15 : r.novelHide.frames === -2 ? 30 : Math.max(0, r.novelHide.frames);
+      novelHideMs = Math.round((frames * 1000) / 60);
+    }
     if (r.ero !== undefined) ero = r.ero;
+    if (r.demoMode !== undefined) demo = r.demoMode.mode !== 0;
   }
-  return { novel, ero };
+  return {
+    novel,
+    ero,
+    ...(novelHidden ? { novelHidden: true, novelHideMs } : novelHideMs > 0 ? { novelHideMs } : {}),
+    ...(demo ? { demo: true } : {}),
+  };
 }
 
 /** Presentation records for the current position: weather state (persistent
@@ -2419,6 +2600,20 @@ export function isForwardPresentationStep(
   return !!prev && (prev.script !== script || event > prev.ev);
 }
 
+function applyReaderModes(
+  reader: HTMLElement,
+  modes: ReturnType<typeof resolveModes>,
+  animateNovelFade: boolean,
+): void {
+  currentEro = modes.ero;
+  currentDemoMode = !!modes.demo;
+  reader.classList.toggle("novel-mode", modes.novel);
+  reader.classList.toggle("ero-mode", modes.ero);
+  reader.classList.toggle("demo-mode", currentDemoMode);
+  reader.classList.toggle("novel-hidden", modes.novel && !!modes.novelHidden);
+  reader.style.setProperty("--novel-fade-ms", animateNovelFade && modes.novelHideMs ? `${modes.novelHideMs}ms` : "0ms");
+}
+
 function paintPresentation(
   reader: HTMLElement,
   save: SaveData,
@@ -2430,17 +2625,10 @@ function paintPresentation(
   presentationCursor = { script, ev: event };
   const recs = bnrLookup?.(script) ?? null;
   const ranges = activeExecutedRanges(save);
-  // A script change is a normal forward step: scene-opening calendar/shake
-  // records sit at/before the first line, and requiring the same script
-  // silently seeded them and never showed the date. `resetPaintState()`
-  // nulls the cursor on load/new game/jumps, so a non-null cross-script
-  // cursor is a real transition.
   const newScene = !!prev && prev.script !== script;
   const forward = isForwardPresentationStep(prev, script, event);
   const modes = resolveModes(recs, event, ranges);
-  currentEro = modes.ero;
-  reader.classList.toggle("novel-mode", modes.novel);
-  reader.classList.toggle("ero-mode", modes.ero);
+  applyReaderModes(reader, modes, forward);
   const stamp = recs ? resolveCalendar(recs, event, ranges) : null;
   if (stamp) {
     const newRecord = !calendarCursor ||
@@ -2459,16 +2647,37 @@ function paintPresentation(
   } else {
     calendarCursor = null;
   }
+  const chName = chapterOfScript(script);
   if (!recs || !ev || ev.t === "movie") {
     // A film owns the frame; no weather state is painted behind it.
-    mountWeather(reader, null);
+    mountWeather(reader, null, { gradual: false, chapter: chName });
+    continuousShakeKey = null;
+    clearShake();
     return;
   }
-  mountWeather(reader, resolveWeather(recs, event, ranges));
+  const from = newScene ? -1 : prev ? prev.ev : -1;
+  const nextWeather = resolveWeather(recs, event, ranges);
+  const gradualStop = !nextWeather && forward && hasWeatherStop(recs, from, event, ranges);
+  mountWeather(reader, nextWeather, { gradual: gradualStop, chapter: chName });
+  const activeContShake = resolveActiveShake(recs, event, ranges);
   if (forward) {
-    const from = newScene ? -1 : prev!.ev;
     const shake = resolveShakeCue(recs, from, event, ranges);
-    if (shake) applyShake(reader, shake);
+    if (shake) {
+      continuousShakeKey = shake.frames === 0 ? `${script}:${shake.ev}` : null;
+      applyShake(reader, shake);
+    } else if (hasShakeStop(recs, from, event, ranges)) {
+      continuousShakeKey = null;
+      clearShake();
+    }
+  } else if (activeContShake) {
+    const key = `${script}:${activeContShake.ev}:${activeContShake.seq}`;
+    if (continuousShakeKey !== key) {
+      continuousShakeKey = key;
+      applyShake(reader, activeContShake);
+    }
+  } else {
+    continuousShakeKey = null;
+    clearShake();
   }
 }
 
@@ -2568,9 +2777,7 @@ function paintPresentationPhase(
   const event = save.position.event;
   const ranges = activeExecutedRanges(save);
   const modes = resolveModes(recsUpTo as BnrData["recs"][string], event, ranges);
-  currentEro = modes.ero;
-  reader.classList.toggle("novel-mode", modes.novel);
-  reader.classList.toggle("ero-mode", modes.ero);
+  applyReaderModes(reader, modes, true);
   if (phaseRecs.some((r) => r.cal !== undefined)) {
     const stamp = resolveCalendar(recsUpTo as BnrData["recs"][string], event, ranges);
     if (stamp) {
@@ -2587,11 +2794,302 @@ function paintPresentationPhase(
     }
   }
   if (phaseRecs.some((r) => r.weather !== undefined || r.weatherStop || r.layer === "bak")) {
-    mountWeather(reader, resolveWeather(recsUpTo as BnrData["recs"][string], event, ranges));
+    mountWeather(reader, resolveWeather(recsUpTo as BnrData["recs"][string], event, ranges), {
+      gradual: phaseRecs.some((r) => !!r.weatherStop),
+      chapter: chapterOfScript(script),
+    });
   }
   for (const r of phaseRecs) {
-    if (r.shake) applyShake(reader, r.shake);
+    if (r.shakeStop) {
+      continuousShakeKey = null;
+      clearShake();
+    } else if (r.shake) {
+      continuousShakeKey = r.shake.frames === 0 ? `${script}:${r.ev}` : null;
+      applyShake(reader, r.shake);
+    }
   }
+}
+
+type LayerKind = "bg" | "ov";
+const stageEffectCleanups = new Map<LayerKind, () => void>();
+
+function cancelLayerEffect(kind: LayerKind): void {
+  const clean = stageEffectCleanups.get(kind);
+  if (clean) {
+    stageEffectCleanups.delete(kind);
+    clean();
+  }
+}
+
+function cancelAllLayerEffects(): void {
+  for (const kind of [...stageEffectCleanups.keys()]) cancelLayerEffect(kind);
+}
+
+function readMaskLuminance(
+  maskImg: HTMLImageElement,
+  nextImg: HTMLImageElement,
+  width = 640,
+  height = 360,
+): { maskLuma: Float32Array; nextRgba: Uint8ClampedArray; width: number; height: number } | null {
+  try {
+    const offMask = document.createElement("canvas");
+    offMask.width = width;
+    offMask.height = height;
+    const mCtx = offMask.getContext("2d");
+    const offNext = document.createElement("canvas");
+    offNext.width = width;
+    offNext.height = height;
+    const nCtx = offNext.getContext("2d");
+    if (!mCtx || !nCtx) return null;
+    mCtx.drawImage(maskImg, 0, 0, width, height);
+    nCtx.drawImage(nextImg, 0, 0, width, height);
+    const mData = mCtx.getImageData(0, 0, width, height).data;
+    const nData = nCtx.getImageData(0, 0, width, height).data;
+    const total = width * height;
+    let alphaVaries = false;
+    const firstA = mData[3] ?? 255;
+    for (let i = 3; i < mData.length; i += 4) {
+      if (mData[i] !== firstA) {
+        alphaVaries = true;
+        break;
+      }
+    }
+    const maskLuma = new Float32Array(total);
+    for (let p = 0, i = 0; p < total; p++, i += 4) {
+      maskLuma[p] = alphaVaries
+        ? (mData[i + 3]! / 255)
+        : ((mData[i]! * 77 + mData[i + 1]! * 150 + mData[i + 2]! * 29) / 65280);
+    }
+    return { maskLuma, nextRgba: nData, width, height };
+  } catch {
+    return null;
+  }
+}
+
+function resetStageEffectStyles(img: HTMLElement | null): void {
+  if (!img) return;
+  img.style.removeProperty("translate");
+  img.style.removeProperty("scale");
+}
+
+function finishLayerReveal(
+  kind: LayerKind,
+  next: HTMLImageElement,
+  active: HTMLImageElement | null,
+  duration: number,
+  clearBusy: () => void,
+  notifyReady: () => void,
+  chapter: string,
+  effect?: number,
+  maskMode?: number,
+): void {
+  const overlayFadeIn = kind === "ov";
+  const zoomSlide = duration > 0 && effect !== undefined && evaluateBackgroundEffect(effect, 0) !== null;
+  const maskSpec = duration > 0 && effect !== undefined ? decodeMaskEffect(effect, maskMode ?? 0) : null;
+  const maskUrl = maskSpec ? imageUrl(maskSpec.maskFile, chapter) : null;
+
+  const fallbackCrossfade = () => {
+    cancelLayerEffect(kind);
+    if (active && active.isConnected && active !== next) {
+      if (kind === "bg") {
+        active.dataset.active = "";
+        active.style.transitionDuration = `${duration}ms`;
+        active.style.opacity = "0";
+        active.style.zIndex = "0";
+        scheduleLayerRemoval(active, duration + 60);
+      } else {
+        active.onload = null;
+        active.onerror = null;
+        active.remove();
+      }
+    }
+    if (kind === "bg") next.dataset.active = "1";
+    next.style.transitionDuration = `${duration}ms`;
+    if (overlayFadeIn && duration === 0) {
+      next.style.opacity = "1";
+    } else if (duration === 0) {
+      next.style.opacity = "1";
+    } else {
+      requestAnimationFrame(() => {
+        if (next.isConnected) next.style.opacity = "1";
+      });
+    }
+    clearBusy();
+    notifyReady();
+  };
+
+  if (zoomSlide && effect !== undefined && typeof window !== "undefined") {
+    cancelLayerEffect(kind);
+    next.style.transitionDuration = "0ms";
+    if (active && active !== next) {
+      active.style.transitionDuration = "0ms";
+      active.style.zIndex = kind === "bg" ? "0" : "2";
+      if (kind === "ov") active.dataset.retiring = "1";
+      else active.dataset.active = "";
+    }
+    if (kind === "bg") next.dataset.active = "1";
+    next.style.zIndex = kind === "bg" ? "1" : "3";
+    const startMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    let timer: number | null = null;
+    let settled = false;
+    const applyFrame = (p: number) => {
+      const f = evaluateBackgroundEffect(effect, p);
+      if (!f) return;
+      next.style.opacity = String(f.curOpacity);
+      next.style.scale = String(f.curScale);
+      next.style.translate = `calc(-50% + ${(f.curX / 1280) * 100}%) calc(-50% + ${(f.curY / 720) * 100}%)`;
+      if (active && active.isConnected && active !== next) {
+        active.style.opacity = String(f.prevOpacity);
+        active.style.scale = String(f.prevScale);
+        active.style.translate = `calc(-50% + ${(f.prevX / 1280) * 100}%) calc(-50% + ${(f.prevY / 720) * 100}%)`;
+      }
+    };
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+      resetStageEffectStyles(next);
+      next.style.opacity = "1";
+      next.style.zIndex = kind === "bg" ? "1" : "";
+      if (active && active !== next) {
+        cancelLayerRemoval(active);
+        active.remove();
+      }
+      if (stageEffectCleanups.get(kind) === cleanup) stageEffectCleanups.delete(kind);
+    };
+    stageEffectCleanups.set(kind, cleanup);
+    applyFrame(0);
+    timer = window.setInterval(() => {
+      if (!next.isConnected) {
+        cleanup();
+        return;
+      }
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const p = Math.min(1, (now - startMs) / Math.max(1, duration));
+      if (p >= 1) cleanup();
+      else applyFrame(p);
+    }, SCENE_FRAME_MS);
+    clearBusy();
+    notifyReady();
+    return;
+  }
+
+  if (maskSpec && maskUrl && typeof Image !== "undefined" && typeof window !== "undefined") {
+    cancelLayerEffect(kind);
+    const maskImg = new Image();
+    let cancelled = false;
+    const stage = next.parentElement as HTMLElement | null;
+    let wipeCanvas: HTMLCanvasElement | null = null;
+    let timer: number | null = null;
+    const cleanup = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+      wipeCanvas?.remove();
+      wipeCanvas = null;
+      next.style.opacity = "1";
+      if (active && active !== next) {
+        cancelLayerRemoval(active);
+        active.remove();
+      }
+      if (stageEffectCleanups.get(kind) === cleanup) stageEffectCleanups.delete(kind);
+    };
+    stageEffectCleanups.set(kind, cleanup);
+    const startMaskLoop = () => {
+      if (cancelled || !stage?.isConnected || !next.isConnected) {
+        cleanup();
+        return;
+      }
+      const buf = readMaskLuminance(maskImg, next);
+      if (!buf) {
+        if (stageEffectCleanups.get(kind) === cleanup) stageEffectCleanups.delete(kind);
+        cancelled = true;
+        fallbackCrossfade();
+        return;
+      }
+      wipeCanvas = document.createElement("canvas");
+      wipeCanvas.className = "stage-wipe-canvas";
+      wipeCanvas.dataset.layer = kind;
+      wipeCanvas.width = buf.width;
+      wipeCanvas.height = buf.height;
+      wipeCanvas.style.zIndex = kind === "bg" ? "1" : "3";
+      const outCtx = wipeCanvas.getContext("2d");
+      if (!outCtx || typeof ImageData === "undefined") {
+        wipeCanvas.remove();
+        if (stageEffectCleanups.get(kind) === cleanup) stageEffectCleanups.delete(kind);
+        cancelled = true;
+        fallbackCrossfade();
+        return;
+      }
+      if (kind === "bg") next.dataset.active = "1";
+      next.style.opacity = "0";
+      if (active && active !== next) {
+        active.style.opacity = "1";
+        active.style.zIndex = "0";
+        if (kind === "ov") active.dataset.retiring = "1";
+        else active.dataset.active = "";
+      }
+      stage.appendChild(wipeCanvas);
+      const frameImg = outCtx.createImageData(buf.width, buf.height);
+      const startMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const renderProgress = (p: number) => {
+        const { bias, gain } = maskBiasAndGain(p, maskSpec.mode);
+        const dst = frameImg.data;
+        const src = buf.nextRgba;
+        const luma = buf.maskLuma;
+        const w = buf.width;
+        const h = buf.height;
+        for (let y = 0; y < h; y++) {
+          const my = maskSpec.flipY ? h - 1 - y : y;
+          const rowOff = y * w;
+          const mRowOff = my * w;
+          for (let x = 0; x < w; x++) {
+            const mx = maskSpec.flipX ? w - 1 - x : x;
+            const dIdx = (rowOff + x) * 4;
+            let a = luma[mRowOff + mx]!;
+            if (maskSpec.invert) a = 1 - a;
+            const outA = Math.max(0, Math.min(1, (a + bias) * gain));
+            dst[dIdx] = src[dIdx]!;
+            dst[dIdx + 1] = src[dIdx + 1]!;
+            dst[dIdx + 2] = src[dIdx + 2]!;
+            dst[dIdx + 3] = Math.round(outA * src[dIdx + 3]!);
+          }
+        }
+        outCtx.putImageData(frameImg, 0, 0);
+      };
+      renderProgress(0);
+      timer = window.setInterval(() => {
+        if (cancelled || !next.isConnected) {
+          cleanup();
+          return;
+        }
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const p = Math.min(1, (now - startMs) / Math.max(1, duration));
+        if (p >= 1) cleanup();
+        else renderProgress(p);
+      }, SCENE_FRAME_MS);
+      clearBusy();
+      notifyReady();
+    };
+    maskImg.onload = startMaskLoop;
+    maskImg.onerror = () => {
+      if (cancelled) return;
+      if (stageEffectCleanups.get(kind) === cleanup) stageEffectCleanups.delete(kind);
+      cancelled = true;
+      fallbackCrossfade();
+    };
+    maskImg.src = maskUrl;
+    if (maskImg.complete && maskImg.naturalWidth > 0) startMaskLoop();
+    return;
+  }
+
+  fallbackCrossfade();
 }
 
 function paintBackdrop(
@@ -2599,6 +3097,7 @@ function paintBackdrop(
   st: StageImageState,
   ms: number | null,
   onReady?: () => void,
+  chapter = "",
 ): void {
   const layers = [...stage.querySelectorAll(":scope > img.stage-bg")] as HTMLImageElement[];
   const active = layers.find((l) => l.dataset.active === "1") ?? null;
@@ -2606,6 +3105,7 @@ function paintBackdrop(
   // a forward fade-in from a cleared black stage still dissolves in over `ms`.
   const duration = (active || stage.classList.contains("stage-black")) ? Math.max(0, ms ?? 0) : 0;
   if (!st.url) {
+    cancelLayerEffect("bg");
     setStageBusy(stage, false);
     if (duration === 0) {
       for (const l of layers) {
@@ -2641,6 +3141,7 @@ function paintBackdrop(
     onReady?.();
     return;
   }
+  cancelLayerEffect("bg");
   // Reuse the inactive buffer; if both are absent create one.
   let next = layers.find((l) => l !== active) ?? null;
   if (!next) {
@@ -2650,6 +3151,7 @@ function paintBackdrop(
     stage.prepend(next);
   }
   cancelLayerRemoval(next);
+  resetStageEffectStyles(next);
   next.dataset.cur = st.url;
   next.dataset.chroma = String(st.backgroundChroma ?? DEFAULT_CHROMA);
   next.dataset.cueEv = String(st.cueEv ?? "");
@@ -2671,19 +3173,17 @@ function paintBackdrop(
     }
     fitStageImage(next!);
     cancelLayerRemoval(next!);
-    if (active && active.isConnected && active !== next) {
-      active.dataset.active = "";
-      active.style.transitionDuration = `${duration}ms`;
-      active.style.opacity = "0";
-      active.style.zIndex = "0";
-      scheduleLayerRemoval(active, duration + 60);
-    }
-    next!.dataset.active = "1";
-    requestAnimationFrame(() => {
-      if (next!.dataset.cur === st.url) next!.style.opacity = "1";
-    });
-    clearStageBusy(stage, busyToken);
-    notifyReady();
+    finishLayerReveal(
+      "bg",
+      next!,
+      active,
+      duration,
+      () => clearStageBusy(stage, busyToken),
+      notifyReady,
+      chapter,
+      st.effect,
+      st.maskMode,
+    );
   };
   next.onload = reveal;
   next.onerror = () => {
@@ -2793,6 +3293,8 @@ export type StageImageState = {
   /** Last unresolvable cue's filename (install hint), if that's why. */
   missingFile?: string;
   fadeMs?: number;
+  effect?: number;
+  maskMode?: number;
 };
 
 export type StageImageTransform = NonNullable<BnrRec["bgTransform"]>;
@@ -2816,18 +3318,27 @@ export function stageImageTransformCss(
   return `scale(${scaleX}, ${scaleY}) rotate(${-angle}deg) translate(${-x / imageWidth * 100}%, ${-y / imageHeight * 100}%)`;
 }
 
-const stageImageTransforms = new WeakMap<HTMLImageElement, StageImageTransform>();
+const stageImageTransforms = new WeakMap<HTMLImageElement, { transform: StageImageTransform; pivotX?: number; pivotY?: number }>();
 
 function fitStageImage(img: HTMLImageElement): void {
   const width = img.naturalWidth || 1280;
   const height = img.naturalHeight || 720;
   img.style.width = `${width / 1280 * 100}%`;
   img.style.height = `${height / 720 * 100}%`;
-  img.style.transform = stageImageTransformCss(stageImageTransforms.get(img), width, height);
+  const entry = stageImageTransforms.get(img);
+  img.style.transform = stageImageTransformCss(entry?.transform, width, height);
+  if (entry && (entry.pivotX !== undefined || entry.pivotY !== undefined) &&
+      (entry.pivotX !== 640 || entry.pivotY !== 360)) {
+    const ox = (width - 1280) / 2 + (entry.pivotX ?? 640);
+    const oy = (height - 720) / 2 + (entry.pivotY ?? 360);
+    img.style.transformOrigin = `${(ox / width) * 100}% ${(oy / height) * 100}%`;
+  } else {
+    img.style.removeProperty("transform-origin");
+  }
 }
 
-function setStageImageTransform(img: HTMLImageElement, transform?: StageImageTransform): void {
-  if (transform) stageImageTransforms.set(img, transform);
+function setStageImageTransform(img: HTMLImageElement, transform?: StageImageTransform, pivotX?: number, pivotY?: number): void {
+  if (transform) stageImageTransforms.set(img, { transform, pivotX, pivotY });
   else stageImageTransforms.delete(img);
   if (img.complete) fitStageImage(img);
 }
@@ -2840,16 +3351,11 @@ export function resolveStageImageEx(
   executedRanges?: readonly [number, number][],
   version = 1,
 ): StageImageState {
-  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; fadeMs?: number; bgTransform?: StageImageTransform; rank: number; seq: number; recordIndex?: number };
+  type Cue = { ev: number; file?: string; stems?: string[]; clear?: boolean; fadeMs?: number; effect?: number; maskMode?: number; bgTransform?: StageImageTransform; rank: number; seq: number; recordIndex?: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
     if (executedRanges && !isEventInExecutedRanges(executedRanges, i)) continue;
-    // txt `<file>.tga` + `grp` is event art (overlay), not a backdrop: the
-    // engine's txt image driver routes grp to the overlay layer. Treating a
-    // grp image as a backdrop let CGs become the stage floor when the
-    // overlay later cleared. `null` (missing layer token) keeps legacy bak
-    // behavior.
     if (e.t === "image" && e.layer !== "grp") {
       cues.push({ ev: i, file: e.file, rank: 0, seq: seq++ });
     }
@@ -2859,15 +3365,13 @@ export function resolveStageImageEx(
     if (!cueInExecutedRanges(executedRanges, r.ev, event)) continue;
     if (r.layer !== "bak") continue;
     const fadeMs = imageFadeMs(r, version);
-    if (r.clear) cues.push({ ev: r.ev, clear: true, fadeMs, rank: 1, seq: seq++, recordIndex });
+    if (r.clear) cues.push({ ev: r.ev, clear: true, fadeMs, ...(r.effect !== undefined && { effect: r.effect }), ...(r.maskMode !== undefined && { maskMode: r.maskMode }), rank: 1, seq: seq++, recordIndex });
     else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs,
+      ...(r.effect !== undefined && { effect: r.effect }),
+      ...(r.maskMode !== undefined && { maskMode: r.maskMode }),
       ...(version >= 2 && r.bgTransform && { bgTransform: r.bgTransform }),
       rank: 1, seq: seq++, recordIndex });
-    // bgReuse (X=-2, WA2.exe 0x4168f1) reuses the active backdrop without
-    // emitting stems or clear, so it intentionally leaves the stage floor.
   }
-  // Newest ev first; same-event bnr cues in reverse statement order (last
-  // statement wins); txt events keep priority over bnr at the same event.
   cues.sort((a, b) => b.ev - a.ev || a.rank - b.rank || b.seq - a.seq);
   let missingFile: string | undefined;
   for (const c of cues) {
@@ -2878,15 +3382,11 @@ export function resolveStageImageEx(
       if (url) return { url, cleared: false, cueEv: c.ev, cueRecordIndex: c.recordIndex };
       missingFile = c.file;
     } else if (c.stems) {
-      // Backdrop stems resolve to b* files ONLY: (4,146) and (4,147) both
-      // pass the bak-format path to 0x4167e0 -> "B%04d%1d%1d.tga"
-      // (0x4a2a00). Current sprite retention follows the existing cue map;
-      // the WA2 clear-all state gate and 146/147 argument distinction remain
-      // unresolved (PARSING.md, SPR-4). No
-      // cross-prefix fall-through — grp uses (4,148) -> v%06d.tga.
       for (const stem of c.stems) {
         const url = imageUrl(`b${stem}.tga`, chapter);
         if (url) return { url, cleared: false, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs,
+          ...(c.effect !== undefined && { effect: c.effect }),
+          ...(c.maskMode !== undefined && { maskMode: c.maskMode }),
           ...(c.bgTransform && { bgTransform: c.bgTransform }) };
       }
       missingFile = `b${c.stems[0]}.tga`;
@@ -2908,7 +3408,7 @@ export function resolveStageImage(
 /** Latest grp-layer overlay at/before position (event CGs, spotlights).
  * Merged timeline like the background: txt grp images + .bnr grp records;
  * any bak cue (txt or .bnr) or clear resets the overlay slate. */
-export type StageOverlayState = { url: string; fadeMs?: number; cueEv?: number; cueRecordIndex?: number; backgroundChroma?: number; bgTransform?: StageImageTransform };
+export type StageOverlayState = { url: string; fadeMs?: number; effect?: number; maskMode?: number; cueEv?: number; cueRecordIndex?: number; backgroundChroma?: number; bgTransform?: StageImageTransform };
 
 function stageOverlayHint(
   save: SaveData,
@@ -2952,7 +3452,7 @@ export function resolveStageOverlayEx(
   event: number, chapter: string,
   executedRanges?: readonly [number, number][], version = 1,
 ): StageOverlayState | null {
-  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; fadeMs?: number; bgTransform?: StageImageTransform; rank: number; seq: number; recordIndex?: number };
+  type Cue = { ev: number; file?: string; stems?: string[]; reset?: boolean; fadeMs?: number; effect?: number; maskMode?: number; bgTransform?: StageImageTransform; rank: number; seq: number; recordIndex?: number };
   const cues: Cue[] = [];
   let seq = 0;
   for (const { e, i } of txt) {
@@ -2968,6 +3468,8 @@ export function resolveStageOverlayEx(
     else if (r.layer === "grp") {
       if (r.clear) cues.push({ ev: r.ev, reset: true, rank: 1, seq: seq++, recordIndex });
       else if (r.stems?.length) cues.push({ ev: r.ev, stems: r.stems, fadeMs: imageFadeMs(r, version),
+        ...(r.effect !== undefined && { effect: r.effect }),
+        ...(r.maskMode !== undefined && { maskMode: r.maskMode }),
         ...(version >= 2 && r.bgTransform && { bgTransform: r.bgTransform }),
         rank: 1, seq: seq++, recordIndex });
     }
@@ -2980,13 +3482,12 @@ export function resolveStageOverlayEx(
     if (c.reset) return null;
     const files = c.file
       ? [c.file]
-      // Overlay stems: op (4,148) passes arg3=1 to primitive 0x4167e0
-      // -> "v%06d.tga" (0x4a2a1c). No b* fall-through — the
-      // engine never loads a backdrop file into the overlay layer.
       : (c.stems ?? []).flatMap((s) => [`v${s}.tga`, `tv${s}.tga`]);
     for (const f of files) {
       const url = imageUrl(f, chapter);
       if (url) return { url, cueEv: c.ev, cueRecordIndex: c.recordIndex, fadeMs: c.fadeMs,
+        ...(c.effect !== undefined && { effect: c.effect }),
+        ...(c.maskMode !== undefined && { maskMode: c.maskMode }),
         ...(c.bgTransform && { bgTransform: c.bgTransform }) };
     }
   }
@@ -3003,6 +3504,7 @@ function paintOverlay(
   onReady?: () => void,
 ): string | null {
   if (seeking) {
+    cancelLayerEffect("ov");
     stage.querySelectorAll(':scope > img.stage-ov[data-retiring="1"]').forEach((el) => {
       cancelLayerRemoval(el as HTMLImageElement);
       el.remove();
@@ -3012,15 +3514,13 @@ function paintOverlay(
   const recs = recsOverride !== undefined ? recsOverride : (bnrLookup?.(save.position.script) ?? null);
   const hint = stageOverlayHint(save, chromaBase, recs);
   if (!hint) {
+    cancelLayerEffect("ov");
     if (prev) {
       const clearMs = stageTransitionMs(
         resolveOverlayClearFadeMs(recs, save.position.event, activeExecutedRanges(save), bnrVersion),
         seeking,
       );
       if (clearMs > 0) {
-        // When clearing a full-frame CG overlay to black (e.g. 1002 ev 229),
-        // drop any older backdrop underneath immediately so it never bleeds
-        // through while the CG dissolves to black.
         if (!backdropUrl) {
           stage.querySelectorAll(":scope > img.stage-bg").forEach((el) => {
             cancelLayerRemoval(el as HTMLImageElement);
@@ -3052,7 +3552,11 @@ function paintOverlay(
     onReady?.();
     return url;
   }
-  if (prev) {
+  cancelLayerEffect("ov");
+  const ms = stageTransitionMs(hint.fadeMs, seeking);
+  const keepPrevForEffect = !!prev && ms > 0 && hint.effect !== undefined &&
+    (evaluateBackgroundEffect(hint.effect, 0) !== null || decodeMaskEffect(hint.effect, hint.maskMode ?? 0) !== null);
+  if (prev && !keepPrevForEffect) {
     prev.onload = null;
     prev.onerror = null;
     prev.remove();
@@ -3064,7 +3568,6 @@ function paintOverlay(
   img.dataset.cueEv = String(hint.cueEv ?? "");
   setStageImageTransform(img, hint.bgTransform);
   img.alt = "";
-  const ms = stageTransitionMs(hint.fadeMs, seeking);
   if (ms > 0) {
     img.style.opacity = "0";
     img.style.transition = `opacity ${ms}ms`;
@@ -3075,24 +3578,31 @@ function paintOverlay(
     notifiedReady = true;
     onReady?.();
   };
-  img.onload = () => {
-    if (img.dataset.cur === url && img.dataset.retiring !== "1") {
-      fitStageImage(img);
-      img.style.opacity = "1";
+  const chName = chapterOfScript(save.position.script);
+  const reveal = () => {
+    if (img.dataset.cur !== url || img.dataset.retiring === "1") {
+      notifyReady();
+      return;
     }
-    notifyReady();
+    fitStageImage(img);
+    finishLayerReveal(
+      "ov",
+      img,
+      keepPrevForEffect ? prev : null,
+      ms,
+      () => {},
+      notifyReady,
+      chName,
+      hint.effect,
+      hint.maskMode,
+    );
   };
+  img.onload = reveal;
   img.onerror = () => {
     notifyReady();
   };
   img.src = url;
-  if (img.complete) {
-    if (img.dataset.retiring !== "1") {
-      fitStageImage(img);
-      img.style.opacity = "1";
-    }
-    notifyReady();
-  }
+  if (img.complete) reveal();
   stage.appendChild(img);
   return url;
 }
@@ -3839,6 +4349,279 @@ const ambWaiters = new Map<number, Set<() => void>>();
 const pendingOneShotGains = new Map<number, { from: number; target: number; fadeMs: number }>();
 let ambScript: string | null = null;
 let seMixLevel = 0.765;
+let voiceMixLevel = 0.765;
+
+const extVoiceEls = new Map<number, HTMLAudioElement>();
+const extVoiceSeq = new Map<number, number>();
+const extVoiceActive = new Map<number, number>();
+const extVoiceWaiters = new Map<number, Set<() => void>>();
+const voiceStopping = new Set<number>();
+const pendingVoiceGains = new Map<number, { gain: number; loop?: boolean }>();
+let vxCursor: { script: string; ev: number } | null = null;
+
+function notifyVoiceWaiters(ch: number): void {
+  const set = extVoiceWaiters.get(ch);
+  if (!set?.size) return;
+  extVoiceWaiters.delete(ch);
+  for (const fn of set) fn();
+}
+
+export function isVoiceChannelActive(ch: number): boolean {
+  return extVoiceActive.has(ch);
+}
+
+function addVoiceWaiter(ch: number, fn: () => void): () => void {
+  let set = extVoiceWaiters.get(ch);
+  if (!set) {
+    set = new Set();
+    extVoiceWaiters.set(ch, set);
+  }
+  set.add(fn);
+  return () => {
+    const s = extVoiceWaiters.get(ch);
+    if (!s) return;
+    s.delete(fn);
+    if (s.size === 0) extVoiceWaiters.delete(ch);
+  };
+}
+
+function voiceElementForChannel(ch: number, create = false): HTMLAudioElement | null {
+  if (ch === 0) return typeof document !== "undefined" ? document.getElementById("voice") as HTMLAudioElement | null : null;
+  let el = extVoiceEls.get(ch) ?? null;
+  if (!el && create && typeof document !== "undefined") {
+    el = document.createElement("audio");
+    el.dataset.vch = String(ch);
+    extVoiceEls.set(ch, el);
+  }
+  return el;
+}
+
+function stopVoiceChannel(ch: number): void {
+  if (ch < 0 || ch > 3) return;
+  nextAudioSequence(extVoiceSeq, ch);
+  extVoiceActive.delete(ch);
+  voiceStopping.delete(ch);
+  pendingVoiceGains.delete(ch);
+  if (ch === 0) {
+    ++voicePlaySeq;
+    blockedVoice = null;
+  }
+  const a = voiceElementForChannel(ch, false);
+  if (a) {
+    a.onended = null;
+    a.onerror = null;
+    a.loop = false;
+    setAudioGain(a, 0, () => voiceMixLevel);
+    clearCaptionForAudio(a);
+    a.pause();
+    a.removeAttribute("src");
+    delete a.dataset.cur;
+    delete a.dataset.loop;
+    delete a.dataset.stopAfterFade;
+    delete a.dataset.wasPlaying;
+  }
+  notifyVoiceWaiters(ch);
+}
+
+function fadeStopVoiceChannel(ch: number, fadeMs: number): void {
+  if (ch < 0 || ch > 3) return;
+  const a = voiceElementForChannel(ch, false);
+  if (fadeMs > 0 && a?.dataset.cur) {
+    voiceStopping.add(ch);
+    a.dataset.stopAfterFade = "1";
+    const seq = extVoiceSeq.get(ch) ?? 0;
+    fadeAudioGain(a, 0, fadeMs, () => voiceMixLevel, () => {
+      if (audioSequenceIsCurrent(extVoiceSeq, ch, seq)) stopVoiceChannel(ch);
+    });
+    return;
+  }
+  stopVoiceChannel(ch);
+}
+
+function setVoiceChannelGain(ch: number, vol: number, fadeMs = 0): void {
+  if (ch < 0 || ch > 3 || voiceStopping.has(ch)) return;
+  const gain = clamp01(vol / 255);
+  const pending = pendingVoiceGains.get(ch);
+  if (pending) {
+    pending.gain = gain;
+    return;
+  }
+  const a = voiceElementForChannel(ch, false);
+  if (!a?.dataset.cur) return;
+  if (fadeMs > 0) fadeAudioGain(a, gain, fadeMs, () => voiceMixLevel);
+  else setAudioGain(a, gain, () => voiceMixLevel);
+}
+
+function stopAllNonLoopVoiceChannels(): void {
+  for (let ch = 1; ch <= 3; ch++) {
+    const a = extVoiceEls.get(ch);
+    const p = pendingVoiceGains.get(ch);
+    if (p ? !p.loop : a?.dataset.loop !== "1") stopVoiceChannel(ch);
+  }
+}
+
+function stopAllExternalVoices(): void {
+  for (let ch = 1; ch <= 3; ch++) stopVoiceChannel(ch);
+}
+
+function playExternalVoiceCue(
+  cue: NonNullable<BnrRec["vx"]>,
+  skipping: boolean,
+): void {
+  const ch = cue.ch;
+  if (ch < 0 || ch > 3) return;
+  if (!eroVoiceAllowed(cue.sp, currentEro, curHooks?.settings.eroVoice !== false)) return;
+  if (skipping && !cue.loop) {
+    stopVoiceChannel(ch);
+    return;
+  }
+  const url = voiceUrlByKey(cue.key);
+  if (!url) {
+    stopVoiceChannel(ch);
+    return;
+  }
+  stopVoiceChannel(ch);
+  const seq = nextAudioSequence(extVoiceSeq, ch);
+  extVoiceActive.set(ch, seq);
+  const targetGain = clamp01(cue.vol / 255);
+  pendingVoiceGains.set(ch, { gain: targetGain, loop: cue.loop });
+  const finish = () => {
+    if (extVoiceActive.get(ch) === seq) {
+      extVoiceActive.delete(ch);
+      voiceStopping.delete(ch);
+      const a = voiceElementForChannel(ch, false);
+      if (a) {
+        clearCaptionForAudio(a);
+        delete a.dataset.cur;
+        delete a.dataset.loop;
+      }
+      notifyVoiceWaiters(ch);
+    }
+  };
+  const start = (src: string) => {
+    if (!audioSequenceIsCurrent(extVoiceSeq, ch, seq)) return;
+    const p = pendingVoiceGains.get(ch);
+    pendingVoiceGains.delete(ch);
+    const a = voiceElementForChannel(ch, true);
+    if (!a) {
+      finish();
+      return;
+    }
+    a.pause();
+    a.loop = cue.loop;
+    a.dataset.loop = cue.loop ? "1" : "0";
+    a.dataset.cur = url;
+    a.onended = cue.loop ? null : finish;
+    a.onerror = finish;
+    setAudioGain(a, p ? p.gain : targetGain, () => voiceMixLevel);
+    a.src = src;
+    const cues = voiceCaptionCues(currentCaptions, cue.key);
+    if (cues) showCaption(a, cues);
+    else clearCaptionForAudio(a);
+    const pr = a.play();
+    if (pr && typeof pr.catch === "function") pr.catch(() => finish());
+  };
+  if (!url.includes("#")) {
+    start(url);
+    return;
+  }
+  void resolveAudioUrl(url).then((resolved) => {
+    if (resolved) start(resolved);
+    else if (audioSequenceIsCurrent(extVoiceSeq, ch, seq)) {
+      pendingVoiceGains.delete(ch);
+      finish();
+    }
+  });
+}
+
+function resolveActiveVoiceLoops(
+  recs: readonly BnrRec[] | null | undefined,
+  event: number,
+  ranges?: readonly [number, number][],
+): Map<number, NonNullable<BnrRec["vx"]>> {
+  const loops = new Map<number, NonNullable<BnrRec["vx"]>>();
+  if (!recs?.length) return loops;
+  const ordered = recs
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => a.r.ev - b.r.ev || a.i - b.i);
+  for (const { r } of ordered) {
+    if (r.conf !== "high" || r.ev > event) continue;
+    if (!cueInExecutedRanges(ranges, r.ev, event)) continue;
+    if (r.vx) {
+      if (r.vx.loop) loops.set(r.vx.ch, r.vx);
+      else loops.delete(r.vx.ch);
+    } else if (r.vs) {
+      loops.delete(r.vs.ch);
+    } else if (r.vxv) {
+      const existing = loops.get(r.vxv.ch);
+      if (existing) loops.set(r.vxv.ch, { ...existing, vol: r.vxv.vol });
+    }
+  }
+  return loops;
+}
+
+function updateExternalVoices(
+  save: SaveData,
+  voiceVol: number,
+  movieNext: boolean,
+  events?: ScenarioEvent[],
+  skipping = false,
+): void {
+  voiceMixLevel = clamp01(voiceVol);
+  const script = save.position.script;
+  const ev = save.position.event;
+  if (movieNext) {
+    stopAllExternalVoices();
+    vxCursor = { script, ev };
+    return;
+  }
+  const recs = bnrLookup?.(script) ?? null;
+  if (!recs?.length) {
+    stopAllExternalVoices();
+    vxCursor = { script, ev };
+    return;
+  }
+  const ranges = activeExecutedRanges(save);
+  const effectRecs = effectsAfterMovie(recs, events, ev, ranges);
+  const sameScriptForward = vxCursor !== null && vxCursor.script === script && ev > vxCursor.ev;
+  const sameLine = vxCursor !== null && vxCursor.script === script && vxCursor.ev === ev;
+  const rewound = !sameScriptForward && !sameLine;
+  if (rewound) {
+    stopAllNonLoopVoiceChannels();
+    vxCursor = { script, ev };
+  }
+  if (!sameLine && !rewound) {
+    const fromEv = vxCursor!.ev;
+    const crossed = effectRecs
+      .map((r, i) => ({ r, i }))
+      .filter(({ r }) => r.conf === "high" && r.ev > fromEv && r.ev <= ev && cueInExecutedRanges(ranges, r.ev, ev))
+      .sort((a, b) => a.r.ev - b.r.ev || a.i - b.i);
+    for (const { r } of crossed) {
+      if (r.vx && !r.vx.loop) playExternalVoiceCue(r.vx, skipping);
+      else if (r.vs) fadeStopVoiceChannel(r.vs.ch, r.vs.fadeMs ?? 0);
+      else if (r.vxv) setVoiceChannelGain(r.vxv.ch, r.vxv.vol, r.vxv.fadeMs ?? 0);
+    }
+    vxCursor = { script, ev };
+  }
+  const loops = resolveActiveVoiceLoops(effectRecs, ev, ranges);
+  for (const ch of [...extVoiceEls.keys(), ...pendingVoiceGains.keys()]) {
+    const a = extVoiceEls.get(ch);
+    const p = pendingVoiceGains.get(ch);
+    if ((a?.dataset.loop === "1" || p?.loop) && !loops.has(ch)) {
+      if (!rewound && (voiceStopping.has(ch) || a?.dataset.stopAfterFade === "1") && a && audioRampTargets(a, 0)) {
+        continue;
+      }
+      stopVoiceChannel(ch);
+    }
+  }
+  for (const [ch, cue] of loops) {
+    const url = voiceUrlByKey(cue.key);
+    const cur = extVoiceEls.get(ch)?.dataset.cur;
+    if (url && cur !== url && !pendingVoiceGains.has(ch)) {
+      playExternalVoiceCue(cue, false);
+    }
+  }
+}
 
 function notifyAmbWaiters(ch: number): void {
   const set = ambWaiters.get(ch);
@@ -4036,9 +4819,14 @@ export function resetAudioCursors(): void {
   cancelActiveTransition();
   seCursor = null;
   ambCursor = null;
+  vxCursor = null;
   bgmCursor = null;
   oneShotActive.clear();
   ambWaiters.clear();
+  extVoiceActive.clear();
+  extVoiceWaiters.clear();
+  voiceStopping.clear();
+  pendingVoiceGains.clear();
   releaseBgmOutgoing();
   const bgm = document.getElementById("bgm") as HTMLAudioElement | null;
   if (bgm) {
@@ -4051,6 +4839,8 @@ export function resetAudioCursors(): void {
   // rebuilds the loops from the loaded position.
   stopAllAmb();
   stopAllOneShots();
+  stopAllExternalVoices();
+  extVoiceEls.clear();
   ambEls.clear();
   oneShotEls.clear();
   ambScript = null;
@@ -4419,6 +5209,18 @@ function stopSettledTransitionAudio(
   for (const ch of tr.startedOneShots) {
     if (remaining.length > 1) stopOneShotChannel(ch);
   }
+  const voicesToStop = new Set<number>();
+  for (const p of remaining) {
+    if (p.waitVoiceCh !== undefined) voicesToStop.add(p.waitVoiceCh);
+    for (const r of p.recs) {
+      if (r.vs) voicesToStop.add(r.vs.ch);
+      if (r.vx && !r.vx.loop) voicesToStop.add(r.vx.ch);
+    }
+  }
+  for (const ch of voicesToStop) stopVoiceChannel(ch);
+  for (const ch of tr.startedVoiceOneShots) {
+    if (remaining.length > 1) stopVoiceChannel(ch);
+  }
 }
 
 function startActiveTransition(
@@ -4435,6 +5237,7 @@ function startActiveTransition(
   if (ambScript !== null && ambScript !== pos.script) {
     stopAllAmb();
     stopAllOneShots();
+    stopAllExternalVoices();
   }
   ambScript = pos.script;
   const ranges = activeExecutedRanges(save);
@@ -4450,6 +5253,7 @@ function startActiveTransition(
     timer: null,
     waitCleanup: null,
     startedOneShots: new Set(),
+    startedVoiceOneShots: new Set(),
     prepared: fromEv >= 0 ? seedPreparedAmb(fullRecs, fromEv, ranges) : new Map(),
     hadInlineBgm: false,
     legacyBgm,
@@ -4482,21 +5286,26 @@ function runTransitionPhase(tr: ActiveTransition): void {
     const { save } = hooks;
     const skippingNow = hooks.skip.active;
     const phaseUninterruptible = isPhaseUninterruptible(phase);
-    const seVol = hooks.settings.seVol ?? 0.765;
+    const allVol = hooks.settings.allVol ?? 1;
+    const seVol = effectiveChannelGain(allVol, hooks.settings.seVol ?? 0.765);
+    const voiceVol = effectiveChannelGain(allVol, hooks.settings.voiceVol);
+    const bgmVol = effectiveChannelGain(allVol, hooks.settings.bgmVol);
     seMixLevel = Math.max(0, Math.min(1, seVol));
+    voiceMixLevel = Math.max(0, Math.min(1, voiceVol));
     const shell = el.querySelector(".reader") as HTMLElement;
     const stage = el.querySelector("#stage") as HTMLElement;
     const hint = el.querySelector("#hint") as HTMLElement;
     const chName = chapterOfScript(tr.script);
     const recsUpTo = tr.fullRecs.slice(0, phase.cutoffIndex + 1);
 
-    // Apply this phase's chroma & colour incrementally (not future phases).
+    // Apply this phase's chroma, effct, colour & camera incrementally.
     sceneVfxPlayback = applySceneVfxPhase(
       sceneVfxPlayback,
       tr.script,
       tr.ev,
       phase.recs,
       skippingNow && !phaseUninterruptible,
+      knownLuts,
     );
 
     let imageReady = !phase.waitsForImage || (skippingNow && !phaseUninterruptible);
@@ -4512,7 +5321,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     paintStage(
       stage,
       save,
-      hooks.settings.bgmVol,
+      bgmVol,
       !!hooks.demo,
       !!hooks.settings.dev,
       false,
@@ -4528,7 +5337,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     // immediately on phase 0 instead of delaying until the final render.
     if (tr.legacyBgm && !tr.legacyBgmApplied) {
       tr.legacyBgmApplied = true;
-      paintBgm(save, hooks.settings.bgmVol);
+      paintBgm(save, bgmVol);
     }
 
     for (const r of phase.recs) {
@@ -4537,6 +5346,14 @@ function runTransitionPhase(tr: ActiveTransition): void {
           const url = seUrl(id, chName);
           if (url) playSeUrl(url, seVol, id);
         }
+      }
+      if (r.vx && !audioSuspended && !moviePlaying()) {
+        if (!r.vx.loop) tr.startedVoiceOneShots.add(r.vx.ch);
+        playExternalVoiceCue(r.vx, skippingNow && !phaseUninterruptible);
+      } else if (r.vs) {
+        fadeStopVoiceChannel(r.vs.ch, r.vs.fadeMs ?? 0);
+      } else if (r.vxv) {
+        setVoiceChannelGain(r.vxv.ch, r.vxv.vol, r.vxv.fadeMs ?? 0);
       }
       if (r.ambPrepare) {
         tr.prepared.set(r.ambPrepare.ch, r.ambPrepare);
@@ -4599,7 +5416,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
       }
       if (r.bgm) {
         tr.hadInlineBgm = true;
-        applyInlineBgmCue(r.bgm, r.ev, save, hooks.settings.bgmVol);
+        applyInlineBgmCue(r.bgm, r.ev, save, bgmVol);
       }
     }
 
@@ -4607,6 +5424,10 @@ function runTransitionPhase(tr: ActiveTransition): void {
     // waits (`arg2!=0`) still run to completion.
     if (skippingNow && !phaseUninterruptible) {
       if (phase.waitAmbCh !== undefined) stopOneShotChannel(phase.waitAmbCh);
+      if (phase.waitVoiceCh !== undefined) {
+        const vEl = voiceElementForChannel(phase.waitVoiceCh, false);
+        if (vEl?.dataset.loop !== "1") stopVoiceChannel(phase.waitVoiceCh);
+      }
       continue;
     }
 
@@ -4616,6 +5437,61 @@ function runTransitionPhase(tr: ActiveTransition): void {
       syncSceneColourTimer(stage, false, () => {
         if (activeTransition === tr) runTransitionPhase(tr);
       });
+      return;
+    }
+
+    if (phase.waitsForCamera && sceneCameraBusy(sceneVfxPlayback?.camera)) {
+      hint.textContent = "Scene transition… (click or Skip to continue)";
+      syncSceneCameraTimer(stage, false, () => {
+        if (activeTransition === tr) runTransitionPhase(tr);
+      });
+      return;
+    }
+
+    if (phase.waitVoiceCh !== undefined && voiceMixLevel > 0 && isVoiceChannelActive(phase.waitVoiceCh)) {
+      hint.textContent = "Waiting for voice… (click or Skip to continue)";
+      const waitVCh = phase.waitVoiceCh;
+      let woken = false;
+      const wake = () => {
+        if (woken || activeTransition !== tr) return;
+        woken = true;
+        tr.waitCleanup?.();
+        tr.waitCleanup = null;
+        if (tr.timer !== null) {
+          clearTimeout(tr.timer);
+          tr.timer = null;
+        }
+        runTransitionPhase(tr);
+      };
+      const removeWaiter = addVoiceWaiter(waitVCh, wake);
+      const vEl = voiceElementForChannel(waitVCh, false);
+      const remainingMs = vEl && Number.isFinite(vEl.duration) && vEl.duration > 0
+        ? Math.max(2000, Math.round((vEl.duration - (vEl.currentTime || 0)) * 1000) + 2500)
+        : 65_000;
+      const safetyTimer = window.setTimeout(wake, remainingMs);
+      tr.timer = safetyTimer;
+      tr.waitCleanup = () => {
+        removeWaiter();
+        clearTimeout(safetyTimer);
+      };
+      return;
+    }
+
+    if (phase.waitKey) {
+      hint.textContent = "Click, Enter or Space to continue…";
+      let advanced = false;
+      const stepKey = () => {
+        if (advanced || activeTransition !== tr) return;
+        advanced = true;
+        tr.waitCleanup?.();
+        tr.waitCleanup = null;
+        advanceHandler = () => settleActiveTransition(false);
+        runTransitionPhase(tr);
+      };
+      advanceHandler = stepKey;
+      tr.waitCleanup = () => {
+        advanced = true;
+      };
       return;
     }
 
@@ -4698,6 +5574,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     transitionCompletedFor = { script: tr.script, ev: tr.ev };
     ambCursor = { script: tr.script, ev: tr.ev };
     seCursor = { script: tr.script, ev: tr.ev };
+    vxCursor = { script: tr.script, ev: tr.ev };
     presentationCursor = { script: tr.script, ev: tr.ev };
     if (tr.hadInlineBgm) bgmCursor = { script: tr.script, ev: tr.ev };
     if (readerLive) renderReader(tr.el, tr.hooks);
@@ -4719,11 +5596,14 @@ function settleActiveTransition(fromSkip = false): void {
     tr.waitCleanup?.();
     tr.waitCleanup = null;
     if (curPhase?.waitAmbCh !== undefined) stopOneShotChannel(curPhase.waitAmbCh);
+    if (curPhase?.waitVoiceCh !== undefined) stopVoiceChannel(curPhase.waitVoiceCh);
     runTransitionPhase(tr);
     return;
   }
   const remaining = tr.phases.slice(Math.max(0, tr.phaseIndex - 1));
   cancelActiveTransition();
+  cancelAllLayerEffects();
+  stopSceneCameraTimer();
   stopSettledTransitionAudio(tr, remaining);
   sceneVfxPlayback = reconcileSceneVfx(
     sceneVfxPlayback,
@@ -4732,11 +5612,13 @@ function settleActiveTransition(fromSkip = false): void {
     tr.fullRecs,
     activeExecutedRanges(tr.hooks.save),
     true,
+    knownLuts,
   );
   transitionCursor = { script: tr.script, ev: tr.ev };
   transitionCompletedFor = { script: tr.script, ev: tr.ev };
   ambCursor = { script: tr.script, ev: tr.ev };
   seCursor = { script: tr.script, ev: tr.ev };
+  vxCursor = { script: tr.script, ev: tr.ev };
   presentationCursor = { script: tr.script, ev: tr.ev };
   stageSeekPending = true;
   if (readerLive) renderReader(tr.el, tr.hooks);
@@ -4821,12 +5703,17 @@ export function setVoiceLookup(fn: VoiceLookup | null): void {
   voiceLookup = fn;
 }
 
-/** Engine character slot for a voiced event (data/voicemap.json `chars`).
- * Used only by the EroMode voice filter; undefined stays unfiltered. */
+/** Engine character slot and line volume scale for a voiced event (`voicemap.{chars,vols}`). */
 type VoiceChrLookup = (script: string, ev: number) => number | undefined;
 let voiceChrLookup: VoiceChrLookup | null = null;
 export function setVoiceChrLookup(fn: VoiceChrLookup | null): void {
   voiceChrLookup = fn;
+}
+
+type VoiceVolLookup = (script: string, ev: number) => number | undefined;
+let voiceVolLookup: VoiceVolLookup | null = null;
+export function setVoiceVolLookup(fn: VoiceVolLookup | null): void {
+  voiceVolLookup = fn;
 }
 
 /** Display-name overrides (data/speakers.json, built from the MAO
@@ -5099,6 +5986,21 @@ export function applySeVolume(vol: number): void {
   }
 }
 
+/** Apply an updated master*voice gain to active main and external voice channels. */
+export function applyVoiceVolume(vol: number): void {
+  const level = clamp01(vol);
+  voiceMixLevel = level;
+  const main = voiceElementForChannel(0, false);
+  if (main) {
+    const base = Number(main.dataset.vol ?? 1);
+    main.volume = clamp01((Number.isFinite(base) ? base : 1) * level);
+  }
+  for (const a of extVoiceEls.values()) {
+    const base = Number(a.dataset.vol ?? 1);
+    a.volume = clamp01((Number.isFinite(base) ? base : 1) * level);
+  }
+}
+
 /** Pause every music/voice/ambience element, remembering which were live. */
 export function suspendAudio(): void {
   audioSuspended = true;
@@ -5108,6 +6010,14 @@ export function suspendAudio(): void {
   if (bgmOutgoing && !bgmOutgoing.paused) bgmOutgoing.dataset.wasPlaying = "1";
   bgmOutgoing?.pause();
   cutVoice();
+  stopAllNonLoopVoiceChannels();
+  for (let ch = 1; ch <= 3; ch++) {
+    const a = extVoiceEls.get(ch);
+    if (a && a.dataset.loop === "1" && !a.paused) {
+      a.dataset.wasPlaying = "1";
+      a.pause();
+    }
+  }
   stopAllOneShots();
   stopOrdinarySe();
   for (const a of ambElsPlaying()) {
@@ -5142,6 +6052,12 @@ export function resumeAudio(): void {
       if (a.src) a.play().catch(() => undefined);
     }
   }
+  for (const a of extVoiceEls.values()) {
+    if (a.dataset.wasPlaying) {
+      delete a.dataset.wasPlaying;
+      if (a.src) a.play().catch(() => undefined);
+    }
+  }
 }
 
 export function audioIsSuspended(): boolean {
@@ -5152,6 +6068,7 @@ export function audioIsSuspended(): boolean {
 function duckForMovie(enter: boolean, _advancing = false): void {
   if (!enter) return;
   cutVoice();
+  stopAllExternalVoices();
   stopAllOneShots();
   stopAllAmb();
   stopOrdinarySe();
@@ -5159,13 +6076,18 @@ function duckForMovie(enter: boolean, _advancing = false): void {
 
 /** Play the voice clip for a displayed line, if the archive has it. */
 function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
+  voiceMixLevel = clamp01(vol);
   const audio = document.getElementById("voice") as HTMLAudioElement | null;
   if (!audio) return;
   if (moviePlaying()) {
     cutVoice();
     return;
   }
-  audio.volume = Math.max(0, Math.min(1, vol));
+  const rawLineVol = voiceVolLookup?.(save.position.script, save.position.event);
+  const lineGain = rawLineVol !== undefined && Number.isFinite(rawLineVol)
+    ? clamp01(rawLineVol / 256)
+    : 1;
+  setAudioGain(audio, lineGain, () => voiceMixLevel);
   if (eroSuppressed(save.position.script, save.position.event)) return;
   const url = voiceUrlFor(save.position.script, save.position.event, ev);
   const cues = voiceCaptionCues(
@@ -5175,7 +6097,20 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
   if (url) {
     if (audio.dataset.cur !== url) {
       const seq = ++voicePlaySeq;
+      const chSeq = nextAudioSequence(extVoiceSeq, 0);
+      extVoiceActive.set(0, chSeq);
+      voiceStopping.delete(0);
       audio.dataset.cur = url;
+      audio.loop = false;
+      const onFinish = () => {
+        if (extVoiceActive.get(0) === chSeq) {
+          extVoiceActive.delete(0);
+          voiceStopping.delete(0);
+          notifyVoiceWaiters(0);
+        }
+      };
+      audio.onended = onFinish;
+      audio.onerror = onFinish;
       const bindCaption = () => {
         if (cues) showCaption(audio, cues);
         else clearCaptionForAudio(audio);
@@ -5183,16 +6118,25 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
       if (!url.includes("#")) {
         audio.src = url;
         bindCaption();
-        audio.play().catch((err) => rememberBlockedVoice(err, url, seq, save));
+        audio.play().catch((err) => {
+          rememberBlockedVoice(err, url, seq, save);
+          if (!isAutoplayBlock(err)) onFinish();
+        });
       } else {
         audio.pause();
         audio.removeAttribute("src");
         clearCaptionForAudio(audio);
         void resolveAudioUrl(url).then((resolved) => {
-          if (seq !== voicePlaySeq || !resolved || audio.dataset.cur !== url) return;
+          if (seq !== voicePlaySeq || !audioSequenceIsCurrent(extVoiceSeq, 0, chSeq) || !resolved || audio.dataset.cur !== url) {
+            if (!resolved && audioSequenceIsCurrent(extVoiceSeq, 0, chSeq)) onFinish();
+            return;
+          }
           audio.src = resolved;
           bindCaption();
-          audio.play().catch((err) => rememberBlockedVoice(err, url, seq, save));
+          audio.play().catch((err) => {
+            rememberBlockedVoice(err, url, seq, save);
+            if (!isAutoplayBlock(err)) onFinish();
+          });
         });
       }
     }
@@ -5246,15 +6190,7 @@ function retryBlockedVoice(): boolean {
 }
 
 function cutVoice(): void {
-  ++voicePlaySeq;
-  blockedVoice = null;
-  const audio = document.getElementById("voice") as HTMLAudioElement | null;
-  if (audio) clearCaptionForAudio(audio);
-  if (audio && audio.dataset.cur) {
-    delete audio.dataset.cur;
-    audio.pause();
-    audio.removeAttribute("src");
-  }
+  stopVoiceChannel(0);
 }
 
 function escapeAttr(s: string): string {

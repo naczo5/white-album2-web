@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   CALENDAR_HIDE_MS,
   SCRIPT_FRAME_MS,
+  computeShakePose,
   formatCalendar,
+  hasShakeStop,
+  hasWeatherStop,
+  normalizeShakeFrames,
+  resolveActiveShake,
   resolveCalendar,
   calendarPopupAction,
   resolveShakeCue,
@@ -180,16 +185,20 @@ describe("calendar stamp", () => {
 describe("screen shake", () => {
   const recs: ShakeRec[] = [
     { ev: 3, shake: { type: 1, strength: 4, frames: 10 }, conf: "high" },
-    { ev: 5, shake: { type: 2, strength: 8, frames: 20 }, conf: "high" },
+    { ev: 5, shake: { type: 3, strength: 8, frames: 20 }, conf: "high" },
     { ev: 7, shake: { type: 9, strength: 6, frames: 12 }, conf: "high" },
     { ev: 9, shake: { type: 9, strength: 9, frames: 30 }, conf: "hypothesis" },
   ];
 
-  it("converts frames at 30 fps (33 ms) and caps absurd durations", () => {
+  it("converts frames at 60 Hz and caps absurd durations (including -1/-2 sentinels)", () => {
     expect(SCRIPT_FRAME_MS).toBeCloseTo(1000 / 60, 5);
     expect(shakeDurationMs(0)).toBe(0);
+    expect(shakeDurationMs(-1)).toBe(250);
+    expect(shakeDurationMs(-2)).toBe(500);
     expect(shakeDurationMs(-4)).toBe(0);
     expect(shakeDurationMs(Number.NaN)).toBe(0);
+    expect(normalizeShakeFrames(-1)).toBe(15);
+    expect(normalizeShakeFrames(-2)).toBe(30);
     expect(shakeDurationMs(12)).toBe(200);
     expect(shakeDurationMs(30)).toBe(500);
     expect(shakeDurationMs(10_000)).toBe(10_000);
@@ -199,7 +208,7 @@ describe("screen shake", () => {
     expect(resolveShakeCue(recs, 2, 3)).toEqual({ type: 1, strength: 4, frames: 10, ev: 3 });
     expect(resolveShakeCue(recs, 3, 3)).toBeNull();
     expect(resolveShakeCue(recs, 3, 4)).toBeNull();
-    // type 2 is not a valid shake; the last valid crossing (type 9 at 7) wins
+    // type 3 is unsupported; the last valid crossing (type 9 at 7) wins
     expect(resolveShakeCue(recs, 3, 7)).toEqual({ type: 9, strength: 6, frames: 12, ev: 7 });
     // hypothesis record is ignored
     expect(resolveShakeCue(recs, 7, 10)).toBeNull();
@@ -208,10 +217,37 @@ describe("screen shake", () => {
   it("honours cfg replay ranges", () => {
     expect(resolveShakeCue(recs, 2, 6, [[0, 4]])?.ev).toBe(3);
     expect(resolveShakeCue(recs, 2, 6, [[0, 6]])?.ev).toBe(3);
-    // only the invalid type 2 at 5 lies in this range
+    // only the unsupported type 3 at 5 lies in this range
     expect(resolveShakeCue(recs, 2, 6, [[4, 8]])).toBeNull();
     // current event is live even outside the ranges
     expect(resolveShakeCue(recs, 6, 7, [])?.ev).toBe(7);
+  });
+
+  it("supports all 7 proven shake types, SetShake2 scopes, StopShake (4,151) & continuous frames==0", () => {
+    const full: ShakeRec[] = [
+      { ev: 1, shake: { type: 0, strength: 8, frames: 20, direction: 2, speed: 256, scope: 0x100 }, conf: "high" },
+      { ev: 2, shake: { type: 2, strength: 16, frames: 30, speed: 128 }, conf: "high" },
+      { ev: 3, shake: { type: 12, strength: 4, frames: 0, direction: 1, speed: 4096, scope: 0x200 }, conf: "high" },
+      { ev: 5, shakeStop: true, conf: "high" },
+      { ev: 6, shake: { type: 13, strength: 12, frames: 24, speed: 128 }, conf: "high" },
+      { ev: 7, shake: { type: 15, strength: 10, frames: 20, speed: 150, wait: true }, conf: "high" },
+    ];
+    expect(resolveShakeCue(full, 0, 1)?.type).toBe(0);
+    expect(resolveShakeCue(full, 1, 2)?.type).toBe(2);
+    expect(resolveActiveShake(full, 4)?.type).toBe(12);
+    expect(resolveActiveShake(full, 5)).toBeNull();
+    expect(hasShakeStop(full, 4, 5)).toBe(true);
+    expect(resolveShakeCue(full, 2, 5)).toBeNull(); // stopped at ev 5
+    expect(resolveShakeCue(full, 5, 7)?.type).toBe(15);
+
+    const state = { dir: 1, randomHalf: false };
+    const zoom = computeShakePose({ type: 2, strength: 10, frames: 30 }, 3, 30, state);
+    expect(zoom.scale).toBeCloseTo(1.36, 4);
+    const spin = computeShakePose({ type: 12, strength: 100, frames: 0, direction: 1, speed: 4096 }, 10, 0, state);
+    expect(spin.angle).toBeCloseTo(10, 4);
+    expect(spin.scale).toBeCloseTo(1, 4);
+    const rot = computeShakePose({ type: 13, strength: 20, frames: 16, speed: 128 }, 4, 16, state);
+    expect(rot.angle).not.toBe(0);
   });
 });
 
@@ -229,4 +265,16 @@ it("a new weather system resets prior turbulence, including older records", () =
     { ev: 1, conf: "high", weather: { mode: 3, turb: 5 } },
     { ev: 2, conf: "high", weather: { mode: 3 } },
   ], 2)?.turb).toBe(0);
+});
+
+it("carries snow 0xe00 flags, layer flag2 priority, and detects ResetWeather stops", () => {
+  const recs: WeatherRec[] = [
+    { ev: 1, conf: "high", weather: { mode: 0x903, sx: 10, sy: 20, count: 80, flag2: 2, index: 1 } },
+    { ev: 2, conf: "high", weather: { flag2: 0 } },
+    { ev: 4, conf: "high", weatherStop: true },
+  ];
+  expect(resolveWeather(recs, 1)).toEqual({ mode: 3, sx: 10, sy: 20, count: 80, flag2: 2, flags: 0x800, index: 1 });
+  expect(resolveWeather(recs, 2)?.flag2).toBe(0);
+  expect(hasWeatherStop(recs, 2, 4)).toBe(true);
+  expect(hasWeatherStop(recs, 2, 3)).toBe(false);
 });

@@ -9,7 +9,16 @@ const TABLE = {
 };
 
 describe("movie cue resolution (engine mvNN -> file mvNN0/1 pairs)", () => {
-  it("prefers the high variant, falls back to low", () => {
+  it("prefers requested quality tier and falls back cleanly across variants", () => {
+    const multi = {
+      mv010: "movie/mv010.mp4",
+      mv011: "movie/mv011.mp4",
+      mv012: "movie/mv012.mp4",
+    };
+    expect(resolveMovieUrl(multi, "mv01", 0)).toBe("movie/mv010.mp4");
+    expect(resolveMovieUrl(multi, "mv01", 1)).toBe("movie/mv011.mp4");
+    expect(resolveMovieUrl(multi, "mv01", 2)).toBe("movie/mv012.mp4");
+    expect(resolveMovieUrl({ mv010: "movie/mv010.mp4" }, "mv01", 2)).toBe("movie/mv010.mp4");
     expect(resolveMovieUrl(TABLE, "mv01")).toBe("movie/mv010.mp4");
     expect(resolveMovieUrl({ mv011: "movie/mv011.mp4" }, "mv01")).toBe("movie/mv011.mp4");
     expect(resolveMovieUrl(TABLE, "mv10")).toBe("movie/mv100.mp4");

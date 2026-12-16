@@ -22,16 +22,71 @@ export interface SceneChromaState {
   background: number;
   character: number;
 }
+export interface SceneEffctState {
+  background: string;
+  character: string;
+  autoCharacter: string;
+}
+export interface CameraTweenState {
+  from: [number, number];
+  target: [number, number];
+  current: [number, number];
+  duration: number;
+  easing: number;
+  elapsed: number;
+  active: boolean;
+}
+export interface SceneCameraPose {
+  x: number;
+  y: number;
+  scaleX: number;
+  scaleY: number;
+  angle: number;
+  pivotX: number;
+  pivotY: number;
+}
+export interface SceneCameraState {
+  pose: SceneCameraPose;
+  pan: CameraTweenState;
+  zoom: CameraTweenState;
+  rot: CameraTweenState;
+  paused: boolean;
+  pauseTicks: number;
+  pauseElapsed: number;
+}
 export interface SceneVfxPlayback {
   cursor: { script: string; event: number };
   /** Chroma values at entry to cursor.script, for load-time image styles. */
   chromaBase: SceneChromaState;
   chroma: SceneChromaState;
+  /** Per-layer .AMP palette state (effct + TOD auto character palette). */
+  effctBase: SceneEffctState;
+  effct: SceneEffctState;
+  todBase: number;
+  tod: number;
   /** Scene tint inherited at entry to cursor.script, retained for rewinds. */
   colourBase: SceneColourState;
   colour: SceneColourState;
+  /** Dynamic 60 Hz camera S(210)/Z(211)/R(212) state. */
+  cameraBase: SceneCameraState;
+  camera: SceneCameraState;
 }
-export type SceneVfxRecord = Pick<BnrRec, "ev" | "conf" | "colour" | "chroma">;
+export type SceneVfxRecord = Pick<
+  BnrRec,
+  | "ev"
+  | "conf"
+  | "colour"
+  | "chroma"
+  | "effct"
+  | "tod"
+  | "layer"
+  | "clear"
+  | "bgReuse"
+  | "stems"
+  | "bgTransform"
+  | "bgCam"
+  | "bgCamStop"
+>;
 
 export function neutralSceneColour(): SceneColourState {
   const c: Rgb = [...NEUTRAL_SCENE_COLOUR];
@@ -151,6 +206,203 @@ function applyChroma(
   return state;
 }
 
+const TOD_AUTO_LUTS = ["", "evening", "night", "indoor"] as const;
+
+export function neutralSceneEffct(): SceneEffctState {
+  return { background: "", character: "", autoCharacter: "" };
+}
+
+function todAutoLut(tod: number): string {
+  return TOD_AUTO_LUTS[tod] ?? "";
+}
+
+export function resolveAutoPalette(
+  record: SceneVfxRecord,
+  tod: number,
+  knownLuts?: ReadonlySet<string>,
+): { tod: number; autoCharacter: string } {
+  let nextTod = tod;
+  const hasTod = record.tod !== undefined && record.tod >= 0 && record.tod <= 3;
+  if (hasTod) nextTod = record.tod!;
+  if (record.layer === "bak" && !record.bgReuse) {
+    if (record.clear) {
+      return { tod: nextTod, autoCharacter: todAutoLut(nextTod) };
+    }
+    const stem = record.stems?.[0];
+    if (stem) {
+      const perBg = `b${stem.toLowerCase()}`;
+      if (knownLuts?.has(perBg)) return { tod: nextTod, autoCharacter: perBg };
+      const digit = stem.length >= 6 ? Number(stem.at(-1)) : NaN;
+      const d = Number.isInteger(digit) && digit >= 0 && digit <= 3 ? digit : nextTod;
+      return { tod: d, autoCharacter: todAutoLut(d) };
+    }
+  }
+  return hasTod ? { tod: nextTod, autoCharacter: todAutoLut(nextTod) } : { tod: nextTod, autoCharacter: "" };
+}
+
+function applyEffct(
+  state: SceneEffctState,
+  effct: NonNullable<SceneVfxRecord["effct"]>,
+): SceneEffctState {
+  const file = effct.file.trim().replace(/\.[^.]+$/, "").toLowerCase();
+  if (effct.selector === 0) return { ...state, background: file, character: file };
+  if (effct.selector === 1) return { ...state, background: file };
+  if (effct.selector === 2) return { ...state, character: file };
+  return state;
+}
+
+function idleCameraTween(): CameraTweenState {
+  return { from: [0, 0], target: [0, 0], current: [0, 0], duration: 0, easing: 0, elapsed: 0, active: false };
+}
+
+export function neutralSceneCamera(): SceneCameraState {
+  return {
+    pose: { x: 0, y: 0, scaleX: 1, scaleY: 1, angle: 0, pivotX: 640, pivotY: 360 },
+    pan: idleCameraTween(),
+    zoom: idleCameraTween(),
+    rot: idleCameraTween(),
+    paused: false,
+    pauseTicks: 0,
+    pauseElapsed: 0,
+  };
+}
+
+function copyTween(t: CameraTweenState): CameraTweenState {
+  return { ...t, from: [t.from[0], t.from[1]], target: [t.target[0], t.target[1]], current: [t.current[0], t.current[1]] };
+}
+
+function copySceneCamera(cam: SceneCameraState): SceneCameraState {
+  return {
+    pose: { ...cam.pose },
+    pan: copyTween(cam.pan),
+    zoom: copyTween(cam.zoom),
+    rot: copyTween(cam.rot),
+    paused: cam.paused,
+    pauseTicks: cam.pauseTicks,
+    pauseElapsed: cam.pauseElapsed,
+  };
+}
+
+/** Easing curve matching `WA2.exe 0x401920` and `SceneCamera::ease`. */
+export function easeSceneCamera(mode: number, t: number): number {
+  const u = Math.max(0, Math.min(1, t));
+  switch (mode) {
+    case 1: return u * u;
+    case 2: return 1 - (1 - u) * (1 - u);
+    case 3: return u < 0.5 ? 2 * u * u : 0.5 + 0.5 * (1 - (2 - 2 * u) ** 2);
+    case 4: return u < 0.5 ? 0.5 * (1 - (1 - 2 * u) ** 2) : 0.5 + 2 * (u - 0.5) ** 2;
+    default: return u;
+  }
+}
+
+function cameraTicks(frames: number): number {
+  return frames === -1 ? 15 : frames === -2 ? 30 : Math.max(0, Math.trunc(frames));
+}
+
+function stepCameraTween(tween: CameraTweenState): CameraTweenState {
+  if (!tween.active) return tween;
+  const elapsed = tween.elapsed + 1;
+  const ticks = cameraTicks(tween.duration);
+  if (ticks <= 0 || elapsed >= ticks) {
+    return { ...tween, current: [tween.target[0], tween.target[1]], elapsed, active: false };
+  }
+  const u = easeSceneCamera(tween.easing, elapsed / ticks);
+  return {
+    ...tween,
+    elapsed,
+    current: [
+      tween.from[0] * (1 - u) + tween.target[0] * u,
+      tween.from[1] * (1 - u) + tween.target[1] * u,
+    ],
+  };
+}
+
+export function advanceSceneCamera(cam: SceneCameraState): SceneCameraState {
+  let { paused, pauseTicks, pauseElapsed } = cam;
+  if (paused) {
+    pauseElapsed += 1;
+    if (pauseElapsed >= pauseTicks) {
+      paused = false;
+      pauseTicks = 0;
+      pauseElapsed = 0;
+    } else {
+      return { ...cam, paused, pauseTicks, pauseElapsed };
+    }
+  }
+  const pan = stepCameraTween(cam.pan);
+  const zoom = stepCameraTween(cam.zoom);
+  const rot = stepCameraTween(cam.rot);
+  const pose: SceneCameraPose = {
+    ...cam.pose,
+    ...(cam.pan.active ? { x: pan.current[0], y: pan.current[1] } : {}),
+    ...(cam.zoom.active ? { scaleX: zoom.current[0], scaleY: zoom.current[1] } : {}),
+    ...(cam.rot.active ? { angle: rot.current[0] } : {}),
+  };
+  return { pose, pan, zoom, rot, paused, pauseTicks, pauseElapsed };
+}
+
+export function settleSceneCamera(cam: SceneCameraState): SceneCameraState {
+  const pose: SceneCameraPose = {
+    ...cam.pose,
+    ...(cam.pan.active ? { x: cam.pan.target[0], y: cam.pan.target[1] } : {}),
+    ...(cam.zoom.active ? { scaleX: cam.zoom.target[0], scaleY: cam.zoom.target[1] } : {}),
+    ...(cam.rot.active ? { angle: cam.rot.target[0] } : {}),
+  };
+  return {
+    pose,
+    pan: { ...idleCameraTween(), from: [pose.x, pose.y], target: [pose.x, pose.y], current: [pose.x, pose.y] },
+    zoom: { ...idleCameraTween(), from: [pose.scaleX, pose.scaleY], target: [pose.scaleX, pose.scaleY], current: [pose.scaleX, pose.scaleY] },
+    rot: { ...idleCameraTween(), from: [pose.angle, 0], target: [pose.angle, 0], current: [pose.angle, 0] },
+    paused: false,
+    pauseTicks: 0,
+    pauseElapsed: 0,
+  };
+}
+
+export function sceneCameraBusy(cam: SceneCameraState | null | undefined): boolean {
+  return !!cam && (cam.pan.active || cam.zoom.active || cam.rot.active);
+}
+
+function applyCameraRecord(cam: SceneCameraState, record: SceneVfxRecord): SceneCameraState {
+  let next = copySceneCamera(cam);
+  if ((record.layer === "bak" || record.layer === "grp") && !record.bgReuse) {
+    const t = record.bgTransform;
+    next = neutralSceneCamera();
+    if (t) {
+      next.pose = {
+        x: t.x, y: t.y, scaleX: t.scaleX, scaleY: t.scaleY, angle: t.angle,
+        pivotX: 640, pivotY: 360,
+      };
+    }
+  }
+  if (record.bgCam) {
+    const op = record.bgCam;
+    if (op.kind === "pan") {
+      const from: [number, number] = [Math.trunc(next.pose.x), Math.trunc(next.pose.y)];
+      const target: [number, number] = [op.x, op.y];
+      next.pan = { from, target, current: [...from], duration: op.frames, easing: op.easing, elapsed: 0, active: true };
+    } else if (op.kind === "zoom") {
+      const from: [number, number] = [next.pose.scaleX, next.pose.scaleY];
+      const target: [number, number] = [op.scaleX, op.scaleY];
+      next.pose.pivotX = op.px;
+      next.pose.pivotY = op.py;
+      next.zoom = { from, target, current: [...from], duration: op.frames, easing: op.easing, elapsed: 0, active: true };
+    } else if (op.kind === "rot") {
+      const from: [number, number] = [next.pose.angle, 0];
+      const target: [number, number] = [op.angle, 0];
+      next.pose.pivotX = op.px;
+      next.pose.pivotY = op.py;
+      next.rot = { from, target, current: [...from], duration: op.frames, easing: op.easing, elapsed: 0, active: true };
+    }
+  }
+  if (record.bgCamStop) {
+    next.paused = record.bgCamStop.paused;
+    next.pauseTicks = Math.max(0, record.bgCamStop.frames);
+    next.pauseElapsed = 0;
+  }
+  return next;
+}
+
 /** Chroma mode at an image load point. Records at the same event are ordered
  * by the decoder's stable BNR array; `beforeRecordIndex` excludes later ops. */
 export function resolveChromaAt(
@@ -196,6 +448,7 @@ export function reconcileSceneVfx(
   records: readonly SceneVfxRecord[] | null | undefined,
   ranges?: readonly [number, number][],
   skip = false,
+  knownLuts?: ReadonlySet<string>,
 ): SceneVfxPlayback {
   const sameScript = previous?.cursor.script === script;
   const seeking = !previous || (sameScript && event < previous.cursor.event);
@@ -204,46 +457,88 @@ export function reconcileSceneVfx(
       ? { ...previous.chromaBase }
       : { background: DEFAULT_CHROMA, character: DEFAULT_CHROMA };
     const chroma = { ...chromaBase };
+    const effctBase = sameScript && previous
+      ? { ...previous.effctBase }
+      : neutralSceneEffct();
+    let effct = { ...effctBase };
+    const todBase = sameScript && previous ? previous.todBase : 0;
+    let tod = todBase;
+    const cameraBase = sameScript && previous
+      ? copySceneCamera(previous.cameraBase)
+      : neutralSceneCamera();
+    let camera = settleSceneCamera(cameraBase);
     for (const { record } of orderedHighRecords(records)) {
-      if (!record.chroma || record.ev > event || !recordExecuted(ranges, record.ev, event)) continue;
-      Object.assign(chroma, applyChroma(chroma, record.chroma));
+      if (record.ev > event || !recordExecuted(ranges, record.ev, event)) continue;
+      if (record.chroma) Object.assign(chroma, applyChroma(chroma, record.chroma));
+      if (record.effct) effct = applyEffct(effct, record.effct);
+      if (record.tod !== undefined || (record.layer === "bak" && !record.bgReuse)) {
+        const auto = resolveAutoPalette(record, tod, knownLuts);
+        tod = auto.tod;
+        effct = { ...effct, autoCharacter: auto.autoCharacter };
+      }
+      if (record.layer || record.bgCam || record.bgCamStop) {
+        camera = settleSceneCamera(applyCameraRecord(camera, record));
+      }
     }
     const colourBase = sameScript && previous
       ? copySceneColour(previous.colourBase)
       : neutralSceneColour();
     return {
-      cursor: { script, event }, chromaBase, chroma, colourBase,
+      cursor: { script, event }, chromaBase, chroma, effctBase, effct,
+      todBase, tod, colourBase,
       colour: settledColourAt(records, event, ranges, colourBase),
+      cameraBase, camera,
     };
   }
 
   const chromaBase = sameScript ? previous.chromaBase : { ...previous.chroma };
+  const effctBase = sameScript ? previous.effctBase : { ...previous.effct };
+  const todBase = sameScript ? previous.todBase : previous.tod;
   const colourBase = sameScript ? copySceneColour(previous.colourBase) : copySceneColour(previous.colour);
+  const cameraBase = sameScript ? copySceneCamera(previous.cameraBase) : copySceneCamera(previous.camera);
   let chroma = sameScript ? { ...previous.chroma } : { ...chromaBase };
+  let effct = sameScript ? { ...previous.effct } : { ...effctBase };
+  let tod = sameScript ? previous.tod : todBase;
   let colour = copySceneColour(previous.colour);
+  let camera = copySceneCamera(previous.camera);
   for (const { record } of orderedHighRecords(records)) {
     if (record.ev > event || !recordExecuted(ranges, record.ev, event)) continue;
     if (sameScript && record.ev <= previous.cursor.event) continue;
     if (record.chroma) chroma = applyChroma(chroma, record.chroma);
+    if (record.effct) effct = applyEffct(effct, record.effct);
+    if (record.tod !== undefined || (record.layer === "bak" && !record.bgReuse)) {
+      const auto = resolveAutoPalette(record, tod, knownLuts);
+      tod = auto.tod;
+      effct = { ...effct, autoCharacter: auto.autoCharacter };
+    }
     if (record.colour) {
       colour = colour.active
         ? { ...colour, pending: [...colour.pending, { ...record.colour, rgb: [...record.colour.rgb] }] }
         : beginSceneColour(colour, record.colour);
       if (skip) colour = settleSceneColour(colour);
     }
+    if (record.layer || record.bgCam || record.bgCamStop) {
+      camera = applyCameraRecord(camera, record);
+      if (skip) camera = settleSceneCamera(camera);
+    }
   }
   if (skip && colour.active) colour = settleSceneColour(colour);
-  return { cursor: { script, event }, chromaBase, chroma, colourBase, colour };
+  if (skip && sceneCameraBusy(camera)) camera = settleSceneCamera(camera);
+  return {
+    cursor: { script, event }, chromaBase, chroma, effctBase, effct,
+    todBase, tod, colourBase, colour, cameraBase, camera,
+  };
 }
 
-/** Apply a single inter-event transition phase's chroma and colour cues
- * without advancing past later phases at the same event. */
+/** Apply a single inter-event transition phase's chroma, effct, colour and
+ * camera cues without advancing past later phases at the same event. */
 export function applySceneVfxPhase(
   previous: SceneVfxPlayback | null,
   script: string,
   event: number,
   phaseRecs: readonly SceneVfxRecord[],
   skip = false,
+  knownLuts?: ReadonlySet<string>,
 ): SceneVfxPlayback {
   const sameScript = previous?.cursor.script === script;
   const chromaBase = sameScript && previous
@@ -251,25 +546,53 @@ export function applySceneVfxPhase(
     : previous
       ? { ...previous.chroma }
       : { background: DEFAULT_CHROMA, character: DEFAULT_CHROMA };
+  const effctBase = sameScript && previous
+    ? { ...previous.effctBase }
+    : previous
+      ? { ...previous.effct }
+      : neutralSceneEffct();
+  const todBase = sameScript && previous ? previous.todBase : previous ? previous.tod : 0;
   const colourBase = sameScript && previous
     ? copySceneColour(previous.colourBase)
     : previous
       ? copySceneColour(previous.colour)
       : neutralSceneColour();
+  const cameraBase = sameScript && previous
+    ? copySceneCamera(previous.cameraBase)
+    : previous
+      ? copySceneCamera(previous.camera)
+      : neutralSceneCamera();
   let chroma = sameScript && previous ? { ...previous.chroma } : { ...chromaBase };
+  let effct = sameScript && previous ? { ...previous.effct } : { ...effctBase };
+  let tod = sameScript && previous ? previous.tod : todBase;
   let colour = previous ? copySceneColour(previous.colour) : copySceneColour(colourBase);
+  let camera = previous ? copySceneCamera(previous.camera) : copySceneCamera(cameraBase);
   for (const record of phaseRecs) {
     if (record.conf !== "high") continue;
     if (record.chroma) chroma = applyChroma(chroma, record.chroma);
+    if (record.effct) effct = applyEffct(effct, record.effct);
+    if (record.tod !== undefined || (record.layer === "bak" && !record.bgReuse)) {
+      const auto = resolveAutoPalette(record, tod, knownLuts);
+      tod = auto.tod;
+      effct = { ...effct, autoCharacter: auto.autoCharacter };
+    }
     if (record.colour) {
       colour = colour.active
         ? { ...colour, pending: [...colour.pending, { ...record.colour, rgb: [...record.colour.rgb] }] }
         : beginSceneColour(colour, record.colour);
       if (skip) colour = settleSceneColour(colour);
     }
+    if (record.layer || record.bgCam || record.bgCamStop) {
+      camera = applyCameraRecord(camera, record);
+      if (skip) camera = settleSceneCamera(camera);
+    }
   }
   if (skip && colour.active) colour = settleSceneColour(colour);
-  return { cursor: { script, event }, chromaBase, chroma, colourBase, colour };
+  if (skip && sceneCameraBusy(camera)) camera = settleSceneCamera(camera);
+  return {
+    cursor: { script, event }, chromaBase, chroma, effctBase, effct,
+    todBase, tod, colourBase, colour, cameraBase, camera,
+  };
 }
 
 /** SVG matrix matching native image chroma's RGB-weighted grayscale blend.

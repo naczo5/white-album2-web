@@ -62,31 +62,92 @@ from proto_bgm import iter_statements, load_bnr, s32  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
-def voice_anchors(data: bytes, script: str) -> list[int]:
-    """nnn for every (4,138) voice record, in statement order.
+_ANCHOR_PRIMARY = (131, 144)
 
-    Each record is followed (within 3 statements) by a (4,131) display
-    statement carrying (3,X) — X is the JP comma-token of the voiced
-    line (100% corpus-verified). Returns the NNN values; the caller
-    resolves X separately so it can also handle no-JP scripts.
+
+def _anchor_stmt_tok(stmts: list, idx: int) -> int | None:
+    """First (3,X) sync token for a (4,138) voice statement within 14 statements.
+
+    Stops at the next (4,138) so an unanchored statement never borrows a later
+    line's token. Prefers primary display/break waits (4,131)/(4,144) and falls
+    back to inline text append (4,130) (e.g. concert interjections in 1008).
     """
+    fallback: int | None = None
+    for j in range(idx + 1, min(idx + 15, len(stmts))):
+        ops2 = stmts[j][3]
+        if any(o == 4 and a == 138 for o, a in ops2):
+            break
+        xs = [a for o, a in ops2 if o == 3]
+        if not xs:
+            continue
+        if any(o == 4 and a in _ANCHOR_PRIMARY for o, a in ops2):
+            return xs[0]
+        if fallback is None and any(o == 4 and a == 130 for o, a in ops2):
+            fallback = xs[0]
+    return fallback
+
+
+def _vv_pushes_before_call(body: list[int]) -> list[int] | None:
+    """Extract the 5 integer arguments [chr, vol, loop, ch, nnn] pushed for (4,138)."""
+    from decode_bnr import _eval_stmt_body
+    # Evaluate words strictly up to (4,138) so trailing ops (e.g. WaitTimer in
+    # 1008) cannot append extra stack entries, while compound leading ops take
+    # the last 5 args pushed directly for VV.
+    i = 0
+    end = len(body)
+    while i < len(body):
+        w = body[i]
+        if w == 0 and i + 1 < len(body):
+            sub = body[i + 1]
+            width = 4 if sub == 2 else 6 if sub == 5 else (4 + 2 * body[i + 2] if sub == 7 and i + 2 < len(body) else (3 if sub in (3, 6, 12) else 2))
+            i += width
+        elif w == 5 and i + 2 < len(body) and body[i + 1] in (3, 4):
+            i += 3
+        elif w in (2, 3, 4, 6) and i + 1 < len(body):
+            if w == 4 and body[i + 1] == 138:
+                end = i + 2
+                break
+            i += 2
+        else:
+            i += 1
+    stack, _ops, _tainted = _eval_stmt_body(body[:end])
+    ints = [int(v) for v in stack if isinstance(v, int)]
+    if len(ints) >= 5:
+        return ints[-5:]
+    return None
+
+
+def _all_vv_records(payload: bytes) -> list[tuple[int, int, int, int]]:
+    """Return [(stmt_idx, chr, vol, nnn), ...] for every (4,138) statement."""
+    from decode_bnr import _stmt_bodies
+    stmts = list(iter_statements(payload))
+    bodies = _stmt_bodies(payload)
+    out: list[tuple[int, int, int, int]] = []
+    for idx, _off, pushes, ops, _raw, _fl in stmts:
+        if not any(o == 4 and a == 138 for o, a in ops):
+            continue
+        body = bodies[idx] if idx < len(bodies) else None
+        vv = _vv_pushes_before_call(body) if body is not None else None
+        if vv is None and len(pushes) >= 5:
+            vv = [s32(x) for x in pushes[:5]]
+        if vv is not None:
+            out.append((idx, vv[0], vv[1], vv[4]))
+    return out
+
+
+def voice_anchors(data: bytes, script: str) -> list[int]:
+    """Every (4,138) NNN whose voice precedes (4,131)/(4,144)/(4,130) + `(3,X)`."""
     payload, _ = load_bnr(data, script)
     stmts = list(iter_statements(payload))
     out = []
-    for idx, _off, pushes, ops, _raw, _fl in stmts:
-        if any(o == 4 and a == 138 for o, a in ops) and len(pushes) >= 5:
-            nnn = s32(pushes[4])
-            for j in range(idx + 1, min(idx + 4, len(stmts))):
-                _p2, ops2 = stmts[j][2], stmts[j][3]
-                x3 = [a for o, a in ops2 if o == 3]
-                if (4, 131) in ops2 and x3:
-                    out.append(nnn)
-                    break
+    for idx, _chr, _vol, nnn in _all_vv_records(payload):
+        if _anchor_stmt_tok(stmts, idx) is not None:
+            out.append(nnn)
     return out
 
 
 def chars_from_payload(payload: bytes, next_ev: list[int]) -> dict[str, int]:
-    """Event -> character slot from `(4,138)` [chr,256,0,0,NNN] records.
+    """Event -> character slot from `(4,138)` [chr,vol,0,0,NNN] records.
 
     Uses the same exact `(3,X)` anchor as the voice map; the event index is
     the JP-spine IR event. Unknown/unresolvable records are skipped (the
@@ -94,50 +155,42 @@ def chars_from_payload(payload: bytes, next_ev: list[int]) -> dict[str, int]:
     """
     stmts = list(iter_statements(payload))
     out: dict[str, int] = {}
-    for idx, _off, pushes, ops, _raw, _fl in stmts:
-        if not any(o == 4 and a == 138 for o, a in ops) or len(pushes) < 5:
-            continue
-        ch = s32(pushes[0])
-        for j in range(idx + 1, min(idx + 4, len(stmts))):
-            ops2 = stmts[j][3]
-            xs = [a for o, a in ops2 if o == 3]
-            if (4, 131) in ops2 and xs:
-                x = xs[0]
-                if 0 <= x < len(next_ev):
-                    out[str(next_ev[x])] = ch
-                break
+    for idx, ch, _vol, _nnn in _all_vv_records(payload):
+        x = _anchor_stmt_tok(stmts, idx)
+        if x is not None and 0 <= x < len(next_ev):
+            out[str(next_ev[x])] = ch
     return out
 
 
 def voice_chars_exact(data: bytes, script: str,
                       jp_data: bytes | None) -> dict[str, int]:
-    if jp_data is None:
-        return {}
-    try:
-        payload, _ = load_bnr(data, script)
-        txt = _jp_txt(jp_data, script)
-    except KeyError:
-        return {}
+    payload, _ = load_bnr(data, script)
+    txt: bytes | None = None
+    if jp_data is not None:
+        try:
+            txt = _jp_txt(jp_data, script)
+        except KeyError:
+            txt = None
+    if txt is None:
+        try:
+            txt = _jp_txt(data, script)
+        except KeyError:
+            return {}
     events = bnr_anchor.jp_spine_events(txt)
     return chars_from_payload(payload, bnr_anchor.next_event_map(events))
 
 
-def anchor_toks(data: bytes, script: str) -> list[int]:
+def anchor_toks(data: bytes, script: str) -> list[int | None]:
     """The (3,X) JP token of each (4,138) voice record (same order)."""
     payload, _ = load_bnr(data, script)
     stmts = list(iter_statements(payload))
-    out = []
-    for idx, _off, pushes, ops, _raw, _fl in stmts:
-        if any(o == 4 and a == 138 for o, a in ops) and len(pushes) >= 5:
-            for j in range(idx + 1, min(idx + 4, len(stmts))):
-                _p2, ops2 = stmts[j][2], stmts[j][3]
-                x3 = [a for o, a in ops2 if o == 3]
-                if (4, 131) in ops2 and x3:
-                    out.append(x3[0])
-                    break
-            else:
-                out.append(None)
-    return out
+    return [_anchor_stmt_tok(stmts, idx) for idx, _c, _v, _n in _all_vv_records(payload)]
+
+
+def voice_vols(data: bytes, script: str) -> list[int]:
+    """The (4,138) arg1 per-line volume (0..256) in record order."""
+    payload, _ = load_bnr(data, script)
+    return [vol for _idx, _c, vol, _n in _all_vv_records(payload)]
 
 
 # ---------------------------------------------------------------------------
@@ -157,17 +210,16 @@ def voice_records_legacy(data: bytes, script: str, jp_data: bytes | None = None)
         except KeyError:
             jt = None
     out = []
-    for idx, _off, pushes, ops, _raw, _fl in stmts:
-        if any(o == 4 and a == 138 for o, a in ops) and len(pushes) >= 5:
-            is_dialog = None
-            if jt is not None:
-                xs = []
-                for j in range(max(0, idx - 8), min(n, idx + 9)):
-                    xs += [a for o, a in stmts[j][3] if o == 3]
-                is_dialog = any(
-                    0 <= x < len(jt) and jt[x].strip().startswith(('"', "「"))
-                    for x in xs)
-            out.append((idx, n, s32(pushes[4]), is_dialog))
+    for idx, _chr, _vol, nnn in _all_vv_records(payload):
+        is_dialog = None
+        if jt is not None:
+            xs = []
+            for j in range(max(0, idx - 8), min(n, idx + 9)):
+                xs += [a for o, a in stmts[j][3] if o == 3]
+            is_dialog = any(
+                0 <= x < len(jt) and jt[x].strip().startswith(('"', "「"))
+                for x in xs)
+        out.append((idx, n, nnn, is_dialog))
     return out
 
 
@@ -659,6 +711,7 @@ def main() -> None:
 
     vmap: dict[str, dict[str, object]] = {}
     cmap: dict[str, dict[str, int]] = {}
+    volmap: dict[str, dict[str, int]] = {}
     smap: dict[str, dict[str, str]] = {}
     n_exact = n_frac = n_rec = n_spk = 0
     for script in sorted(src):
@@ -673,6 +726,7 @@ def main() -> None:
                   if isinstance(e, dict) and e.get("t") in ("say", "narrate")]
         try:
             recs = voice_records_legacy(src[script], script, jp_data)
+            rvols = voice_vols(src[script], script)
         except KeyError:
             continue
         if not recs:
@@ -684,6 +738,8 @@ def main() -> None:
         if chars:
             cmap[script] = chars
         rows: dict[str, object] = {}
+        vol_rows: dict[str, int] = {}
+        nnn_to_vol = {nnn: vol for (_i, _n, nnn, _d), vol in zip(recs, rvols)}
 
         # ---- exact chain (JP txt + MAO + voice keys) ----
         atoks = anchor_toks(src[script], script)
@@ -718,7 +774,7 @@ def main() -> None:
                         [_norm_en(l.get("english") or "") for l in mao_lines],
                         [jp_norm(l.get("japanese") or "") for l in mao_lines],
                         ev_pairs)
-                    for (_idx, _n, nnn, _d), X in zip(recs, atoks):
+                    for (_idx, _n, nnn, _d), X, v in zip(recs, atoks, rvols):
                         if X is None:
                             continue
                         o = jtok2ord.get(X)
@@ -732,6 +788,8 @@ def main() -> None:
                             continue
                         if str(ev) not in rows:
                             rows[str(ev)] = key
+                            if 0 <= v < 256:
+                                vol_rows[str(ev)] = v
                             chained += 1
                 else:
                     parts_jp = [[jp_norm(l.get("japanese") or "") for l in pl]
@@ -739,7 +797,7 @@ def main() -> None:
                     j2pm = match_jp_to_mao_parts(
                         [e.get("text") or "" for e in jev], parts_jp)
                     spine_aligned = len(jev) == len(voiced)
-                    for (_idx, _n, nnn, _d), X in zip(recs, atoks):
+                    for (_idx, _n, nnn, _d), X, v in zip(recs, atoks, rvols):
                         if X is None:
                             continue
                         o = jtok2ord.get(X)
@@ -765,10 +823,14 @@ def main() -> None:
                             continue
                         if str(ev) not in rows:
                             rows[str(ev)] = key
+                            if 0 <= v < 256:
+                                vol_rows[str(ev)] = v
                             chained += 1
                 n_exact += chained
                 if chained:
                     vmap[script] = rows
+                if vol_rows:
+                    volmap[script] = vol_rows
             # speaker overrides by NAME: MAO lines carry (speakerJa,
             # speakerEn) pairs; a JP name maps to the manuscript's EN
             # name via majority vote (plus global fallback for rare names).
@@ -793,25 +855,36 @@ def main() -> None:
         if placed_frac is None:
             placed_frac = assign_nnn(fracs, voiced, m)
         for ev, nnn in placed_frac.items():
+            v = nnn_to_vol.get(nnn, 256)
             if main_keys or ic_keys:
                 key = resolve_voice_key(script, nnn, main_keys, ic_keys)
                 if key is not None:
                     rows[str(ev)] = key
+                    if 0 <= v < 256:
+                        vol_rows[str(ev)] = v
                     n_frac += 1
                     continue
             rows[str(ev)] = nnn
+            if 0 <= v < 256:
+                vol_rows[str(ev)] = v
             n_frac += 1
         if rows:
             vmap[script] = rows
+        if vol_rows:
+            volmap[script] = vol_rows
 
     out_dir = os.path.dirname(os.path.abspath(out_path))
+    payload_out: dict = {"version": 2, "map": vmap, "chars": cmap}
+    if volmap:
+        payload_out["vols"] = volmap
     with open(out_path, "w", encoding="utf-8") as f:
-        json.dump({"version": 2, "map": vmap, "chars": cmap}, f)
+        json.dump(payload_out, f)
     sp_path = os.path.join(out_dir, "speakers.json")
     with open(sp_path, "w", encoding="utf-8") as f:
         json.dump({"version": 1, "speakers": smap}, f)
     print(f"voice: {len(vmap)} scripts, {n_exact} exact + {n_frac} fractional "
-          f"of {n_rec} records; character ids for {len(cmap)} scripts -> {out_path}")
+          f"of {n_rec} records; character ids for {len(cmap)} scripts, "
+          f"attenuated vols for {sum(len(v) for v in volmap.values())} lines -> {out_path}")
     print(f"speakers: {len(smap)} scripts, {n_spk} overrides -> {sp_path}")
 
 

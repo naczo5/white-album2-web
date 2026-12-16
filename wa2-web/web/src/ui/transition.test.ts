@@ -4,7 +4,13 @@ import { clearAudioPackCache, loadManifest } from "../engine/assets";
 import { Router } from "../engine/router";
 import { newSave } from "../engine/save";
 
-const openedMovies: { id: string; finish: (completed?: boolean) => void }[] = [];
+const openedMovies: {
+  id: string;
+  url: string | null;
+  subtitleUrl: string | null;
+  volume: number;
+  finish: (completed?: boolean) => void;
+}[] = [];
 let mockMovieActive = false;
 
 vi.mock("./movie", () => ({
@@ -13,12 +19,18 @@ vi.mock("./movie", () => ({
   preloadMovieAhead: () => undefined,
   openMovie: (_reader: HTMLElement, opts: {
     id: string;
+    url: string | null;
+    subtitleUrl: string | null;
+    volume: number;
     hooks: { onOpen?: () => void; onClose?: (advancing: boolean) => void; onFinish: (completed: boolean) => void };
   }) => {
     mockMovieActive = true;
     opts.hooks.onOpen?.();
     openedMovies.push({
       id: opts.id,
+      url: opts.url,
+      subtitleUrl: opts.subtitleUrl,
+      volume: opts.volume,
       finish: (completed = true) => {
         mockMovieActive = false;
         opts.hooks.onClose?.(true);
@@ -29,23 +41,32 @@ vi.mock("./movie", () => ({
 }));
 
 import {
+  applyVoiceVolume,
   isAmbChannelActive,
+  isVoiceChannelActive,
   pauseReader,
   playChannelOneShot,
   renderReader,
   resetAudioCursors,
+  resetPaintState,
   setBgmLookup,
   setBnrLookup,
+  setLuts,
   setReaderLive,
   setScenarioLookup,
   setSkipping,
+  setVoiceLookup,
+  setVoiceVolLookup,
   stepForward,
   type ReaderHooks,
 } from "./reader";
 import {
   collectTransitionSlice,
+  decodeMaskEffect,
+  evaluateBackgroundEffect,
   hasUninterruptiblePhase,
   isPhaseUninterruptible,
+  maskBiasAndGain,
   needsTransitionSequence,
   planTransitionPhases,
   resolveOverlayClearFadeMs,
@@ -584,8 +605,13 @@ async function setupReaderEnv(opts: {
     images?: Record<string, string>;
     bgm?: Record<string, string>;
     sfx?: Record<string, string>;
+    voices?: Record<string, string>;
     movies?: Record<string, string>;
+    subtitles?: Record<string, string>;
   };
+  luts?: Record<string, unknown>;
+  voiceLookup?: (script: string, ev: number) => string | number | null | undefined;
+  voiceVolLookup?: (script: string, ev: number) => number | undefined;
   fetchImpl?: typeof fetch;
   settings?: Partial<ReaderHooks["settings"]>;
   start?: { script: string; event: number };
@@ -670,8 +696,9 @@ async function setupReaderEnv(opts: {
     images: opts.manifest?.images ?? {},
     bgm: opts.manifest?.bgm ?? {},
     sfx: opts.manifest?.sfx ?? {},
-    voice: {},
+    voice: opts.manifest?.voices ?? {},
     movies: opts.manifest?.movies ?? {},
+    subtitles: opts.manifest?.subtitles ?? {},
   };
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -702,7 +729,11 @@ async function setupReaderEnv(opts: {
   setScenarioLookup((s) => router.scripts.get(s));
   setBnrLookup((s) => opts.bnr[s], 2);
   setBgmLookup((s) => opts.bgm?.[s]);
+  if (opts.luts) setLuts(opts.luts);
+  if (opts.voiceLookup) setVoiceLookup(opts.voiceLookup);
+  if (opts.voiceVolLookup) setVoiceVolLookup(opts.voiceVolLookup);
   resetAudioCursors();
+  resetPaintState();
   setReaderLive(true);
 
   const hooks: ReaderHooks = {
@@ -720,9 +751,13 @@ async function setupReaderEnv(opts: {
   const cleanup = () => {
     setReaderLive(false);
     resetAudioCursors();
+    resetPaintState();
     setBnrLookup(null);
     setBgmLookup(null);
     setScenarioLookup(null);
+    setVoiceLookup(null);
+    setVoiceVolLookup(null);
+    setLuts({});
     clearAudioPackCache();
     globalThis.fetch = origFetch;
     URL.createObjectURL = origCreateObj;
@@ -1239,5 +1274,221 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     vi.advanceTimersByTime(1100);
     expect(plate.classList.contains("transition-hidden")).toBe(false);
     expect(env.root.querySelector("#textbox")!.innerHTML).toContain("After uninterruptible wait");
+  });
+
+  it("evaluates mask wipe parameters, zoom/bounce 14, slides 16..19, and extended barriers in planner", () => {
+    const mask = decodeMaskEffect(128 | 5 | 0x800 | 0x1000 | 0x100, 2);
+    expect(mask).toEqual({ maskId: 5, maskFile: "f0005.bmp", flipX: true, flipY: true, invert: true, mode: 2 });
+    expect(maskBiasAndGain(0, 3)).toEqual({ bias: -1, gain: 32 });
+    expect(maskBiasAndGain(1, 0)).toEqual({ bias: 255 / 256 * 2 - 1, gain: 1 });
+
+    // Zoom 14 bounce peaks around t=2/3 at 7/6 (>1.0) and settles at 1.0.
+    expect(evaluateBackgroundEffect(14, 0)?.curScale).toBeCloseTo(0.5, 4);
+    expect(evaluateBackgroundEffect(14, 2 / 3)?.curScale).toBeCloseTo(7 / 6, 4);
+    expect(evaluateBackgroundEffect(14, 1)?.curScale).toBeCloseTo(1, 4);
+
+    // Slide 16 pushes previous off downward and enters current from above.
+    const slideMid = evaluateBackgroundEffect(16, 0.5)!;
+    expect(slideMid.prevY).toBeGreaterThan(0);
+    expect(slideMid.curY).toBeLessThan(0);
+    expect(slideMid.curY).toBe(slideMid.prevY - 720);
+
+    const slice = collectTransitionSlice([
+      { ev: 1, bgCam: { kind: "pan", x: 50, y: 0, frames: 30, easing: 0 }, conf: "high" },
+      { ev: 1, bgCamWait: true, conf: "high" },
+      { ev: 1, vx: { ch: 2, sp: 1, key: "1001_0002", vol: 200, loop: false }, conf: "high" },
+      { ev: 1, vw: { ch: 2, interruptible: false }, conf: "high" },
+      { ev: 1, waitKey: true, conf: "high" },
+      { ev: 1, novelHide: { hide: true, frames: 30, wait: true }, conf: "high" },
+    ], 0, 1);
+    const phases = planTransitionPhases(slice);
+    expect(phases.map((p) => ({
+      cam: !!p.waitsForCamera,
+      vCh: p.waitVoiceCh,
+      vStart: !!p.startsWaitedVoice,
+      vUnint: !!p.waitVoiceUninterruptible,
+      key: !!p.waitKey,
+      ms: p.waitMs,
+    }))).toEqual([
+      { cam: true, vCh: undefined, vStart: false, vUnint: false, key: false, ms: 0 },
+      { cam: false, vCh: 2, vStart: true, vUnint: true, key: false, ms: 0 },
+      { cam: false, vCh: undefined, vStart: false, vUnint: false, key: true, ms: 0 },
+      { cam: false, vCh: undefined, vStart: false, vUnint: false, key: false, ms: 500 },
+    ]);
+    expect(needsTransitionSequence(phases)).toBe(true);
+    expect(hasUninterruptiblePhase(phases)).toBe(true);
+    expect(isPhaseUninterruptible(phases[1]!)).toBe(true);
+  });
+
+  it("handles VX .vpk cancellation, VW barrier, VS locking VXV, skip loop policy, and vols/allVol scaling", async () => {
+    let resolveVpk!: (res: Response) => void;
+    const deferredFetch = new Promise<Response>((r) => { resolveVpk = r; });
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1002",
+        tokens: 4,
+        warnings: [],
+        events: [
+          { t: "say", speaker: "A", text: "Line zero" },
+          { t: "narrate", text: "After VW voice barrier" },
+          { t: "narrate", text: "Loop voice stays alive while skipping" },
+          { t: "narrate", text: "After VS" },
+        ],
+      }],
+      bnr: {
+        "1002": [
+          { ev: 1, vx: { ch: 2, sp: 1, key: "1002_0001", vol: 255, loop: false }, conf: "high" },
+          { ev: 1, vw: { ch: 2, interruptible: true }, conf: "high" },
+          { ev: 2, vx: { ch: 1, sp: 1, key: "1002_0002", vol: 200, loop: true }, conf: "high" },
+          { ev: 3, vs: { ch: 1, fadeMs: 120 }, conf: "high" },
+          // VS fade must lock channel 1 against a later VXV raise
+          { ev: 3, vxv: { ch: 1, vol: 255, fadeMs: 0 }, conf: "high" },
+        ],
+      },
+      manifest: {
+        voices: {
+          "1002_0000": "voice/1002_0000.ogg",
+          "1002_0001": "voice/pack.vpk#0-8:ogg",
+          "ic/1002_0002": "voice/1002_0002.ogg",
+        },
+      },
+      voiceLookup: (_s, ev) => (ev === 0 ? "1002_0000" : null),
+      voiceVolLookup: (_s, ev) => (ev === 0 ? 128 : undefined),
+      fetchImpl: () => deferredFetch,
+      settings: { voiceVol: 0.8, allVol: 0.5 },
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    // Main dialogue volume: allVol (0.5) * voiceVol (0.8) * (vols 128 / 256) = 0.2.
+    expect(env.voiceAudio.volume).toBeCloseTo(0.2, 5);
+    applyVoiceVolume(0.25);
+    expect(env.voiceAudio.volume).toBeCloseTo(0.125, 5);
+
+    // Step forward into VX(ch=2, .vpk#...) + VW(2): blocks until resolved + ended.
+    stepForward(env.hooks);
+    expect(isVoiceChannelActive(2)).toBe(true);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+
+    // Pause before slow .vpk resolves: cancels ch 2 and stale blob never plays!
+    pauseReader();
+    expect(isVoiceChannelActive(2)).toBe(false);
+    resolveVpk({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) } as Response);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(env.createdAudios.some((a) => a.dataset.vch === "2")).toBe(false);
+
+    // Next under Skip: loop:true on ch 1 stays audible, while loop:false would stay mute!
+    setSkipping(true);
+    env.hooks.save.position.event = 2;
+    env.render();
+    const loopAudio = env.createdAudios.find((a) => a.dataset.vch === "1");
+    expect(loopAudio?.loop).toBe(true);
+    expect(loopAudio?.play).toHaveBeenCalled();
+
+    // Advance to ev 3: VS fade locks ch 1 out from VXV raise, then completes and stops ch 1.
+    setSkipping(false);
+    stepForward(env.hooks);
+    expect(loopAudio?.dataset.fadeTarget).toBe("0");
+    vi.advanceTimersByTime(160);
+    expect(loopAudio?.pause).toHaveBeenCalled();
+  });
+
+  it("drives 60 Hz camera WSZ, slide transitions, effct/auto-LUTs, K waitKey, NB, DemoMode, and movie quality", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1010",
+        tokens: 5,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Camera & LUT intro" },
+          { t: "narrate", text: "After WSZ + K" },
+          { t: "say", speaker: "S", text: "Demo mode line" },
+          { t: "narrate", text: "Next after demo auto" },
+          { t: "movie", id: "mv01", movieFlag: 200, movieFlagConf: "high" },
+        ],
+      }],
+      bnr: {
+        "1010": [
+          { ev: 0, effct: { file: "sepia", selector: 1 }, conf: "high" },
+          { ev: 0, tod: 1, layer: "bak", stems: ["001201"], conf: "high" },
+          { ev: 0, spr: { id: 1, stem: "kaz001101", pos: 1 }, conf: "high" },
+          { ev: 0, bmp: { id: 5, file: "phone.tga", z: 2, independent: true }, conf: "high" },
+          { ev: 0, shake: { type: 12, strength: 20, frames: 0, direction: 1, speed: 4096 }, conf: "high" },
+          { ev: 1, layer: "bak", stems: ["001202"], fadeMs: 300, effect: 16, conf: "high" },
+          { ev: 1, bgCam: { kind: "pan", x: 120, y: 0, frames: 4, easing: 0 }, conf: "high" },
+          { ev: 1, bgCamWait: true, conf: "high" },
+          { ev: 1, waitKey: true, conf: "high" },
+          { ev: 1, shakeStop: true, conf: "high" },
+          { ev: 2, novel: true, conf: "high" },
+          { ev: 2, novelHide: { hide: true, frames: 12 }, conf: "high" },
+          { ev: 2, demoMode: { mode: 1, ticks: 0 }, conf: "high" },
+          { ev: 3, novelHide: { hide: false, frames: 0 }, demoMode: { mode: 0, ticks: 0 }, conf: "high" },
+        ],
+      },
+      manifest: {
+        images: {
+          "b001201.tga": "bg/b001201.png",
+          "b001202.tga": "bg/b001202.png",
+          "kaz001101.tga": "spr/kaz001101.png",
+          "phone.tga": "bmp/phone.png",
+        },
+        movies: {
+          mv010: "movie/mv010.mp4",
+          mv012: "movie/mv012.mp4",
+        },
+        subtitles: {
+          mv012: "subs/mv012.vtt",
+        },
+      },
+      luts: { sepia: true, b001201: true },
+      settings: { allVol: 0.5, bgmVol: 0.8, movieQuality: 2 },
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    const bgImg = env.root.querySelector("#stage > img.stage-bg")!;
+    const sprImg = env.root.querySelector("#stage > img.stage-spr")!;
+    expect(bgImg.style.filter).toContain("wa2lut-sepia");
+    expect(sprImg.style.filter).toContain("wa2lut-b001201");
+    // BMP-5 independent overlay mounts onto `.reader > .stage-bmp-space-fg`, outside `.stage`.
+    const fgSpace = env.root.querySelector(".reader > .stage-bmp-space-fg");
+    expect(fgSpace).not.toBeNull();
+    expect(env.root.querySelector("#stage > .stage-bmp-space-fg")).toBeNull();
+
+    // Forward step hits slide 16 + WSZ camera + K waitKey + StopShake.
+    stepForward(env.hooks);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+    expect(env.root.querySelector("#hint")!.textContent).toContain("Loading next scene");
+    const nextBg = env.createdImages.find((img) => img.src === "assets/bg/b001202.png")!;
+    expect(nextBg).toBeTruthy();
+    nextBg.complete = true;
+    nextBg.naturalWidth = 1280;
+    nextBg.naturalHeight = 720;
+    nextBg.onload?.();
+    // Advance slide 300ms + camera 4 frames (>67ms) -> still paused on K!
+    vi.advanceTimersByTime(450);
+    expect(env.root.querySelector("#hint")!.textContent).toContain("Click, Enter or Space");
+    // Stage click resolves K barrier and settles onto ev 1.
+    env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+    expect(env.root.querySelector("#textbox")!.innerHTML).toContain("After WSZ + K");
+
+    // Step to ev 2: NB hides novel plate and SetDemoMode auto-advances without user autoDelay!
+    stepForward(env.hooks);
+    const shell = env.root.querySelector(".reader")!;
+    expect(shell.classList.contains("novel-hidden")).toBe(true);
+    expect(shell.classList.contains("demo-mode")).toBe(true);
+    vi.advanceTimersByTime(1900);
+    expect(env.hooks.save.position.event).toBe(3);
+    expect(shell.classList.contains("novel-hidden")).toBe(false);
+
+    // Step to ev 4 movie: selects requested movieQuality=2 (mv012) + allVol * bgmVol volume!
+    stepForward(env.hooks);
+    expect(openedMovies[0]).toMatchObject({
+      id: "mv01",
+      url: "assets/movie/mv012.mp4",
+      subtitleUrl: "assets/subs/mv012.vtt",
+      volume: 0.4,
+    });
   });
 });

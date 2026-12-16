@@ -21,13 +21,16 @@ when `script.pak` is absent.
 | `[fade]+(4,159)` / `[vol,fade]+(4,161)` | BGM stop / BGM volume ramp (60 Hz frames) | `build_bgm.py` + inline `decode_bnr.py` |
 | `[SE,vol]+(4,164)` | one-shot SE `SE_%04d` | `decode_bnr.py` |
 | `(4,165)` / `(4,166)` / `(4,167)` / `(4,168)` | channel SE play/prepare/start (`SEP`), stop (`SES`), volume (`SEV`), wait (`SEW` → `ambWait`) | `decode_bnr.py` + `transition.ts` |
-| `[A,vol,0,0,NNN]+(4,138)` | voice line `NNN` (`A` = speaker slot; per scene-family namespace) | `build_voice.py` |
-| `[effect,X,Y,fade,…]+(4,146/147/225/226)` | backdrop (`X=0,Y=0` = clear to black `B00000{tod}`, `X=-2,Y=0` = `bgReuse`, `X>0` = `B%04d%1d%1d.tga`; `225/226` args 5–9 = `bgTransform`, `arg10==0` = `bgAsync`) | `decode_bnr.py` |
-| `[effect,X,Y,fade,…]+(4,148/227)` | event CG overlay (`v%06d.tga`) | `decode_bnr.py` |
-| `(4,152)` / `(4,153)` / `(4,171)` | scene colour fade-and-return / fade-and-hold / `SetChromaMode` | `decode_bnr.py` + `scene-vfx.ts` |
+| `[A,vol,0,0,NNN]+(4,138)` | dialogue voice `NNN` (`build_voice.py` anchors within 14 stmts to `(4,131)/(4,144)` or `(4,130)` fallback; emits `map`, `chars` across all 189 voiced scripts, and `vols` attenuation) | `build_voice.py` |
+| `(4,139)` / `(4,140)` / `(4,141)` / `(4,235)` | `VX`/`VW`/`VS`/`VXV` 4-channel voices (`ch=v5, sp=v0, chp=v2, line=v1, vol=v3, loop=v4` in `0x454de0`), voice wait barriers, fade stops, and ramps; Skip mutes `loop==0` | `decode_bnr.py` + `reader.ts` |
+| `[effect,X,Y,fade,…]+(4,146/147/225/226)` | backdrop (`X=0,Y=0` = clear to black `B00000{tod}`, `X=-2,Y=0` = `bgReuse`, `X>0` = `B%04d%1d%1d.tga`; `146/225` push `arg2=0` clear sprites vs `147/226` `arg2=1` keep; `effect` zooms `11..14`, slides `16..19`, masks `>=128` `f0%03d.bmp`; `225/226` `bgTransform`/`bgAsync`) | `decode_bnr.py` + `transition.ts` |
+| `[effect,X,Y,fade,…]+(4,148/227)` | event CG overlay (`v%06d.tga`, clears sprites via `arg2=0`, carries `effect`/`maskMode`) | `decode_bnr.py` |
+| `(4,150)` / `(4,231)` / `(4,151)` | 60 Hz shakes across all 7 types `{0,1,2,9,12,13,15}`, `SetShake2` scopes `{0, 0x100, 0x200}`, `StopShake`, `-1/-2`/`0` sentinels | `decode_bnr.py` + `weather.ts` |
+| `(4,152)` / `(4,153)` / `(4,171)` / `(4,172)` / `(4,170)` | scene colour, chroma, `SetEffctMode` per-layer `.AMP` (`0=both,1=bg,2=char`), `tod` auto-palettes (`b%04d%d%d` / `evening`/`night`/`indoor`) | `decode_bnr.py` + `scene-vfx.ts` |
 | `(4,154/155/156)` | sprite show/transition/hide (folded stack via `_eval_stmt_body`) | `decode_bnr.py` |
-| `(4,176/180/185/188/191)` | BMP overlay load/release/alpha/move/zoom2 (pivot) | `decode_bnr.py` + `bmp.ts` |
-| `(4,194)` `[frames,0,flag]` | engine Wait in 60 Hz frames (emitted for all scripts + `_N` splits; `flag!=0` → `waitUninterruptible`; ms-mode `arg1!=0` gated) | `decode_bnr.py` + `transition.ts` |
+| `(4,176/177/180/185/188/191)` | BMP load, `LoadBmpAnime` (`INAS` `.ani`), release, alpha, move, zoom2 (`0..100` pivot); `independent` BMPs mount outside `.stage` | `decode_bnr.py` + `bmp.ts` |
+| `(4,210..214)` | dynamic 60 Hz BG camera `S` pan, `Z` zoom+pivot, `R` rotate+pivot, `WSZ` wait, `StopSZR` pause/stop | `decode_bnr.py` + `scene-vfx.ts` |
+| `(4,194)` / `(4,236)` / `(4,135)` / `(4,136)` / `(4,233)` / `(4,234)` | `Wait`, `Wait2`, `K` waitKey, `SetDemoMode`, `NB`/`NBR` novel hide/show fades | `decode_bnr.py` + `transition.ts` |
 | `(4,193)` `[stem,progressFlag]` | `SetMovie` + first-watch unlock flag (`200..224`) + anchor boundary | `bnr_anchor.py` + `build_ir.py` |
 | `(4,208)` / `(4,209)` | choice-present / choice-commit | `check_bnr_choices.py` |
 | `(4,137)` | `VI` voice-chapter selector (2 args — NOT script load/jump!) | reference |

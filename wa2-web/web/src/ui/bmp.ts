@@ -9,8 +9,8 @@
 // Pure state helpers are exported for tests; the DOM layer owns at most one
 // timer chain and one <img> per BMP slot.
 
-import { imageUrl } from "../engine/assets";
-import type { BnrData, BnrRec } from "../engine/types";
+import { animationSpec, imageUrl } from "../engine/assets";
+import type { BnrData, BnrRec, InasAnimation } from "../engine/types";
 import { isEventInExecutedRanges } from "../engine/cfg-vm";
 
 export interface BmpLayer {
@@ -19,6 +19,8 @@ export interface BmpLayer {
   folder?: string;
   z: number;
   independent?: boolean;
+  /** True when loaded by `(4,177)` LoadBmpAnime (`.ani` INAS spritesheet). */
+  anime?: true;
   alpha: number; // 0..255
   /** SetBmpParam blend mode. */
   mode?: number;
@@ -29,6 +31,74 @@ export interface BmpLayer {
   scale?: number;
   pivotX?: number;
   pivotY?: number;
+}
+
+export interface InasPlayerState {
+  cursor: number;
+  elapsed: number;
+  fraction: number;
+  frame: number | null;
+  finished: boolean;
+  loops: { start: number; remaining: number }[];
+}
+
+export function createInasPlayer(): InasPlayerState {
+  return { cursor: 0, elapsed: 0, fraction: 0, frame: null, finished: false, loops: [] };
+}
+
+/** One 60 Hz logic step of `INAS::AnimationPlayer::tick()` (`sprite_animation.cpp`). */
+export function advanceInasPlayer(player: InasPlayerState, spec: InasAnimation, logicRate = 60): InasPlayerState {
+  if (player.finished || !spec.clips.length) return player;
+  const steps = spec.clips[0]!;
+  let { cursor, elapsed, fraction, frame } = player;
+  let finished: boolean = player.finished;
+  const loops = player.loops.map((l) => ({ ...l }));
+  fraction += spec.rate;
+  while (fraction >= logicRate && !finished) {
+    fraction -= logicRate;
+    for (let guard = 0; guard < 1024; guard++) {
+      const step = steps[cursor];
+      if (!step) {
+        finished = true;
+        break;
+      }
+      const [op, arg, dur] = step;
+      if (op === 0) {
+        cursor = 0;
+        elapsed = 0;
+        loops.length = 0;
+        continue;
+      }
+      if (op === 1) {
+        if (elapsed < dur) {
+          elapsed += 1;
+          frame = arg ?? null;
+          break;
+        }
+        elapsed = 0;
+        cursor += 1;
+      } else if (op === 2) {
+        loops.push({ start: cursor, remaining: arg ? arg + 1 : 0 });
+        cursor += 1;
+      } else if (op === 3) {
+        const top = loops[loops.length - 1];
+        if (!top) {
+          cursor += 1;
+          continue;
+        }
+        if (top.remaining === 0 || --top.remaining > 0) {
+          cursor = top.start + 1;
+        } else {
+          loops.pop();
+          cursor += 1;
+        }
+      } else {
+        finished = true;
+        break;
+      }
+    }
+  }
+  return { cursor, elapsed, fraction, frame, finished, loops };
 }
 
 export type BmpRec = BnrRec;
@@ -70,7 +140,8 @@ export function bmpActionsAt(
 ): BmpRec[] {
   return (recs ?? []).filter((r) =>
     r.conf === "high" && r.ev === event && executed(ranges, r.ev, event) &&
-    (r.bmp !== undefined || r.bmpRelease !== undefined ||
+    (r.bmp !== undefined || r.bmpAnime !== undefined ||
+      r.bmpRelease !== undefined ||
       r.bmpAlpha !== undefined || r.bmpMove !== undefined ||
       r.bmpRect !== undefined || r.bmpScale !== undefined ||
       r.wait !== undefined || r.layer !== undefined));
@@ -88,13 +159,15 @@ export function applyBmpRecord(
       if (layer.independent === false) state.delete(id);
     }
   }
-  if (r.bmp) {
-    state.set(r.bmp.id, {
-      id: r.bmp.id,
-      file: r.bmp.file,
-      ...(r.bmp.folder ? { folder: r.bmp.folder } : {}),
-      z: r.bmp.z,
-      ...(r.bmp.independent !== undefined && { independent: r.bmp.independent }),
+  const load = r.bmp ?? r.bmpAnime;
+  if (load) {
+    state.set(load.id, {
+      id: load.id,
+      file: load.file,
+      ...(load.folder ? { folder: load.folder } : {}),
+      z: load.z,
+      ...(load.independent !== undefined && { independent: load.independent }),
+      ...(r.bmpAnime ? { anime: true as const } : {}),
       alpha: 255,
     });
     return;
@@ -164,19 +237,20 @@ function stopTimers(): void {
   timers = [];
 }
 
-function spaceFor(stage: HTMLElement): HTMLElement {
-  let space = stage.querySelector(":scope > .stage-bmp-space") as
-    HTMLElement | null;
+function spaceFor(stage: HTMLElement, independent = false): HTMLElement {
+  const host = independent ? ((stage.closest(".reader") as HTMLElement | null) ?? stage) : stage;
+  const cls = independent && host !== stage ? "stage-bmp-space-fg" : "stage-bmp-space";
+  let space = host.querySelector(`:scope > .${cls}`) as HTMLElement | null;
   if (!space) {
     space = document.createElement("div");
-    space.className = "stage-bmp-space";
+    space.className = cls;
     space.setAttribute("aria-hidden", "true");
-    stage.appendChild(space);
+    host.appendChild(space);
   }
   // `zoom` scales geometry but does NOT create a stacking context or a
   // blend-isolation group, unlike `transform: scale()`. Per-layer z-index
-  // and mix-blend-mode therefore act against the stage, matching the
-  // engine's BmpContainer sibling of CharGroup.
+  // and mix-blend-mode therefore act against the container, matching the
+  // engine's world vs independent foreground layer separation (BMP-5).
   const w = stage.clientWidth;
   const h = stage.clientHeight;
   const s = w > 0 && h > 0 ? Math.min(w / 1280, h / 720) : 1;
@@ -184,10 +258,119 @@ function spaceFor(stage: HTMLElement): HTMLElement {
   return space;
 }
 
-function imgFor(stage: HTMLElement, id: number): HTMLImageElement | null {
-  return stage.querySelector(
-    `:scope > .stage-bmp-space > img.stage-bmp[data-id="${id}"]`,
-  ) as HTMLImageElement | null;
+type BmpEl = HTMLImageElement | HTMLCanvasElement;
+
+interface AnimeRuntime {
+  spec: InasAnimation;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D | null;
+  player: InasPlayerState;
+  textures: (HTMLImageElement | null)[];
+  drawnFrame: number | null;
+}
+
+const activeAnimes = new Map<string, AnimeRuntime>();
+let animeTimer: number | null = null;
+
+function stopAnimeTimer(): void {
+  if (animeTimer !== null && typeof window !== "undefined") {
+    window.clearInterval(animeTimer);
+  }
+  animeTimer = null;
+}
+
+function drawAnimeFrame(rt: AnimeRuntime): void {
+  const { ctx, canvas, spec, player, textures } = rt;
+  if (!ctx || player.frame === null) return;
+  if (rt.drawnFrame === player.frame) return;
+  const pieces = spec.frames[player.frame];
+  if (!pieces) return;
+  // Wait until all referenced piece textures are loaded.
+  for (const [ti] of pieces) {
+    const img = textures[ti];
+    if (!img || !img.complete || img.naturalWidth <= 0) return;
+  }
+  rt.drawnFrame = player.frame;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (const [ti, sx, sy, w, h, x, y] of pieces) {
+    const img = textures[ti];
+    if (img) ctx.drawImage(img, sx, sy, w, h, x, y, w, h);
+  }
+}
+
+function syncAnimeTimer(): void {
+  if (activeAnimes.size === 0) {
+    stopAnimeTimer();
+    return;
+  }
+  if (animeTimer !== null || typeof window === "undefined") return;
+  animeTimer = window.setInterval(() => {
+    for (const [key, rt] of [...activeAnimes]) {
+      if (!rt.canvas.isConnected) {
+        activeAnimes.delete(key);
+        continue;
+      }
+      rt.player = advanceInasPlayer(rt.player, rt.spec);
+      drawAnimeFrame(rt);
+    }
+    if (activeAnimes.size === 0) stopAnimeTimer();
+  }, SCRIPT_FRAME_MS);
+}
+
+function ensureAnimeRuntime(
+  canvas: HTMLCanvasElement,
+  layer: BmpLayer,
+  chapter: string,
+  spec: InasAnimation,
+): void {
+  const key = `${layer.id}:${layer.file}:${chapter}`;
+  if (canvas.dataset.animeKey === key && activeAnimes.has(key)) {
+    syncAnimeTimer();
+    return;
+  }
+  const textures = spec.textures.map((t) => {
+    const url = imageUrl(t, chapter);
+    if (!url || typeof Image === "undefined") return null;
+    const im = new Image();
+    im.onload = () => drawAnimeFrame(rt);
+    im.src = url;
+    return im;
+  });
+  const rt: AnimeRuntime = {
+    spec,
+    canvas,
+    ctx: typeof canvas.getContext === "function" ? canvas.getContext("2d") : null,
+    player: advanceInasPlayer(createInasPlayer(), spec),
+    textures,
+    drawnFrame: null,
+  };
+  canvas.dataset.animeKey = key;
+  activeAnimes.set(key, rt);
+  drawAnimeFrame(rt);
+  syncAnimeTimer();
+}
+
+function elFor(stage: HTMLElement, id: number): BmpEl | null {
+  const world = stage.querySelector(
+    `:scope > .stage-bmp-space > .stage-bmp[data-id="${id}"]`,
+  ) as BmpEl | null;
+  if (world) return world;
+  const reader = stage.closest(".reader") as HTMLElement | null;
+  return (reader ?? stage).querySelector(
+    `:scope > .stage-bmp-space-fg > .stage-bmp[data-id="${id}"]`,
+  ) as BmpEl | null;
+}
+
+function allSpaceEls(stage: HTMLElement): BmpEl[] {
+  const reader = stage.closest(".reader") as HTMLElement | null;
+  const worldEls = [...stage.querySelectorAll<BmpEl>(
+    ":scope > .stage-bmp-space > .stage-bmp:not(.stage-bmp-retiring)",
+  )];
+  const fgHost = reader && reader !== stage ? reader : stage;
+  const fgEls = [...fgHost.querySelectorAll<BmpEl>(
+    ":scope > .stage-bmp-space-fg > .stage-bmp:not(.stage-bmp-retiring)",
+  )];
+  return [...worldEls, ...fgEls];
 }
 
 export interface BmpStylePlan {
@@ -241,24 +424,82 @@ export function bmpStylePlan(
 }
 
 function styleLayer(
-  img: HTMLImageElement,
+  el: BmpEl,
   layer: BmpLayer,
   fadeMs = 0,
   updateAlpha = true,
 ): void {
   const plan = bmpStylePlan(layer, fadeMs, updateAlpha);
-  img.classList.toggle("stage-bmp-environment", layer.independent === false);
-  img.style.zIndex = plan.zIndex;
-  img.style.mixBlendMode = plan.mixBlendMode;
-  img.style.objectFit = plan.objectFit;
-  if (plan.transition !== undefined) img.style.transition = plan.transition;
+  el.classList.toggle("stage-bmp-environment", layer.independent === false);
+  el.style.zIndex = plan.zIndex;
+  el.style.mixBlendMode = plan.mixBlendMode;
+  el.style.objectFit = plan.objectFit;
+  if (plan.transition !== undefined) el.style.transition = plan.transition;
   if (plan.opacity !== undefined) {
     // Flush the transition declaration before changing opacity; setting both
     // in one style recalculation can skip the animation.
-    if (fadeMs > 0) void img.offsetWidth;
-    img.style.opacity = plan.opacity;
+    if (fadeMs > 0) void el.offsetWidth;
+    el.style.opacity = plan.opacity;
   }
-  Object.assign(img.style, bmpGeometry(layer));
+  const geom = bmpGeometry(layer);
+  if (layer.anime) {
+    el.style.left = geom.left;
+    el.style.top = geom.top;
+    el.style.width = "1280px";
+    el.style.height = "720px";
+    el.style.transformOrigin = geom.transformOrigin;
+    el.style.transform = geom.transform;
+  } else {
+    Object.assign(el.style, geom);
+  }
+}
+
+function upsertLayerEl(
+  stage: HTMLElement,
+  layer: BmpLayer,
+  chapter: string,
+  fadeMs: number,
+  updateAlpha: boolean,
+  preserveCreatedAlpha = false,
+): boolean {
+  const ind = layer.independent !== false;
+  const targetSpace = spaceFor(stage, ind);
+  let el = elFor(stage, layer.id);
+  const created = !el;
+  if (layer.anime) {
+    const spec = animationSpec(layer.file, chapter);
+    if (!spec) return false;
+    if (!el || el.tagName !== "CANVAS") {
+      el?.remove();
+      const canvas = document.createElement("canvas");
+      canvas.width = 1280;
+      canvas.height = 720;
+      canvas.className = "stage-bmp stage-bmp-anime";
+      canvas.dataset.id = String(layer.id);
+      targetSpace.appendChild(canvas);
+      el = canvas;
+    } else if (el.parentElement !== targetSpace) {
+      targetSpace.appendChild(el);
+    }
+    ensureAnimeRuntime(el as HTMLCanvasElement, layer, chapter, spec);
+  } else {
+    const url = imageUrl(layer.file, chapter);
+    if (!url) return false;
+    if (!el || el.tagName !== "IMG") {
+      el?.remove();
+      const img = document.createElement("img");
+      img.className = "stage-bmp";
+      img.dataset.id = String(layer.id);
+      img.alt = "";
+      targetSpace.appendChild(img);
+      el = img;
+    } else if (el.parentElement !== targetSpace) {
+      targetSpace.appendChild(el);
+    }
+    if (el.getAttribute("src") !== url) (el as HTMLImageElement).src = url;
+  }
+  styleLayer(el, layer, fadeMs, preserveCreatedAlpha ? created || updateAlpha : updateAlpha);
+  return true;
 }
 
 function syncStage(
@@ -268,27 +509,19 @@ function syncStage(
   fadeFor?: (id: number) => number,
   updateAlpha = true,
 ): void {
-  const space = spaceFor(stage);
+  spaceFor(stage, false);
+  spaceFor(stage, true);
   const keep = new Set<number>();
   for (const layer of state.values()) {
-    const url = imageUrl(layer.file, chapter);
-    if (!url) continue;
-    keep.add(layer.id);
-    let img = imgFor(stage, layer.id);
-    if (!img) {
-      img = document.createElement("img");
-      img.className = "stage-bmp";
-      img.dataset.id = String(layer.id);
-      img.alt = "";
-      space.appendChild(img);
+    if (upsertLayerEl(stage, layer, chapter, fadeFor?.(layer.id) ?? 0, updateAlpha)) {
+      keep.add(layer.id);
     }
-    if (img.getAttribute("src") !== url) img.src = url;
-    styleLayer(img, layer, fadeFor?.(layer.id) ?? 0, updateAlpha);
   }
-  for (const img of [...space.querySelectorAll<HTMLImageElement>(
-    "img.stage-bmp:not(.stage-bmp-retiring)",
-  )]) {
-    if (!keep.has(Number(img.dataset.id))) img.remove();
+  for (const el of allSpaceEls(stage)) {
+    if (!keep.has(Number(el.dataset.id))) {
+      if (el.dataset.animeKey) activeAnimes.delete(el.dataset.animeKey);
+      el.remove();
+    }
   }
 }
 
@@ -298,15 +531,14 @@ function watchStage(stage: HTMLElement): void {
   roStage = stage;
   if (typeof ResizeObserver === "undefined") return;
   ro = new ResizeObserver(() => {
-    const space = stage.querySelector(":scope > .stage-bmp-space") as
-      HTMLElement | null;
-    if (space) {
-      const w = stage.clientWidth;
-      const h = stage.clientHeight;
-      space.style.zoom = String(
-        w > 0 && h > 0 ? Math.min(w / 1280, h / 720) : 1,
-      );
-    }
+    const w = stage.clientWidth;
+    const h = stage.clientHeight;
+    const s = String(w > 0 && h > 0 ? Math.min(w / 1280, h / 720) : 1);
+    const space = stage.querySelector(":scope > .stage-bmp-space") as HTMLElement | null;
+    if (space) space.style.zoom = s;
+    const reader = stage.closest(".reader") as HTMLElement | null;
+    const fgSpace = (reader ?? stage).querySelector(":scope > .stage-bmp-space-fg") as HTMLElement | null;
+    if (fgSpace) fgSpace.style.zoom = s;
   });
   ro.observe(stage);
 }
@@ -337,28 +569,19 @@ export function paintBmpPhase(
   }
   // Sync prior base without clobbering in-flight opacity transitions on
   // layers already mounted by an earlier phase.
-  const space = spaceFor(stage);
+  spaceFor(stage, false);
+  spaceFor(stage, true);
   const baseKeep = new Set<number>();
   for (const layer of state.values()) {
-    const url = imageUrl(layer.file, chapter);
-    if (!url) continue;
-    baseKeep.add(layer.id);
-    let img = imgFor(stage, layer.id);
-    const created = !img;
-    if (!img) {
-      img = document.createElement("img");
-      img.className = "stage-bmp";
-      img.dataset.id = String(layer.id);
-      img.alt = "";
-      space.appendChild(img);
+    if (upsertLayerEl(stage, layer, chapter, 0, false, true)) {
+      baseKeep.add(layer.id);
     }
-    if (img.getAttribute("src") !== url) img.src = url;
-    styleLayer(img, layer, 0, created);
   }
-  for (const img of [...space.querySelectorAll<HTMLImageElement>(
-    "img.stage-bmp:not(.stage-bmp-retiring)",
-  )]) {
-    if (!baseKeep.has(Number(img.dataset.id))) img.remove();
+  for (const el of allSpaceEls(stage)) {
+    if (!baseKeep.has(Number(el.dataset.id))) {
+      if (el.dataset.animeKey) activeAnimes.delete(el.dataset.animeKey);
+      el.remove();
+    }
   }
   for (const r of phaseRecs) {
     const fade = r.bmpAlpha ? bmpFadeMs(r.bmpAlpha.frames) : 0;
@@ -368,9 +591,9 @@ export function paintBmpPhase(
       if (duration > 0) {
         for (const layer of state.values()) {
           if (layer.independent !== false) continue;
-          const image = imgFor(stage, layer.id);
+          const image = elFor(stage, layer.id);
           if (!image) continue;
-          const outgoing = image.cloneNode(false) as HTMLImageElement;
+          const outgoing = image.cloneNode(false) as BmpEl;
           outgoing.classList.add("stage-bmp-retiring");
           outgoing.removeAttribute("data-id");
           outgoing.style.opacity = window.getComputedStyle(image).opacity;
@@ -382,32 +605,21 @@ export function paintBmpPhase(
         }
       }
     }
-    const touchedId = r.bmp?.id ?? r.bmpAlpha?.id ?? r.bmpMove?.id ?? r.bmpRect?.id ?? r.bmpScale?.id;
+    const touchedId = r.bmp?.id ?? r.bmpAnime?.id ?? r.bmpAlpha?.id ?? r.bmpMove?.id ?? r.bmpRect?.id ?? r.bmpScale?.id;
     applyBmpRecord(state, r);
-    const alpha = !!r.bmp || !!r.bmpAlpha;
-    const sp = spaceFor(stage);
+    const alpha = !!(r.bmp || r.bmpAnime) || !!r.bmpAlpha;
     const keep = new Set<number>();
     for (const layer of state.values()) {
-      const url = imageUrl(layer.file, chapter);
-      if (!url) continue;
-      keep.add(layer.id);
-      let img = imgFor(stage, layer.id);
-      const created = !img;
-      if (!img) {
-        img = document.createElement("img");
-        img.className = "stage-bmp";
-        img.dataset.id = String(layer.id);
-        img.alt = "";
-        sp.appendChild(img);
+      const updateAlpha = alpha && layer.id === touchedId;
+      if (upsertLayerEl(stage, layer, chapter, r.bmpAlpha && layer.id === touchedId ? fade : 0, updateAlpha, true)) {
+        keep.add(layer.id);
       }
-      if (img.getAttribute("src") !== url) img.src = url;
-      const updateThisAlpha = created || (alpha && layer.id === touchedId);
-      styleLayer(img, layer, r.bmpAlpha && layer.id === touchedId ? fade : 0, updateThisAlpha);
     }
-    for (const img of [...sp.querySelectorAll<HTMLImageElement>(
-      "img.stage-bmp:not(.stage-bmp-retiring)",
-    )]) {
-      if (!keep.has(Number(img.dataset.id))) img.remove();
+    for (const el of allSpaceEls(stage)) {
+      if (!keep.has(Number(el.dataset.id))) {
+        if (el.dataset.animeKey) activeAnimes.delete(el.dataset.animeKey);
+        el.remove();
+      }
     }
   }
 }
@@ -437,29 +649,17 @@ export function paintBmp(
   const actions = bmpActionsAt(recs, event, ranges);
   if (settled) {
     for (const r of actions) applyBmpRecord(base, r);
-    const space = spaceFor(stage);
     const keep = new Set<number>();
     for (const layer of base.values()) {
-      const url = imageUrl(layer.file, chapter);
-      if (!url) continue;
-      keep.add(layer.id);
-      let img = imgFor(stage, layer.id);
-      const created = !img;
-      if (!img) {
-        img = document.createElement("img");
-        img.className = "stage-bmp";
-        img.dataset.id = String(layer.id);
-        img.alt = "";
-        space.appendChild(img);
+      if (upsertLayerEl(stage, layer, chapter, 0, false, true)) {
+        keep.add(layer.id);
       }
-      if (img.getAttribute("src") !== url) img.src = url;
-      // Preserve any still-running CSS opacity transition from the final phase.
-      styleLayer(img, layer, 0, created);
     }
-    for (const img of [...space.querySelectorAll<HTMLImageElement>(
-      "img.stage-bmp:not(.stage-bmp-retiring)",
-    )]) {
-      if (!keep.has(Number(img.dataset.id))) img.remove();
+    for (const el of allSpaceEls(stage)) {
+      if (!keep.has(Number(el.dataset.id))) {
+        if (el.dataset.animeKey) activeAnimes.delete(el.dataset.animeKey);
+        el.remove();
+      }
     }
     return;
   }
@@ -477,9 +677,9 @@ export function paintBmp(
         if (duration > 0) {
           for (const layer of base.values()) {
             if (layer.independent !== false) continue;
-            const image = imgFor(stage, layer.id);
+            const image = elFor(stage, layer.id);
             if (!image) continue;
-            const outgoing = image.cloneNode(false) as HTMLImageElement;
+            const outgoing = image.cloneNode(false) as BmpEl;
             outgoing.classList.add("stage-bmp-retiring");
             outgoing.removeAttribute("data-id");
             outgoing.style.opacity = window.getComputedStyle(image).opacity;
@@ -494,7 +694,7 @@ export function paintBmp(
       applyBmpRecord(base, r);
       // Only load/alpha touch opacity; a wait/move must not reset the
       // in-flight CSS transition to `none` before it commits.
-      const alpha = !!r.bmp || !!r.bmpAlpha;
+      const alpha = !!(r.bmp || r.bmpAnime) || !!r.bmpAlpha;
       syncStage(stage, base, chapter, r.bmpAlpha ? () => fade : undefined,
         alpha);
       const delay = bmpActionDelayMs(r);
@@ -519,12 +719,15 @@ export function paintBmp(
  * half-applied alpha. */
 export function pauseBmp(): void {
   stopTimers();
+  stopAnimeTimer();
   cursor = null;
 }
 
 /** Remove every BMP layer and reset the cursor (new game/load/screen). */
 export function clearBmp(stage?: HTMLElement | null): void {
   stopTimers();
+  stopAnimeTimer();
+  activeAnimes.clear();
   cursor = null;
   ro?.disconnect();
   ro = null;
@@ -532,4 +735,6 @@ export function clearBmp(stage?: HTMLElement | null): void {
   roStage = null;
   stage?.querySelectorAll(":scope > .stage-bmp-space").forEach((el) => el.remove());
   stage?.querySelectorAll(":scope > img.stage-bmp").forEach((el) => el.remove());
+  const reader = (stage?.closest?.(".reader") as HTMLElement | null) ?? stage;
+  reader?.querySelectorAll(":scope > .stage-bmp-space-fg").forEach((el) => el.remove());
 }

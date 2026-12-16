@@ -177,6 +177,14 @@ export function moviePlaying(): boolean {
   return cur !== null && !cur.done;
 }
 
+/** Update live movie playback gain when Master / BGM sliders change. */
+export function setMovieVolume(volume: number): void {
+  if (!cur || cur.done) return;
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+  cur.video.volume = clamped;
+  syncMuteUi(cur);
+}
+
 function hideHud(s: MovieState): void {
   if (s.hudTimer !== null) {
     clearTimeout(s.hudTimer);

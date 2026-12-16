@@ -11,6 +11,7 @@ import {
   buildFullBackup,
   deleteSlot,
   deserialize,
+  effectiveChannelGain,
   findFirstEmptySlot,
   formatBytes,
   getBrowserStorage,
@@ -541,6 +542,8 @@ describe("saves", () => {
       voiceVol: 0.8,
       seVol: 0.5,
       bgmVol: 0.4,
+      allVol: 0.65,
+      movieQuality: 1,
       eroVoice: false,
       skipRead: true,
       dev: true,
@@ -627,6 +630,8 @@ describe("saves", () => {
       voiceVol: 0.8,
       seVol: 0.5,
       bgmVol: 0.4,
+      allVol: 0.65,
+      movieQuality: 1,
       eroVoice: false,
       skipRead: true,
       dev: true,
@@ -801,6 +806,30 @@ describe("saves", () => {
       if (desc) Object.defineProperty(globalThis, "localStorage", desc);
       else vi.unstubAllGlobals();
     }
+  });
+
+  it("preserves legacy storage settings missing allVol/movieQuality and computes effective gains", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() { return store.size; },
+    } as Storage;
+    storage.setItem("wa2web.voiceVol", "0.75");
+    storage.setItem("wa2web.seVol", "0.5");
+    storage.setItem("wa2web.bgmVol", "0.9");
+    const parsed = readStoredSettings(storage);
+    expect(parsed.voiceVol).toBe(0.75);
+    expect(parsed.seVol).toBe(0.5);
+    expect(parsed.bgmVol).toBe(0.9);
+    expect(parsed.allVol).toBe(SETTINGS_DEFAULTS.allVol);
+    expect(parsed.movieQuality).toBe(0);
+    expect(effectiveChannelGain(parsed.allVol, parsed.bgmVol)).toBeCloseTo((195 / 255) * 0.9, 6);
+    expect(effectiveChannelGain(0, 1)).toBe(0);
+    expect(effectiveChannelGain(1.5, 0.8)).toBe(0.8);
   });
 });
 

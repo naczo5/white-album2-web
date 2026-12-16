@@ -77,9 +77,11 @@ JPGAME: bytes | None = None
 
 # (4,174) sentinel meaning "leave this field unchanged".
 WEATHER_UNCHANGED = -1000
-# Screen-shake types with a proven renderer shape; other subcommands are
-# different operations sharing opcode 150 and stay undecoded.
-SHAKE_TYPES = (1, 9)
+# Screen-shake types verified against WA2.exe (0x40c740..0x40d3f9) and
+# upstream SceneShake::validate (types 0,1,2,9,12,13,15; scopes 0/0x100/0x200).
+SHAKE_TYPES = (0, 1, 2, 9, 12, 13, 15)
+SHAKE_SCOPES = (0, 0x100, 0x200)
+CAM_EASE_MAX = 4
 
 
 def _extract_img_args(
@@ -242,13 +244,16 @@ def _eval_stmt_body(body: list[int]) -> tuple[list, list[tuple[int, int]], bool]
                 # Local/global variable reads push a value.
                 tainted = True
             elif op == 4:
-                # Void side-effect calls are safe only for this small set;
-                # every other engine call may return a value (GetTimer,
-                # GetSkip, GetClick, Rand, ...) and must bail instead of
-                # shifting the argument stack.
-                if arg not in (5, 131, 144, 150, 152, 153, 154, 155, 156, 157,
-                               158, 159, 161, 165, 166, 167, 168, 171, 173,
-                               174, 175, 203, 225, 226, 227, 229, 230):
+                # Void side-effect calls that push nothing onto the LSCR stack;
+                # value-returning calls (GetTimer, GetSkip, GetClick, Rand,
+                # IsBmpLoading, IsBmpReleased, WaitTimer, ...) must still taint.
+                if arg not in (5, 131, 135, 136, 139, 140, 141, 144, 146, 147,
+                               148, 150, 151, 152, 153, 154, 155, 156, 157,
+                               158, 159, 161, 165, 166, 167, 168, 170, 171,
+                               172, 173, 174, 175, 176, 177, 180, 185, 188,
+                               190, 191, 194, 195, 203, 210, 211, 212, 213,
+                               214, 220, 221, 225, 226, 227, 229, 230, 231,
+                               233, 234, 235, 236):
                     tainted = True
         else:
             i += 1
@@ -402,6 +407,26 @@ def bmp_records(body: list[int], tokens: list[str] | None,
         if folder:
             rec["folder"] = folder
         return [{"ev": ev, "bmp": rec, "conf": "high"}]
+    if target == 177:  # LoadBmpAnime [id, file, z, pal, alpha, folder, independent]
+        if (len(args) != 7 or not isinstance(args[0], int)
+                or not isinstance(args[1], str)
+                or not isinstance(args[2], int)
+                or args[3] != ""
+                or args[4] != 256
+                or not isinstance(args[5], str)
+                or not isinstance(args[6], int)):
+            return []
+        fid, file, z, _pal, _alpha, folder, independent = args
+        if (not file.lower().endswith(".ani")
+                or not 0 <= fid < 32
+                or not 0 <= z <= 255
+                or independent not in (0, 1)):
+            return []
+        rec = {"id": fid, "file": file, "z": z,
+               "independent": bool(independent)}
+        if folder:
+            rec["folder"] = folder
+        return [{"ev": ev, "bmpAnime": rec, "conf": "high"}]
     if target == 180:  # ReleaseBmp
         if ints and 0 <= ints[0] < 32:
             return [{"ev": ev, "bmpRelease": ints[0], "conf": "high"}]
@@ -433,7 +458,7 @@ def bmp_records(body: list[int], tokens: list[str] | None,
         if (len(args) == 4 and all(isinstance(v, int) for v in args[:3])
                 and isinstance(args[3], (int, float)) and 0 <= args[0] < 32
                 and all(0 <= v <= 8192 for v in args[1:3])
-                and 0.05 <= args[3] <= 16):
+                and 0 <= args[3] <= 100):
             return [{"ev": ev,
                      "bmpScale": {"id": args[0], "x": args[1], "y": args[2],
                                   "scale": args[3]},
@@ -444,23 +469,46 @@ def bmp_records(body: list[int], tokens: list[str] | None,
 
 def mode_records(body: list[int], ev: int,
                  include_wait: bool = True) -> list[dict]:
-    """NovelMode (220) / EroMode (221) and the Wait (194) clock."""
+    """NovelMode (220), EroMode (221), NB/NBR (233/234), Demo (136), K (135), Wait/Wait2 (194/236)."""
     args, target, tainted = _eval_bmp_args(body, None)
-    if tainted or not args:
+    if tainted or target is None:
         return []
-    if target == 194:
+    if target == 135:
+        if not args:
+            return [{"ev": ev, "waitKey": True, "conf": "high"}]
+        return []
+    if target == 136:
+        if len(args) == 2 and all(isinstance(v, int) for v in args):
+            return [{"ev": ev, "demoMode": {"mode": args[0], "ticks": args[1]}, "conf": "high"}]
+        return []
+    if target in (194, 236):
         if not include_wait:
             return []
-        if len(args) >= 2 and args[1] != 0:
+        if not args or (target == 194 and len(args) >= 2 and args[1] != 0):
+            return []
+        if target == 236 and (len(args) != 4 or not all(isinstance(v, int) for v in args)):
             return []
         frames = args[0]
         if isinstance(frames, int) and 0 <= frames <= 60_000:
             row: dict = {"ev": ev, "wait": frames, "conf": "high"}
+            if target == 236 and args[1] != 0:
+                row["waitRelative"] = True
             if len(args) >= 3 and isinstance(args[2], int) and args[2] != 0:
                 row["waitUninterruptible"] = True
+            if target == 236 and args[3] == 1:
+                row["waitReadable"] = True
             return [row]
         return []
-    if target not in (220, 221):
+    if target in (233, 234):
+        if len(args) == 2 and all(isinstance(v, int) for v in args):
+            frames, wait = args
+            if -2 <= frames <= 60_000:
+                row = {"ev": ev, "novelHide": {"hide": target == 233, "frames": frames}, "conf": "high"}
+                if wait != 0:
+                    row["novelHide"]["wait"] = True
+                return [row]
+        return []
+    if not args or target not in (220, 221):
         return []
     flag = args[0]
     if not isinstance(flag, int):
@@ -485,22 +533,91 @@ def _weekday(year: int, month: int, day: int) -> int:
     return v % 7
 
 
-def presentation_records(body: list[int], ev: int) -> list[dict]:
-    """Decode weather/shake/calendar statements into per-event records.
+def _fade_frames_to_ms(frames: int) -> int | None:
+    """Convert positive frame counts (and -1=15f, -2=30f sentinels) to ms."""
+    return frames_to_ms({-1: 15, -2: 30}.get(frames, frames))
 
-    Every target statement carries its five/six numeric arguments in the
-    same body after `_eval_stmt_body` consumes the OP0 header widths; there
-    is no cross-statement carry.
+
+def presentation_records(
+    body: list[int],
+    ev: int,
+    tokens: list[str] | None = None,
+    base_script: str | None = None,
+) -> list[dict]:
+    """Decode colour/chroma/effct/weather/shake/camera/voice/calendar statements.
+
+    Every target statement carries its numeric/string arguments in the
+    same body after `_eval_stmt_body` / `_eval_bmp_args` consumes OP0 headers.
     """
     stack, ops, tainted = _eval_stmt_body(body)
-    if tainted or any(not isinstance(v, int) for v in stack):
+    out: list[dict] = []
+    calls_all = [a for o, a in ops if o == 4 and a != 5]
+
+    # SetEffctMode (4,172) [fileTok, selector] uses a (3,X) string token.
+    if calls_all == [172]:
+        bargs, target, btainted = _eval_bmp_args(body, tokens)
+        if (not btainted and target == 172 and len(bargs) == 2
+                and isinstance(bargs[0], str) and isinstance(bargs[1], int)
+                and bargs[1] in (0, 1, 2)):
+            raw_file = bargs[0].strip()
+            stem = raw_file.rsplit(".", 1)[0].lower() if raw_file else ""
+            if not raw_file or raw_file.lower().endswith(".amp"):
+                out.append({"ev": ev, "effct": {"file": stem, "selector": bargs[1]}, "conf": "high"})
+        return out
+
+    if tainted:
+        return []
+
+    # Dynamic background camera S(210), Z(211), R(212), WSZ(213), StopSZR(214)
+    # where Z/R may pass float scale/angle operands.
+    if calls_all == [210] and len(stack) == 5 and all(isinstance(v, int) for v in stack):
+        x, y, frames, easing, _pad = (int(v) for v in stack)
+        if 0 <= easing <= CAM_EASE_MAX and -2 <= frames <= 60_000:
+            out.append({"ev": ev,
+                        "bgCam": {"kind": "pan", "x": x, "y": y,
+                                  "frames": frames, "easing": easing},
+                        "conf": "high"})
+        return out
+    if (calls_all == [211] and len(stack) == 7
+            and isinstance(stack[0], (int, float))
+            and isinstance(stack[1], (int, float))
+            and all(isinstance(v, int) for v in stack[2:7])):
+        sx, sy = float(stack[0]), float(stack[1])
+        frames, easing, px, py, _pad = (int(v) for v in stack[2:7])
+        if (0 < sx <= 10000 and 0 < sy <= 10000
+                and 0 <= easing <= CAM_EASE_MAX and -2 <= frames <= 60_000):
+            out.append({"ev": ev,
+                        "bgCam": {"kind": "zoom", "scaleX": sx, "scaleY": sy,
+                                  "frames": frames, "easing": easing,
+                                  "px": px, "py": py},
+                        "conf": "high"})
+        return out
+    if (calls_all == [212] and len(stack) == 6
+            and isinstance(stack[0], (int, float))
+            and all(isinstance(v, int) for v in stack[1:6])):
+        angle = float(stack[0])
+        frames, easing, px, py, _pad = (int(v) for v in stack[1:6])
+        if 0 <= easing <= CAM_EASE_MAX and -2 <= frames <= 60_000:
+            out.append({"ev": ev,
+                        "bgCam": {"kind": "rot", "angle": angle,
+                                  "frames": frames, "easing": easing,
+                                  "px": px, "py": py},
+                        "conf": "high"})
+        return out
+    if calls_all == [213] and not stack:
+        return [{"ev": ev, "bgCamWait": True, "conf": "high"}]
+    if calls_all == [214] and len(stack) == 2 and all(isinstance(v, int) for v in stack):
+        return [{"ev": ev,
+                 "bgCamStop": {"paused": stack[0] != 0, "frames": max(0, int(stack[1]))},
+                 "conf": "high"}]
+
+    if any(not isinstance(v, int) for v in stack):
         return []
     vals = [int(v) for v in stack]
-    out: list[dict] = []
 
     # Only standalone, fully evaluated calls are safe: other calls can
     # consume stack values and cannot be associated with these arguments.
-    calls = [a for o, a in ops if o == 4 and a != 5]
+    calls = calls_all
     if len(calls) == 1 and calls[0] in (152, 153):
         op = calls[0]
         if len(vals) == (5 if op == 152 else 4):
@@ -513,12 +630,45 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
                 "rgb": [max(0, min(255, v)) for v in rgb],
             }, "conf": "high"})
 
+    if calls == [170] and len(vals) == 1 and 0 <= vals[0] <= 3:
+        out.append({"ev": ev, "tod": vals[0], "conf": "high"})
+
     if calls == [171] and len(vals) == 2:
         value, selector = vals
         if 0 <= value <= 256 and selector in (0, 1, 2):
             out.append({"ev": ev, "chroma": {"value": value,
                                                 "selector": selector},
                         "conf": "high"})
+
+    # Extended voice channels: VX (139), VW (140), VS (141), VXV (235)
+    if calls == [139] and len(vals) == 6:
+        sp, line, chp, vol, loop, ch = vals
+        if (0 <= ch <= 3 and 0 <= sp <= 99 and 0 <= line <= 9999
+                and (chp == -1 or 0 <= chp <= 9999)):
+            pfx = f"{chp:04d}" if chp != -1 else (base_script or "")
+            if pfx:
+                vx: dict = {
+                    "ch": ch, "sp": sp, "key": f"{pfx}_{line:04d}",
+                    "vol": max(0, min(255, vol)), "loop": loop != 0,
+                }
+                if chp != -1:
+                    vx["explicit"] = True
+                out.append({"ev": ev, "vx": vx, "conf": "high"})
+    if calls in ([140], [165, 140], [166, 140]) and len(vals) >= 2:
+        vw_ch, vw_int = vals[-2:]
+        if 0 <= vw_ch <= 3:
+            out.append({"ev": ev, "vw": {"ch": vw_ch, "interruptible": vw_int != 0}, "conf": "high"})
+    if calls == [141] and len(vals) == 2 and 0 <= vals[1] <= 3:
+        vs: dict = {"ch": vals[1]}
+        if (fade_ms := _fade_frames_to_ms(vals[0])) is not None:
+            vs["fadeMs"] = fade_ms
+        out.append({"ev": ev, "vs": vs, "conf": "high"})
+    if calls == [235] and len(vals) == 3 and 0 <= vals[2] <= 3:
+        vol, fade, ch = vals
+        vxv: dict = {"ch": ch, "vol": max(0, min(255, vol))}
+        if (fade_ms := _fade_frames_to_ms(fade)) is not None:
+            vxv["fadeMs"] = fade_ms
+        out.append({"ev": ev, "vxv": vxv, "conf": "high"})
 
     if any(o == 4 and a == 173 for o, a in ops):
         # SetWeather [mode, speedX, speedY, count, flag2, index]; the engine
@@ -535,11 +685,11 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
                         "conf": "high"})
 
     if any(o == 4 and a == 174 for o, a in ops):
-        # ChangeWeather [speedX, speedY, count, ignored, index]; -1000
+        # ChangeWeather [speedX, speedY, count, priority(flag2), scope(index)]; -1000
         # means unchanged. Emit only changed fields, so the renderer merges
         # them into the active weather state. All -1000 is a no-op.
         if len(vals) >= 5:
-            sx, sy, count, _ignored, index = vals[-5:]
+            sx, sy, count, flag2, index = vals[-5:]
             changed: dict[str, int] = {}
             if sx != WEATHER_UNCHANGED:
                 changed["sx"] = sx
@@ -547,6 +697,8 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
                 changed["sy"] = sy
             if count != WEATHER_UNCHANGED:
                 changed["count"] = count
+            if flag2 != WEATHER_UNCHANGED:
+                changed["flag2"] = flag2
             if index != WEATHER_UNCHANGED:
                 changed["index"] = index
             if changed:
@@ -568,9 +720,9 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
 
     if any(o == 4 and a == 230 for o, a in ops):
         # ChangeWeather2 (WA2.exe 0x4564e0): 6-arg extended ChangeWeather
-        # [speedX, speedY, count, ignored, index, turb]; -1000 = unchanged.
+        # [speedX, speedY, count, priority(flag2), scope(index), turb]; -1000 = unchanged.
         if len(vals) >= 6:
-            sx, sy, count, _ignored, index, turb = vals[-6:]
+            sx, sy, count, flag2, index, turb = vals[-6:]
             changed2: dict[str, int] = {}
             if sx != WEATHER_UNCHANGED:
                 changed2["sx"] = sx
@@ -578,6 +730,8 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
                 changed2["sy"] = sy
             if count != WEATHER_UNCHANGED:
                 changed2["count"] = count
+            if flag2 != WEATHER_UNCHANGED:
+                changed2["flag2"] = flag2
             if index != WEATHER_UNCHANGED:
                 changed2["index"] = index
             if turb != WEATHER_UNCHANGED:
@@ -585,17 +739,40 @@ def presentation_records(body: list[int], ev: int) -> list[dict]:
             if changed2:
                 out.append({"ev": ev, "weather": changed2, "conf": "high"})
 
-    if any(o == 4 and a == 150 for o, a in ops):
-        # SetShake [type, strength, frames, ...]. Types 0/12/13 in the
-        # corpus are other operations sharing this id and are not emitted.
-        if len(vals) >= 3:
-            typ, strength, frames = vals[:3]
-            if typ in SHAKE_TYPES:
-                out.append({"ev": ev,
-                            "shake": {"type": typ, "strength": strength,
-                                      "frames": frames,
-                                      **({"direction": vals[3]} if len(vals) >= 4 and 0 <= vals[3] <= 7 else {})},
-                            "conf": "high"})
+    if calls == [151] and not vals:
+        out.append({"ev": ev, "shakeStop": True, "conf": "high"})
+
+    if calls == [150] and len(vals) >= 3:
+        raw_mode, strength, frames = vals[:3]
+        typ, scope = raw_mode & 0xFF, raw_mode & ~0xFF
+        if typ in SHAKE_TYPES and scope in SHAKE_SCOPES and frames >= -2:
+            direction = vals[3] if len(vals) >= 4 else 0
+            speed = vals[4] if len(vals) >= 5 else 0
+            if 0 <= direction <= 7 and 0 <= speed <= 65535 and 0 <= strength <= 46340:
+                shk: dict = {"type": typ, "strength": strength, "frames": frames}
+                if len(vals) >= 4:
+                    shk["direction"] = direction
+                if len(vals) >= 5 and typ in (0, 12, 13, 15):
+                    shk["speed"] = speed
+                if scope:
+                    shk["scope"] = scope
+                out.append({"ev": ev, "shake": shk, "conf": "high"})
+
+    if calls == [231] and len(vals) == 6:
+        raw_mode, strength, frames, direction, speed, wait = vals
+        typ, scope = raw_mode & 0xFF, raw_mode & ~0xFF
+        if (typ in SHAKE_TYPES and scope in SHAKE_SCOPES and frames >= -2
+                and 0 <= direction <= 7 and 0 <= speed <= 65535
+                and 0 <= strength <= 46340):
+            shk2: dict = {
+                "type": typ, "strength": strength, "frames": frames,
+                "direction": direction, "speed": speed,
+            }
+            if scope:
+                shk2["scope"] = scope
+            if wait != 0:
+                shk2["wait"] = True
+            out.append({"ev": ev, "shake": shk2, "conf": "high"})
 
     if any(o == 4 and a == 203 for o, a in ops):
         # Calender [year, month, day, dow, display]. A false display cancels
@@ -717,17 +894,38 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
     # The script uses 60 Hz ticks; generated timing fields are milliseconds.
     # Only use the effect where the argument position is unambiguous.
     effect = None
+    mask_mode = None
     async_fields: dict = {}
-    if is_ext and body is not None:
-        stack, _ops, tainted = _eval_stmt_body(body)
-        if not tainted and stack and isinstance(stack[0], int):
+    if body is not None:
+        stack, bops, tainted = _eval_stmt_body(body)
+        bcalls = [a for o, a in bops if o == 4 and a != 5]
+        clean_single = not tainted and len(bcalls) == 1 and stack
+        if is_ext:
+            if not tainted and stack and isinstance(stack[0], int):
+                effect = stack[0]
+            if clean_single and len(stack) >= 5 and isinstance(stack[4], int):
+                mask_mode = stack[4]
+            # Extended (4,225..227) arg 10 == 0 runs asynchronously (only yields
+            # until the image finishes loading; SceneBackground::dispatch).
+            if not tainted and len(stack) == 11 and isinstance(stack[10], int) and stack[10] == 0:
+                async_fields["bgAsync"] = True
+        elif clean_single and isinstance(stack[0], int):
             effect = stack[0]
-        # Extended (4,225..227) arg 10 == 0 runs asynchronously (only yields
-        # until the image finishes loading; SceneBackground::dispatch).
-        if not tainted and len(stack) == 11 and isinstance(stack[10], int) and stack[10] == 0:
-            async_fields["bgAsync"] = True
-    elif len(ops) == 1 and len(s) in (7, 9, 11):
+            if len(stack) >= 5 and isinstance(stack[4], int):
+                mask_mode = stack[4]
+    if effect is None and len(ops) == 1 and len(s) in (7, 9, 11):
         effect = s[0]
+        if len(s) >= 5:
+            mask_mode = s[4]
+    effect_fields: dict = {}
+    if isinstance(effect, int) and (
+        11 <= effect <= 14
+        or 16 <= effect <= 19
+        or (effect >= 128 and (effect & ~0x19FF) == 0)
+    ):
+        effect_fields["effect"] = effect
+        if effect >= 128 and isinstance(mask_mode, int) and 0 <= mask_mode <= 3 and mask_mode != 0:
+            effect_fields["maskMode"] = mask_mode
     fade = 0 if effect == -1 else round(max(0, fade or 0) * 1000 / 60)
     is_grp = has148 or has227
     layer = "grp" if is_grp else "bak"
@@ -739,17 +937,19 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
         if not is_grp and (y == 0 or y is None):
             out.append({"ev": ev, "layer": "bak", "clear": True,
                         "fadeMs": fade or 0, "sprClear": spr_clear,
-                        **transform_fields, **async_fields, "conf": "high"})
+                        **effect_fields, **transform_fields, **async_fields,
+                        "conf": "high"})
         elif fade or spr_clear:
             out.append({"ev": ev, "fadeMs": fade or 0,
-                        "sprClear": spr_clear, **transform_fields,
-                        **async_fields, "conf": "high"})
+                        "sprClear": spr_clear, **effect_fields,
+                        **transform_fields, **async_fields, "conf": "high"})
     elif x == -2 and (y == 0 or y is None):
         # 0x4168f1 (cmp ebx, 0xffffffec) copies the previous BG texture slot
         # into the active slot — backdrop is reused, never cleared to black.
         out.append({"ev": ev, "layer": layer, "bgReuse": True,
                     "fadeMs": fade or 0, "sprClear": spr_clear,
-                    **transform_fields, **async_fields, "conf": "high"})
+                    **effect_fields, **transform_fields, **async_fields,
+                    "conf": "high"})
     elif x > 0:
         stems = (stem_candidates(x, y) if is_grp
                  else [bak_stem(x, y, tod)])
@@ -758,7 +958,8 @@ def image_records(s: list[int], ops: list[tuple[int, int]], ev: int,
                     "stems": stems,
                     "fadeMs": fade or 0,
                     "sprClear": spr_clear,
-                    **transform_fields, **async_fields, "conf": "high"})
+                    **effect_fields, **transform_fields, **async_fields,
+                    "conf": "high"})
     return out
 
 
@@ -767,10 +968,9 @@ def dedupe_recs(recs: list[dict]) -> list[dict]:
     prev_key: str | None = None
     out: list[dict] = []
     for r in recs:
-        # Waits and SE-wait barriers are a clock, not idempotent state: two
-        # identical waits at one event mean "twice as long" and must not be
-        # collapsed.
-        if "wait" in r or "ambWait" in r:
+        # Waits and synchronous barrier ops are a clock / ordering boundary, not
+        # idempotent state: consecutive identical barriers must not be collapsed.
+        if any(k in r for k in ("wait", "ambWait", "vw", "bgCamWait", "waitKey")):
             out.append(r)
             prev_key = None
             continue
@@ -910,6 +1110,7 @@ def decode_script(data: bytes, script: str) -> list[dict]:
     se_by_stmt = {r["stmt"]: r["se"] for r in find_se(payload)}
     stmts = list(iter_statements(payload))
     n = len(stmts)
+    base_script = script.split("_")[0]
     for idx, off, pushes, ops, _raw, fl in stmts:
         op_set = set(ops)
         if anchors is not None:
@@ -927,7 +1128,7 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         s = [s32(x) for x in pushes]
         tod = _update_tod(s, ops, tod)
         body = bodies[idx] if idx < len(bodies) else []
-        recs.extend(presentation_records(body, ev))
+        recs.extend(presentation_records(body, ev, txt_tokens, base_script))
         recs.extend(bmp_records(body, txt_tokens, ev))
         recs.extend(mode_records(body, ev, True))
         if any(o == 4 and a in (158, 159, 161) for o, a in ops):

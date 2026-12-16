@@ -251,10 +251,13 @@ Cross-checked against the LAC archives: the five hardcoded cues in
 | `voice_vol` | `0x4be038` | 195 / 255 |
 
 SE paths (`0x40f400`/`0x4065d0`) multiply `all_vol * se_vol`; voice
-(`0x40eda0`) multiplies `all_vol * voice_vol`. The port models the SE
-stage directly: `seVol` defaults to 195/255 and scales `(4,164)` SFX,
-one-shot `(4,165)` cues and looping beds. The reader's More → Settings
-panel and the `wa2web.seVol` setting apply it mid-scene.
+(`0x40eda0` / `SceneVoices::apply`) multiplies `all_vol * voice_vol * line_vol / 255`;
+BGM & movies multiply `all_vol * bgm_vol`. The web port models all four stages:
+`allVol` (`wa2web.allVol`, default `195/255`), `bgmVol`, `seVol`, and `voiceVol`
+via `effectiveChannelGain(allVol, channelVol)` plus `(4,138)` arg1 line
+attenuation (`voicemap.vols`, 140 attenuated lines across 45 scripts). Setting
+changes apply live mid-scene across `#bgm`, `#voice`, `ch 1..3` external voices,
+ambient channels, and the active `<video>` movie player.
 
 ### MAO `_N` split image timelines
 
@@ -357,21 +360,27 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | `(4,166)` + `[ch, V]` | channel **end**, not a volume set: `0x40f590` → `0x4067a0(ch, target_volume=0, duration=V)`. Positive `V` fades the channel to silence and is emitted as optional `ambStopFadeMs`; nonpositive `V` stops immediately. The legacy numeric `ambStop` channel field remains unchanged. | high (0x40f590 → 0x4067a0 + 2-push census) |
 | `(4,167)` + `[ch, vol, fade_frames]` | channel SE volume (`SEV`, 162 uses across 50 main scripts; handler `0x455790` ramps channel `ch` volume to `clamp(vol,0,255)`). Positive durations are emitted as `ambVol.fadeMs`, e.g. `1002` `ev=181` fades in Kazusa's piano `SE_9700` on ch 2 from `0` to `150`. `-1` and `-2` select 15 and 30 frames. A volume command received while a packed one-shot is loading keeps its target and duration and starts the ramp once the asset can play. | high (exe `0x455790` + `SceneEffects::volume` + corpus) |
 | `(4,2)` + `[entry]` | same-script `call` to a helper entry point (peer `Wa2Func` id `0x02`, `call`); `entry` is an LSCR point index, **not** a byte offset. Compiled story scripts emit 68 calls, all to `9999` (timer/BMP helper); corpus-wide 113 of 129 `(4,2)` calls target 9999, the rest are `99`/`199` in `catch*.bnr` (engine-internal) and `9994`/`9995` inside ≥9000 helper entries. `build_cfg.py` skips helper entries ≥9000, emits `{t:"call",entry}` and the CFG VM deliberately has no handler for it (no-op) | high (peer cross-validation + OP0-aware corpus census; cfg-vm no-op) |
-| `(4,150)` + `[type,strength,frames,…]` | screen shake (peer `0x96` SetShake → `AnimatorMgr.AddShakeAnimation(type,strength,frames)`). Emit `shake` only for types **1** and **9** (77 corpus records); type 1 retains the eight-way direction argument; types 0/12/13 have distinct native transforms and remain unimplemented | high (peer + corpus shape/type census) |
-| `(4,173)` / `(4,229)` + `[mode,sx,sy,count,flag2,index(,turb)]` | weather start (`0xad` SetWeather → `0x455860` / `0xe5` SetWeather2 → `0x4564b0`, both calling `0x40fe50(mode,sx,sy,turb,count,flag2,index)`; the 173 wrapper supplies turbulence 0). `(6,22)` bitwise-OR / `(6,23)` negate words are folded back into the argument stack. Emitted as `weather`. On ordinary non-CG background completion (`ds:0x521748 == 0`), `WA2.exe 0x40b8fe`–`0x40b914` stops weather immediately via `0x406db0(1)` whenever `scope` (`index`, `ds:0x5267ec`) is `0`; `scope == 1` survives until a `(4,174)` sets `index=0` before the next `bak` transition (0/31 main weather scripts stop solely via `(4,175)`) | high (exe `0x455860`/`0x4564b0`/`0x40b8fe` + peer + corpus) |
-| `(4,174)` / `(4,230)` + `[sx,sy,count,ignored,index(,turb)]` | weather change (`0xae` ChangeWeather / `0xe6` ChangeWeather2 → `0x4564e0`): `-1000` (`0xFFFFFC18`) means **unchanged**, and the fourth argument is ignored. Emit a **partial** `weather` record with only changed fields (the renderer merges); all-`-1000` is a no-op | high (exe `0x455890`/`0x4564e0` + peer + corpus) |
-| `(4,175)` (no pushes) | weather stop (peer `0xaf` ResetWeather); emitted as `weatherStop: true` | high (peer + zero-push corpus shape) |
+| `(4,138)` + `[sp,vol,loop,ch,line]` | primary dialogue/SFX-style voice trigger (`VV`, `0x454db0` → `0x40eda0`: `ch=v3, sp=v0, chp=-1, line=v4, vol=v1, loop=v2`). `build_voice.py` anchors `(4,138)` onto `(4,131)/(4,144)` primary or `(4,130)` fallback within 14 statements (stopping at the next `138`), emitting exact voice keys (`38,085` exact + `2,882` fractional of `44,523`), speaker slots across all `189/189` voiced scripts, and `voicemap.vols` (`140` lines with `vol < 256`) | high (`WA2.exe 0x454db0` + `SceneVoices::dispatch(138)` + corpus) |
+| `(4,139)` + `[sp,chp,loop,vol,line,ch]` | external / overlapping voice (`VX`, `0x454de0` → `0x40eda0`: **`ch=v5, sp=v0, chp=v2, line=v1, vol=v3, loop=v4`** — note `WA2_jp.exe 0x454de0` order verified against `VOICE.PAK`/`IC/VOICE.PAK` 375/375 main hits; emits `384` `vx` records across 4-channel voice pool `ch 0..3`). Under Skip (`scene_voices.cpp:50`), `loop==0` stays muted while `loop!=0` stays audible | high (`WA2_jp.exe 0x454de0` + `VOICE.PAK` census) |
+| `(4,140)` / `(4,141)` / `(4,235)` | `VW` (`[ch, interruptible]`, `41` corpus hits, wait barrier on voice `ch 0..3`), `VS` (`[fade, ch]`, `156` corpus hits, fade-out & stopping lock against `VXV`), and `VXV` (`[vol, fade, ch]`, `7` corpus hits, gain ramp) | high (`WA2.exe 0x454e10`/`0x454e40`/`0x456630` + `scene_voices.cpp`) |
+| `(4,150)` / `(4,231)` / `(4,151)` | screen shake (`SetShake` `[type,strength,frames,dir,speed]`, `SetShake2` `[...,scope]` where `scope` is `0`/`0x100` dialogue/`0x200` both, and `StopShake` `[]`). Supports all 7 proven types `{0,1,2,9,12,13,15}` (`93` corpus hits: `0×7, 1×58, 9×28`), compass `direction`, `speed`, `-1=15f`/`-2=30f` sentinels, `frames==0` continuous shakes, and `wait` flag (`v5 != 0`). Emitted as `shake` / `shakeStop` and stepped at 60 Hz (`weather.ts`) | high (`WA2.exe 0x4552f0`/`0x456530` + `scene_shake.cpp` + corpus) |
+| `(4,172)` + `[file,selector]` | per-layer `.AMP` palette (`SetEffctMode`, `0x455840` → `0x4018c0`, `465` corpus hits): `selector 0=both, 1=background, 2=character`; `""` clears. Composes `chroma -> LUT -> SceneColour`, while TOD `1/2/3` auto-palettes (`b%04d%d%d` or `evening`/`night`/`indoor`) tint characters only | high (`WA2.exe 0x455840` + `scene_controls.cpp` + corpus) |
+| `(4,173)` / `(4,229)` + `[mode,sx,sy,count,flag2,index(,turb)]` | weather start (`0xad` SetWeather → `0x455860` / `0xe5` SetWeather2 → `0x4564b0`, both calling `0x40fe50(mode,sx,sy,turb,count,flag2,index)`). Carries `flag2` priority (`0/1/2` z-order relative to overlays/dialogue), `code & 0xe00` snow flags (`1539 = 0x603`), and `雨640x360.ani` (`mode == 0`) via `manifest.animations`. Ordinary non-CG background completion (`scope == 0`) stops immediately (`WA2.exe 0x40b8fe`–`0x40b914`) | high (exe `0x455860`/`0x4564b0`/`0x40b8fe` + `scene_weather.cpp` + corpus) |
+| `(4,174)` / `(4,230)` + `[sx,sy,count,flag2,index(,turb)]` | weather change (`0xae` ChangeWeather / `0xe6` ChangeWeather2 → `0x4564e0`): `-1000` (`0xFFFFFC18`) keeps previous value; updates changed fields including `flag2` layer priority and `index` scope | high (exe `0x455890`/`0x4564e0` + `scene_weather.cpp` + corpus) |
+| `(4,175)` (no pushes) | weather stop (`ResetWeather`): sets `stopping_=true`, retiring remaining active particles naturally off-screen on forward play (immediate clear on seek/load/movie) | high (`scene_weather.cpp:112-121` + corpus) |
 | `(4,203)` + `[year,month,day,dow,display]` | Calendar date; `dow == -1` computes Sunday-zero weekday. `display=0` cancels a visible stamp; nonzero displays it. The renderer gates display to recovered years 201, 2010–2013 and weekdays 0–6; weekday 7 is accepted only for non-displaying calls. `OP0 ELSE` headers are consumed before the five pushes. | high (Android `scene_calendar.cpp`; 232 main statement shapes) |
-| `(4,176)` + `[id,file,z,type,"",alpha,folder,independent]` | BMP overlay load (peer `0xb0` LoadBmp): `id` is the slot (0-10 used), `file` is the first `(3,X)` string token, `z` is the third argument (`SetBmpParam`/`ReleaseBmp` use the same id). Emitted as `bmp:{id,file,z,folder,independent}`; `.ani`/AVI loaders are not rendered | high (peer handler + 22 corpus loads: 1002, 1006, 1007, 1008_030, 1010_030, 1013, 2001) |
-| `(4,185)` + `[id,mode,alpha,frames]` | BMP opacity/fade start: `mode` 1/3/4/6 (3 additive, 4 screen, 6 multiply), `alpha` 0-255, `frames` at the 60 Hz engine clock; emitted as `bmpAlpha` and sequenced with `(4,194)` waits | high (peer `scene_bitmaps.cpp` blend mapping + corpus shapes) |
-| `(4,192)` + `[id,x,y,angle]` | SetBmpRoll sets pivot and angle; peer converts the signed 32-bit product `angle * 360` divided by 4096 to degrees. No corpus uses; not emitted or rendered. | high (peer `scene_bitmaps.cpp` case 192) |
-| `(4,180)` / `(4,188)` / `(4,190)` / `(4,191)` | BMP release `[id]`, move `[id,x,y]`, rect `[id,x,y,w,h]`, zoom `[id,pivotX,pivotY,scale]`; emitted as `bmpRelease`/`bmpMove`/`bmpRect`/`bmpScale` (sane-value gates). Zoom changes the pivot, not the position; real and integer scale operands are accepted. Runtime-local rectangle operands remain unresolved and are not emitted. | high (peer `scene_bitmaps.cpp` cases 188–191 and sprite transform; 1002/1003/1007 shapes) |
+| `(4,176)` / `(4,177)` | BMP overlay load (`LoadBmp`, `22` corpus hits) & animated BMP (`LoadBmpAnime`, `9` corpus hits, `INAS` `.ani` spritesheets extracted to `manifest.animations`, stepped at 60 Hz via canvas player). Positional `args[6]` `folder` and `args[7]` `independent` split foreground BMPs into `.reader > .stage-bmp-space-fg` (`z: 68`) outside `.stage` isolation | high (`scene_bitmaps.cpp:38-47` + `sprite_animation.cpp` + corpus) |
+| `(4,185)` + `[id,mode,alpha,frames]` | BMP opacity/fade start: `mode` 1/3/4/6 (3 additive, 4 screen, 6 multiply), `alpha` 0-255, `frames` at the 60 Hz engine clock; emitted as `bmpAlpha` and sequenced with `(4,194)` waits | high (`scene_bitmaps.cpp` blend mapping + corpus shapes) |
+| `(4,192)` + `[id,x,y,angle]` | SetBmpRoll sets pivot and angle; peer converts the signed 32-bit product `angle * 360` divided by 4096 to degrees. No corpus uses; not emitted or rendered. | high (`scene_bitmaps.cpp` case 192) |
+| `(4,180)` / `(4,188)` / `(4,190)` / `(4,191)` | BMP release `[id]`, move `[id,x,y]`, rect `[id,x,y,w,h]`, zoom `[id,pivotX,pivotY,scale]`; emitted as `bmpRelease`/`bmpMove`/`bmpScale` (`z` `0..255`, `scale` `0..100` matching `scene_bitmaps.cpp:72`). Zoom changes pivot, not position. **`(4,190)` `SetBmpZoom` stays gated**: all 17 corpus statements load runtime globals `(2,49)/(2,50)/(2,48)/(2,33)` (`BMP-1`) | high (`scene_bitmaps.cpp` 188–191 + corpus audit) |
+| `(4,210..214)` | dynamic 60 Hz background camera: `S` `210` pan (`675` hits), `Z` `211` zoom+pivot (`124` hits), `R` `212` angle+pivot, `WSZ` `213` barrier (`5` hits), `StopSZR` `214` pause/stop (`11` hits); easings `0..4` match `WA2.exe 0x401920` / `SceneCamera::ease` | high (`WA2.exe 0x455e50..0x455ef0` + `scene_camera.cpp` + corpus) |
+| `(4,135)` / `(4,136)` / `(4,233)` / `(4,234)` / `(4,236)` | `K` (`waitKey`, `2` hits), `SetDemoMode` (`demoMode`, `49` hits), `NB`/`NBR` (`novelHide`, `555` hits, hides/shows `.reader.novel-mode .reader-bottom` with timed opacity fade), `Wait2` (`[frames, rel, uninterruptible, readable]`, `135` readable waits) | high (`scene_controls.cpp` + `scene_novel.cpp` + corpus) |
 | `(4,194)` + `[frames,0,flag]` | engine Wait in 60 Hz frames (`6,650` main-pak statements, max `600` frames). Emitted as `wait` for all scripts in `bnr.json` (including MAO `_N` splits such as `2504_2`, with `waitUninterruptible: true` when `flag != 0` as in `2010`'s 16 uses; ms-mode `arg1 != 0` stays gated) and consumed by the inter-event transition sequencer (`web/src/ui/transition.ts`) + BMP clock on forward playback; clicks settle immediately, Skip honors `waitUninterruptible`, and seeks/save-loads never wait | high (Android `SceneControls::dispatch` case 194; corpus census) |
 | `(4,220)` + `[flag]` / `(4,221)` + `[flag,ignored]` | NovelMode / EroMode state toggles (peer `0xdc`/`0xdd`). Emitted as `novel`/`ero`; NovelMode restyles the text plate. EroMode drives the original `ero_voice` filter: when **Female voices only** is checked, the protagonist (speaker 0 from `(4,138)` arg0) is muted; other speakers remain audible; default unchecked = 通常再生 (`ero_voice=0`). The data is `voicemap.chars` | high (Android `scene_controls.cpp` and `scene_voices.cpp`; peer handlers) |
 | `(4,168)` + `[ch, flag]` | wait for SE/ambient channel `ch` to finish (`SEW`, `1,748` `[ch, 0]` main-pak statements across channels `0/1/2/3/5`; compound `1007` `0x303c4` stays gated). Emitted as `ambWait` (plus `ambWaitUninterruptible` when `flag != 0`) and honored by the inter-event sequencer (`web/src/ui/transition.ts` + `reader.ts`); stops channel on click-settle (honoring `ambWaitUninterruptible` under Skip) and never hangs if audio is muted/blocked/missing. Evaluated inline BGM ops (`(4,158)`/`(4,159)`/`(4,161)` via `inline_bgm_records`, gating tainted variable operands like `3008:66` and folding unary minus like `1003` `-2`) are also emitted as `bgm` in `bnr.json` in exact statement order while `bgm.json` remains intact for timeline seeking and legacy packs | high (Android `SceneEffects::dispatch` case 168 + corpus census) |
-| `(4,146)` / `(4,225)` + `[…,X,Y,F,…]` | bak filename mapping: handlers **0x454f30** (`146`) / **0x456130** (`225`) use **0x4167e0** and format `B%04d%1d%1d.tga` (third digit from `ds:0x5218ac`, see `(4,170)`). `X=0,Y=0` loads the solid-black `B00000{tod}.tga`; `X=-2,Y=0` reuses the previous BG texture slot via `0x4168f1` → `0x4495a0` → `0x440010`; `X>0` formats a bak stem. The existing decoder marks these cues `sprClear`, but the clear-all call is gated by `0x437db0()` and the 146/147 distinction remains under review (SPR-4). | high for filename; hypothesis for sprite wipe |
-| `(4,147)` / `(4,226)` + `[…,X,Y,F,…]` | bak show. The current player retains sprites for these cues; the handlers **0x454fc0** (`147`) / **0x4561c0** (`226`) pass a different set of values to **0x4167e0**, but this pass has not proven that the difference selects sprite retention. Filename formatting remains bak. | hypothesis for sprite retention; high for handler/corpus |
-| `(4,148)` / `(4,227)` + `[…,X,Y,F,…]` | event-visual filename mapping (grp): handlers **0x455050** (`148`) / **0x456250** (`227`) use `v%06d.tga` (0x4a2a1c); stems `str(X)+str(Y)` padded + alternate (10010,0 → 100100). The existing decoder marks these cues `sprClear`; the native clear-all call remains conditional on `0x437db0()` (SPR-4). **341/341** `148` + **41/41** main `227` grp hits | high for filename; hypothesis for sprite wipe |
+| `(4,146)` / `(4,225)` + `[…,X,Y,F,…]` | bak filename mapping & clear-sprites: handlers **0x454f30** (`146`) / **0x456130** (`225`) push `arg2=0, arg3=0` into **0x4167e0** (`B%04d%1d%1d.tga`). `X=0,Y=0` loads black `B00000{tod}.tga`; `X=-2,Y=0` sets `bgReuse` (`0x4168f1`); `0x416833` checks `edi == 0` (`arg2`), calls `0x437db0()`, and clears standing sprites (`0x402680`). Emits `effect` (`11..14` zoom/bounce, `16..19` slide, `>=128` mask `f0%03d.bmp` + `maskMode` `0..3`) | high (`WA2.exe` `0x454f96`/`0x45617e`/`0x416833`/`0x4168af` + `scene_background.cpp`) |
+| `(4,147)` / `(4,226)` + `[…,X,Y,F,…]` | bak show preserving sprites: handlers **0x454fc0** (`147`) / **0x4561c0** (`226`) are byte-identical to `146`/`225` except **`0x455026` / `0x45620e` push `arg2=1`** (`edi = [esp+0x338] = 1`), branching at `0x416833` past `0x41689d` to keep standing sprites loaded | high (`WA2.exe` `0x455026`/`0x45620e` + `0x416833` + corpus) |
+| `(4,148)` / `(4,227)` + `[…,X,Y,F,…]` | event-visual filename mapping (grp): handlers **0x455050** (`148`) / **0x456250** (`227`) use `v%06d.tga` (0x4a2a1c) and `arg3=1`, with `arg2=0` clearing standing sprites via `0x416833` → `0x402680` (**341/341** `148` + **41/41** main `227` grp hits, also carries `effect`/`maskMode` transitions) | high (`WA2.exe` `0x455050`/`0x456250` + corpus) |
 | `(4,225/226/227)` + `[effect,image,variant,fade,mode,x,y,sx,sy,angle,wait]` | Extended image camera values at args 5–9 are source pan `x/y`, frame-relative scale `sx/sy`, and angle in degrees; `arg10 == 0` emits `bgAsync: true` (e.g. `2001:5`) so the sequencer yields only until image `onload` without adding `fadeMs` to a following `Wait`. Native `WA2.exe` `.text` handlers at file offsets `0x55530/0x555c0/0x55650` call image primitive `0x4167e0` at `0x55585/0x55615/0x5571f`; Android `SceneBackground::begin/update` maps arguments 5–9 into the camera pose. BNR v2 emits `bgTransform` only for the exact 11-value, untainted shape with native-valid finite values. `10000` means retain the other camera bank's previous value and stays gated because the web cue resolver has no corresponding camera bank state; non-canonical arities (including two 14-value special-disc rows) are also gated. A selected resolvable bak/grp image carries its own transform, fade, and chroma identity. | high for explicit operands; stateful retain sentinels and non-canonical arity unsupported |
 | `(4,170)` + push / `[(4,5),(3,val),…]` | sets global **tod** at **ds:0x5218ac** (handler **0x455800** → 0x401870; default 0). Last int push when non-empty; else val after `(4,5),(3,val)` in ops. Drives the third digit in `B%04d%1d%1d.tga` (0..3) | high (0x41680c load + 0x41696c..97 format) |
 | `(4,208)` + `[99,0,0]`/`[99,3,1]`/`[1,1,1]` | choice-present marker (exactly on choice toks; `[99,3,1]` = goto-carrying option) | high (32/32 gate) |
@@ -490,15 +499,15 @@ docs/QA.md verification log):
   `0x4555e0` and `0x455640`). The raw `4000` literal in the compound
   `1008_030` statement at `0x58fc` is followed by timer arithmetic. It
   does not establish a hide sentinel on the sprite opcode.
-- **Backdrop sprite wipe remains under review (SPR-4).** `0x4167e0` branches
-  through the value loaded into `edi` at `0x416805` and gates its call to
-  clear-all `0x402680` through `0x437db0()` (`ds:0xb34430`, `0x41689d–0x4168b4`).
-  The handler call sites for 146/147 differ in several pushed fields; the
-  current disassembly pass does not independently establish the proposed
-  single-argument 146/147 keep distinction. Keep the existing player mapping
-  (146/148 clear, 147 keeps) unchanged until the global state and all call
-  arguments are fully traced. Arg3 continues to identify bak/grp filename
-  formatting in the known handler calls. Same-event re-shows remain ordered.
+- **Backdrop sprite wipe proven (SPR-4):** Static disassembly of `WA2.exe`
+  confirms `(4,146)` (`0x454f96`) and `(4,225)` (`0x45617e`) push `arg2 = 0` while
+  `(4,147)` (`0x455026`) and `(4,226)` (`0x45620e`) push `arg2 = 1` — the sole
+  difference between those handler pairs. Inside `0x4167e0`, `mov edi, [esp+0x338]`
+  (`0x416805`) loads `arg2`, and `test edi, edi; je 0x41689d` (`0x416833`)
+  branches directly to `0x437db0()` (`mov eax, ds:0xb34430`) and `call 0x402680`
+  (`0x4168af`, clear all standing sprites) only when `arg2 == 0`. Thus the
+  player's rule (`146/148/225/227` clear standing sprites, `147/226` retain)
+  matches `WA2.exe` 1:1.
 
 - The player renders this timeline (web/src/ui/reader.ts
   resolveSprites, test-pinned): char-keyed state, hide/sprClear clear,
@@ -742,24 +751,13 @@ First three decoded by hand from the handler prologue (each starts
 - `(4,171)` → `0x455820`: ctx `+0x2c`, `+0x18` → `FUN_00401880`,
   the int variant writing `DAT_00521910`/`DAT_00521914`.
 
-BNR version 2 image `fadeMs` fields are milliseconds, converted from native 60 Hz frame counts. Version 1 image `fade` and image-associated `fadeMs` fields are native frames; standalone `fadeMs` records are ignored as ambiguous. Version 1 output from the brief intermediate decoder that wrote milliseconds is indistinguishable and must be rebuilt. Effect `-1` is an instant cut when the effect argument can be identified unambiguously. Masked and zoom transitions remain approximated by a dissolve. Five-table AMP palettes compose channel tables 1–3 through master table 0, matching the native image-colour loop; SVG filters use sRGB to apply byte channel tables. Palette selection and layer scope remain approximations.
+BNR version 2 image `fadeMs` fields are milliseconds, converted from native 60 Hz frame counts. Effect `-1` is an instant cut when unambiguous. `11..14` zoom/bounce and `16..19` quadratic slides use exact `SceneBackground::frame()` curves; masked wipes (`effect >= 128`, `f0%03d.bmp`, `flipX=0x800`, `flipY=0x1000`, `invert=0x100`, `maskMode 0..3`) render via per-frame luminance compositing (`(alpha + bias) * gain`, falling back to crossfade if canvas readback is unavailable). Five-table AMP palettes compose channel tables 1–3 through master table 0 (`build_luts.py`), applied per layer via `(4,172)` `SetEffctMode` (`effct` background vs character) and TOD `b%04d%d%d` / `evening`/`night`/`indoor` auto-palettes (`scene-vfx.ts`).
 
-Additional static corroboration from the Android port (documentation only;
-no new player behavior):
+Additional proven runtime behaviors wired in the player:
 
-- `(4,193)` SetMovie `[stem, progressFlag]`: appends a quality suffix; also treated as a statement-anchoring boundary in `tools/bnr_anchor.py` so post-movie waits (e.g. `1013` `mv08 -> Wait(240) -> mv09`) do not clamp backwards ahead of the film.
-  tracked flags >= 200 are recorded at completion; tracked clips may be
-  skipped only after they have been seen, and untracked clips may also be
-  skipped (`scene_movie.cpp`, citing native
-  `0x433838..0x433855`). `mvNN` alone does not establish that flag.
-- `(4,135)` K waits for input/automatic advance; `(4,136)` SetDemoMode
-  takes `[mode,ticks]`; `(4,233)/(4,234)` hide/show novel text with
-  `[ticks,wait]`; `(4,236)` Wait2 takes four arguments. See Android
-  `scene_controls.cpp` and `scene_novel.cpp`; timing remains unimplemented.
-- `(4,195)` StartTimer resets a clock origin; `(4,204)` GetTimer returns
-  elapsed ticks; `(4,207)` runEX requests a redraw and yields a frame
-  (Android `scene_controls.cpp`, citing native `0x455db0`). The current VM
-  does not implement these timer/redraw semantics.
+- `(4,193)` SetMovie `[stem, progressFlag]`: uses `movieQuality` (`0/1/2` → `mvNN0/1/2`, `wa2web.movieQuality`) and matching `.vtt` subtitles; tracked flags >= 200 are recorded at completion and gate Skip (`scene_movie.cpp:15-20`) plus Extras → **Movies**.
+- `(4,135)` K waits for input/advance; `(4,136)` SetDemoMode auto-advances demo segments; `(4,233)/(4,234)` NB/NBR hide/show novel text with timed opacity fade; `(4,236)` Wait2 records `[frames, rel, uninterruptible, readable]` (`scene_controls.cpp`, `scene_novel.cpp`).
+- `(4,195)` StartTimer resets a clock origin; `(4,204)` GetTimer returns elapsed ticks; `(4,207)` runEX requests a redraw and yields a frame (`scene_controls.cpp`). `LoadBmp` uses positional folder and independence arguments; independent BMPs mount in `.reader > .stage-bmp-space-fg` (`z: 68`) outside `.stage` isolation, and `(4,177)` `LoadBmpAnime` plays `.ani` `INAS` spritesheets at 60 Hz.
 
 These are high-confidence descriptions of the cited implementations, not
 newly emitted playback decodes. Other table entries need per-handler reading.
@@ -812,16 +810,16 @@ settled state.
 
 Chroma uses the native selectors and load-time background/character scopes;
 existing backdrops retain the value used for their cue, while standing
-sprites follow character-style invalidation. For backdrop, grp, and standing
-sprite images, the CSS filter chain is chroma → AMP LUT → scene tint. The SVG
-color-matrix rendering uses the native coefficients; separate native integer
-truncation and browser filter quantization can differ by up to two channel
-levels. The scene tint also multiplies world BMPs and environment weather.
-Foreground BMPs and weather omit this tint. The single weather canvas
-still approximates native depth ordering. AMP scope for BMPs and weather
-and chroma/colour reconstruction after a save load across script boundaries
-remain open. When older data has no chroma records, the reader
-leaves art at full chroma. See `web/src/ui/scene-vfx.ts`,
+sprites follow character-style invalidation. For backdrop and grp images,
+the CSS filter chain is `chroma -> effct(background) -> SceneColour`; for
+standing sprites it is `chroma -> autoCharacter (TOD/bXXXXTV) -> effct(character) -> SceneColour`,
+and foreground `independent` BMPs sit outside `.stage` so they remain ungraded.
+The SVG color-matrix rendering uses the native coefficients; separate native
+integer truncation and browser filter quantization can differ by up to two
+channel levels. Weather uses `flag2` (`0/1/2`) layer z-ordering and `mode=0`
+`雨640x360.ani` (`manifest.animations`) when extracted, plus gradual particle
+retire on `(4,175)` forward stops. When older data has no new records, the
+reader keeps legacy full-colour/default playback cleanly. See `web/src/ui/scene-vfx.ts`,
 `web/src/ui/scene-vfx.test.ts`, and `web/src/ui/reader.ts`.
 
 Split-script EroMode statements after the final line label are reference-only (`hypothesis`): the generic tail clamp cannot establish a playback boundary. In `2504_2`, the last label is stmt 716 at `0x7a98` (token 1050), while the exit is stmt 721 at `0x7b68`; applying it at the clamped label would end the filter early.

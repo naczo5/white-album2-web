@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  advanceInasPlayer,
   applyBmpRecord,
   bmpActionDelayMs,
   bmpActionsAt,
   bmpFadeMs,
   bmpGeometry,
   bmpStylePlan,
+  createInasPlayer,
   resolveBmpBase,
   SCRIPT_FRAME_MS,
   type BmpLayer,
   type BmpRec,
 } from "./bmp";
+import type { InasAnimation } from "../engine/types";
 
 function rec(partial: Partial<BmpRec> & { ev: number }): BmpRec {
   return { conf: "high", ...partial } as BmpRec;
@@ -126,5 +129,27 @@ describe("BMP overlay timeline", () => {
     expect(bmpActionDelayMs(rec({ ev: 1, wait: 60 }))).toBe(1000);
     expect(bmpActionDelayMs(rec({ ev: 1, wait: 99_999 }))).toBe(10_000);
     expect(bmpActionDelayMs(rec({ ev: 1 }))).toBe(0);
+  });
+
+  it("handles SetBmpZoom2 0..100 scale, LoadBmpAnime, and INAS clip loops", () => {
+    const state = new Map<number, BmpLayer>();
+    applyBmpRecord(state, rec({ ev: 1, bmpAnime: { id: 4, file: "rain.ani", folder: "sub", z: 255, independent: true } }));
+    applyBmpRecord(state, rec({ ev: 1, bmpScale: { id: 4, x: 100, y: 200, scale: 25 } }));
+    const layer = state.get(4)!;
+    expect(layer).toMatchObject({ anime: true, folder: "sub", z: 255, independent: true, scale: 25 });
+
+    const anim: InasAnimation = {
+      rate: 60,
+      textures: ["tex0.tga"],
+      frames: [[[0, 0, 0, 16, 16, 0, 0]], [[0, 16, 0, 16, 16, 0, 0]]],
+      clips: [[[2, 1, 0], [1, 0, 1], [1, 1, 1], [3, 0, 0], [0, 0, 0]]],
+    };
+    let p = createInasPlayer();
+    p = advanceInasPlayer(p, anim, 60);
+    expect(p.frame).toBe(0);
+    p = advanceInasPlayer(p, anim, 60);
+    expect(p.frame).toBe(1);
+    p = advanceInasPlayer(p, anim, 60);
+    expect(p.frame).toBe(0); // repeated via op=2 arg=1 -> 2 total iterations before wrapping op=0
   });
 });

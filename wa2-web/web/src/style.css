@@ -2055,17 +2055,26 @@ ruby rt {
   cursor: default;
 }
 
+.extras-movie-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 230;
+  background: #000;
+  overflow: hidden;
+}
+
+.extras-movie-overlay.movie-idle .movie-hud,
+.reader.movie-idle .movie-hud {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .movie-layer[hidden] {
   display: none;
 }
 
 .reader.movie-mode {
   --reader-cursor: none;
-}
-
-.reader.movie-idle .movie-hud {
-  opacity: 0;
-  pointer-events: none;
 }
 
 /* Movie mode keeps only the movie: top HUD, dialogue plate, hint and the

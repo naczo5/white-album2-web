@@ -716,7 +716,7 @@ def test_decode_weather_set2_229_and_change2_230():
     assert w2 == {"sy": 12, "index": 0, "turb": 8}
 
 
-def test_decode_shake_150_types_1_and_9_only():
+def test_decode_shake_150_all_proven_types_231_and_151_stop():
     recs = _decode_syn(pushes(9, 32, 30, 2, 32) + [4, 150])
     shake = [r for r in recs if "shake" in r]
     assert len(shake) == 1
@@ -725,9 +725,25 @@ def test_decode_shake_150_types_1_and_9_only():
     recs = _decode_syn(pushes(1, 16, 20, 2, 32) + [4, 150])
     assert [r for r in recs if "shake" in r][0]["shake"]["type"] == 1
 
-    # 0/12/13 share (4,150) but are not the proven shake shape.
-    for typ in (0, 12, 13):
-        recs = _decode_syn(pushes(typ, 32, 30, 2, 32) + [4, 150])
+    # All 7 statically proven types decode cleanly; speed is preserved where used.
+    for typ in (0, 2, 12, 13, 15):
+        recs = _decode_syn(pushes(typ, 32, 30, 2, 64) + [4, 150])
+        got = [r for r in recs if "shake" in r]
+        assert len(got) == 1 and got[0]["shake"]["type"] == typ
+        if typ in (0, 12, 13, 15):
+            assert got[0]["shake"]["speed"] == 64
+
+    # Scopes 0x100 (dialogue) and 0x200 (both) encode into the high bits of mode.
+    recs = _decode_syn(pushes(0x200 | 9, 5, 30, 2, 32, 1) + [4, 231])
+    assert [r for r in recs if "shake" in r][0]["shake"] == {
+        "type": 9, "strength": 5, "frames": 30,
+        "direction": 2, "speed": 32, "scope": 0x200, "wait": True,
+    }
+    assert _decode_syn([4, 151]) == [{"ev": 0, "shakeStop": True, "conf": "high"}]
+
+    # Unimplemented types or scopes stay gated.
+    for bad in (3, 7, 99, 0x300 | 1):
+        recs = _decode_syn(pushes(bad, 32, 30, 2, 32) + [4, 150])
         assert not [r for r in recs if "shake" in r]
 
 
@@ -1132,3 +1148,104 @@ def test_corpus_1013_movie_wait_boundaries_and_2001_bg_async(monkeypatch):
     # 2010: uninterruptible Wait(frames, 0, 1) preserves waitUninterruptible.
     r2010 = decode_bnr.decode_script(data, "2010")
     assert any(r.get("waitUninterruptible") is True for r in r2010)
+
+
+def test_decode_effct_camera_mask_anime_voice_and_modes(monkeypatch):
+    import decode_bnr
+    from extract_assets import convert_inas_ani
+
+    # SetEffctMode (4,172) resolves string token + selector 0..2
+    assert decode_bnr.presentation_records([3, 0, 5, 3, 2, 4, 172], 4, ["sepia.AMP"]) == [
+        {"ev": 4, "effct": {"file": "sepia", "selector": 2}, "conf": "high"},
+    ]
+    assert decode_bnr.presentation_records([3, 0, 5, 3, 0, 4, 172], 5, [""]) == [
+        {"ev": 5, "effct": {"file": "", "selector": 0}, "conf": "high"},
+    ]
+
+    # Dynamic background camera S(210), Z(211), WSZ(213), StopSZR(214)
+    f15 = struct.unpack("<I", struct.pack("<f", 1.5))[0]
+    assert decode_bnr.presentation_records(pushes(-100, 50, 2500, 2, 0) + [4, 210], 7) == [
+        {"ev": 7, "bgCam": {"kind": "pan", "x": -100, "y": 50, "frames": 2500, "easing": 2}, "conf": "high"},
+    ]
+    assert decode_bnr.presentation_records(
+        [5, 4, f15, 5, 4, f15] + pushes(120, 3, 640, 360, 0) + [4, 211], 8,
+    ) == [
+        {"ev": 8, "bgCam": {"kind": "zoom", "scaleX": 1.5, "scaleY": 1.5,
+                            "frames": 120, "easing": 3, "px": 640, "py": 360},
+         "conf": "high"},
+    ]
+    assert decode_bnr.presentation_records([4, 213], 9) == [
+        {"ev": 9, "bgCamWait": True, "conf": "high"},
+    ]
+    assert decode_bnr.presentation_records(pushes(1, 100) + [4, 214], 10) == [
+        {"ev": 10, "bgCamStop": {"paused": True, "frames": 100}, "conf": "high"},
+    ]
+
+    # Mask wipe (128+30 + invert 0x100 = 414) + zoom (12) + slide (17) + maskMode
+    row_mask = _img_row(_decode_syn(pushes(128 + 30 + 0x100, 1060, 0, 120, 2, 0, 0) + [4, 146]))
+    assert row_mask["effect"] == 414
+    assert row_mask["maskMode"] == 2
+    row_zoom = _img_row(_decode_syn(pushes(12, 1006, 0, 30, 0, 0, 0) + [4, 146]))
+    assert row_zoom["effect"] == 12
+    assert "maskMode" not in row_zoom
+
+    # LoadBmpAnime (4,177) and SetBmpZoom2 0..100 range
+    assert decode_bnr.bmp_records(
+        [5, 3, 2, 3, 0, 5, 3, 10, 3, 1, 5, 3, 256, 3, 2, 5, 3, 1, 4, 177],
+        ["page_01.ani", "", "grp"], 11,
+    ) == [
+        {"ev": 11, "bmpAnime": {"id": 2, "file": "page_01.ani", "z": 10,
+                                "independent": True, "folder": "grp"}, "conf": "high"},
+    ]
+    assert decode_bnr.bmp_records(pushes(0, 640, 360, 40) + [4, 191], None, 11) == [
+        {"ev": 11, "bmpScale": {"id": 0, "x": 640, "y": 360, "scale": 40}, "conf": "high"},
+    ]
+
+    # Extended voice channels VX/VW/VS/VXV & ChangeWeather priority delta
+    assert decode_bnr.presentation_records(
+        pushes(2, 8000, -1, 200, 1, 1) + [4, 139], 12, base_script="1002",
+    ) == [
+        {"ev": 12, "vx": {"ch": 1, "sp": 2, "key": "1002_8000", "vol": 200, "loop": True}, "conf": "high"},
+    ]
+    assert decode_bnr.presentation_records(pushes(1, 1) + [4, 140], 13) == [
+        {"ev": 13, "vw": {"ch": 1, "interruptible": True}, "conf": "high"},
+    ]
+    assert decode_bnr.presentation_records(pushes(60, 1) + [4, 141], 14) == [
+        {"ev": 14, "vs": {"ch": 1, "fadeMs": 1000}, "conf": "high"},
+    ]
+    assert decode_bnr.presentation_records(pushes(128, 30, 0) + [4, 235], 15) == [
+        {"ev": 15, "vxv": {"ch": 0, "vol": 128, "fadeMs": 500}, "conf": "high"},
+    ]
+    assert decode_bnr.presentation_records(pushes(-1000, -1000, -1000, 2, -1000) + [4, 174], 16) == [
+        {"ev": 16, "weather": {"flag2": 2}, "conf": "high"},
+    ]
+
+    # NB/NBR, Wait2, SetDemoMode, K
+    assert decode_bnr.mode_records(pushes(30, 1) + [4, 233], 17) == [
+        {"ev": 17, "novelHide": {"hide": True, "frames": 30, "wait": True}, "conf": "high"},
+    ]
+    assert decode_bnr.mode_records(pushes(15, 0) + [4, 234], 17) == [
+        {"ev": 17, "novelHide": {"hide": False, "frames": 15}, "conf": "high"},
+    ]
+    assert decode_bnr.mode_records(pushes(660, 0, 0, 1) + [4, 236], 18) == [
+        {"ev": 18, "wait": 660, "waitReadable": True, "conf": "high"},
+    ]
+    assert decode_bnr.mode_records(pushes(1, 0) + [4, 136], 19) == [
+        {"ev": 19, "demoMode": {"mode": 1, "ticks": 0}, "conf": "high"},
+    ]
+    assert decode_bnr.mode_records([4, 135], 20) == [
+        {"ev": 20, "waitKey": True, "conf": "high"},
+    ]
+
+    # INAS .ani parser round-trip
+    header = b"INAS" + b"\x00" * 12 + b"\x01\x00\x00\x00" + struct.pack("<IIII", 60, 1, 1, 1)
+    frame_hdr = b"\x01\x80\x80\x80" + b"\x00" * 16 + struct.pack("<I", 1)
+    piece = b"\x01\x80\x80\x80" + b"\x00" + b"\x00" * 19 + struct.pack("<hhhhhh", 0, 0, 32, 16, 4, 8) + b"\x00" * 4
+    clip = struct.pack("<II", 1, 1) + struct.pack("<HHHH", 1, 0, 0, 5) + struct.pack("<HHHH", 0, 0, 0, 0)
+    ani = convert_inas_ani(header + frame_hdr + piece + clip + b"rain.tga\x00", "rain.ani")
+    assert ani == {
+        "rate": 60,
+        "textures": ["rain.tga"],
+        "frames": [[[0, 0, 0, 32, 16, 4, 8]]],
+        "clips": [[[1, 0, 5], [0, 0, 0]]],
+    }
