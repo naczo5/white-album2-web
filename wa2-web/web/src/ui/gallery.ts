@@ -41,7 +41,8 @@ export const MOVIE_SLOTS: readonly MovieSlot[] = [
 export function movieUnlocked(movie: MovieSlot, profile: SysProfile | null): boolean {
   if (!profile) return false;
   const movies = profile.movies ?? [];
-  if (movies.includes(movie.slot) || movies.includes(movie.flag)) return true;
+  // Legacy Sys.sav profiles used movies[0] for slot 80 rather than movie flag 200.
+  if ((movie.slot > 0 && movies.includes(movie.slot)) || movies.includes(movie.flag)) return true;
   const gameFlag = profile.gameFlags?.[String(movie.flag)];
   return typeof gameFlag === "number" && gameFlag !== 0;
 }

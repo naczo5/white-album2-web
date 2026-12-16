@@ -260,6 +260,22 @@ function spaceFor(stage: HTMLElement, independent = false): HTMLElement {
 
 type BmpEl = HTMLImageElement | HTMLCanvasElement;
 
+/** Clone a BMP layer node for a departing world fade, copying canvas pixels
+ * because `cloneNode(false)` leaves cloned `<canvas>` bitmaps empty (M1). */
+function cloneWorldLayerNode(image: BmpEl): BmpEl {
+  const clone = image.cloneNode(false) as BmpEl;
+  if (typeof HTMLCanvasElement !== "undefined" && image instanceof HTMLCanvasElement && clone instanceof HTMLCanvasElement) {
+    clone.width = image.width;
+    clone.height = image.height;
+    try {
+      clone.getContext("2d")?.drawImage(image, 0, 0);
+    } catch {
+      // Zero-sized or mock canvas without 2d drawImage support.
+    }
+  }
+  return clone;
+}
+
 interface AnimeRuntime {
   spec: InasAnimation;
   canvas: HTMLCanvasElement;
@@ -593,7 +609,7 @@ export function paintBmpPhase(
           if (layer.independent !== false) continue;
           const image = elFor(stage, layer.id);
           if (!image) continue;
-          const outgoing = image.cloneNode(false) as BmpEl;
+          const outgoing = cloneWorldLayerNode(image);
           outgoing.classList.add("stage-bmp-retiring");
           outgoing.removeAttribute("data-id");
           outgoing.style.opacity = window.getComputedStyle(image).opacity;
@@ -679,7 +695,7 @@ export function paintBmp(
             if (layer.independent !== false) continue;
             const image = elFor(stage, layer.id);
             if (!image) continue;
-            const outgoing = image.cloneNode(false) as BmpEl;
+            const outgoing = cloneWorldLayerNode(image);
             outgoing.classList.add("stage-bmp-retiring");
             outgoing.removeAttribute("data-id");
             outgoing.style.opacity = window.getComputedStyle(image).opacity;

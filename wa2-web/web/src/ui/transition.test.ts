@@ -49,6 +49,7 @@ import {
   renderReader,
   resetAudioCursors,
   resetPaintState,
+  resumeAudio,
   setBgmLookup,
   setBnrLookup,
   setLuts,
@@ -58,6 +59,8 @@ import {
   setVoiceLookup,
   setVoiceVolLookup,
   stepForward,
+  stopSceneAudio,
+  suspendAudio,
   type ReaderHooks,
 } from "./reader";
 import {
@@ -368,7 +371,14 @@ class FakeElement {
 
   get className(): string { return this.classList.toString(); }
   set className(v: string) { this.classList = new FakeClassList(v); }
-  get isConnected(): boolean { return true; }
+  get isConnected(): boolean {
+    let p: FakeElement | null = this;
+    while (p) {
+      if (p.tagName === "BODY" || p.id === "root") return true;
+      p = p.parentElement;
+    }
+    return false;
+  }
   get firstElementChild(): FakeElement | null { return this.children[0] ?? null; }
   get currentSrc(): string { return this._src; }
   get src(): string { return this._src; }
@@ -590,6 +600,7 @@ interface ReaderTestEnv {
   voiceAudio: FakeElement;
   createdAudios: FakeElement[];
   createdImages: FakeElement[];
+  createdCanvases: FakeElement[];
   createdSvgs: FakeElement[];
   save: SaveData;
   hooks: ReaderHooks;
@@ -613,6 +624,7 @@ async function setupReaderEnv(opts: {
   voiceLookup?: (script: string, ev: number) => string | number | null | undefined;
   voiceVolLookup?: (script: string, ev: number) => number | undefined;
   fetchImpl?: typeof fetch;
+  canvasContextFactory?: (el: FakeElement) => unknown;
   settings?: Partial<ReaderHooks["settings"]>;
   start?: { script: string; event: number };
 }): Promise<ReaderTestEnv> {
@@ -626,6 +638,7 @@ async function setupReaderEnv(opts: {
   const voiceAudio = new FakeElement("audio", "voice");
   const createdAudios: FakeElement[] = [];
   const createdImages: FakeElement[] = [];
+  const createdCanvases: FakeElement[] = [];
   const createdSvgs: FakeElement[] = [];
   const root = buildReaderRoot();
   body.appendChild(root);
@@ -655,8 +668,15 @@ async function setupReaderEnv(opts: {
     removeEventListener: vi.fn(),
     createElement: (tag: string) => {
       const el = new FakeElement(tag);
-      if (tag.toLowerCase() === "audio") createdAudios.push(el);
-      if (tag.toLowerCase() === "img") createdImages.push(el);
+      const low = tag.toLowerCase();
+      if (low === "audio") createdAudios.push(el);
+      if (low === "img") createdImages.push(el);
+      if (low === "canvas") {
+        createdCanvases.push(el);
+        if (opts.canvasContextFactory) {
+          el.getContext = vi.fn(() => opts.canvasContextFactory!(el)) as unknown as typeof el.getContext;
+        }
+      }
       return el;
     },
     createElementNS: (_ns: string, tag: string) => {
@@ -773,6 +793,7 @@ async function setupReaderEnv(opts: {
     voiceAudio,
     createdAudios,
     createdImages,
+    createdCanvases,
     createdSvgs,
     save,
     hooks,
@@ -1490,5 +1511,452 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
       subtitleUrl: "assets/subs/mv012.vtt",
       volume: 0.4,
     });
+  });
+
+  it("re-queries live stage-bg after zoom cancellation (H1) and settles multi-phase VFX/cam (H2)", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1020",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Line zero" },
+          { t: "narrate", text: "Zoom line" },
+          { t: "narrate", text: "Second change" },
+        ],
+      }],
+      bnr: {
+        "1020": [
+          { ev: 0, layer: "bak", stems: ["000100"], conf: "high" },
+          { ev: 1, layer: "bak", stems: ["000200"], fadeMs: 300, effect: 11, conf: "high" },
+          { ev: 2, wait: 12, conf: "high" },
+          { ev: 2, effct: { file: "sepia", selector: 0 }, conf: "high" },
+          { ev: 2, bgCam: { kind: "pan", x: 140, y: 0, frames: 4, easing: 0 }, conf: "high" },
+        ],
+      },
+      manifest: {
+        images: {
+          "b000100.tga": "bg/b000100.png",
+          "b000200.tga": "bg/b000200.png",
+          "b000300.tga": "bg/b000300.png",
+        },
+      },
+      luts: { sepia: true },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+    const img0 = env.createdImages.find((im) => im.src === "assets/bg/b000100.png")!;
+    img0.complete = true;
+    img0.naturalWidth = 1280;
+    img0.naturalHeight = 720;
+    img0.onload?.();
+
+    // Advance to ev 1 (effect 11 zoom): starts zoom effect keeping outgoing img0 as retired layer.
+    stepForward(env.hooks);
+    const img1 = env.createdImages.find((im) => im.src === "assets/bg/b000200.png")!;
+    img1.complete = true;
+    img1.naturalWidth = 1280;
+    img1.naturalHeight = 720;
+    img1.onload?.();
+    vi.advanceTimersByTime(60);
+
+    // Replace manifest image for b000200 -> simulate another backdrop cue on ev 2 after rewind/pause!
+    // First test pauseReader during Wait phase of ev 2 settles phase 1 effct + bgCam (H2).
+    stepForward(env.hooks);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+    pauseReader();
+    env.render();
+    const stageBgAfterPause = env.root.querySelector("#stage > img.stage-bg[data-active=\"1\"]")!;
+    expect(stageBgAfterPause.style.filter).toContain("wa2lut-sepia");
+    expect(stageBgAfterPause.style.transform).toContain("translate(-");
+
+    // Re-test H1 directly: rapid second backdrop load while zoom effect on b000100/b000200 is live.
+    env.save.position = { script: "1020", event: 0 };
+    env.hooks.router = new Router([
+      {
+        script: "1020",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Line zero" },
+          { t: "narrate", text: "Mid zoom" },
+          { t: "image", file: "b000300.tga", layer: "bak" },
+          { t: "narrate", text: "Third bg" },
+        ],
+      },
+    ], { version: 1, nodes: [] });
+    setScenarioLookup((s) => env.hooks.router.scripts.get(s));
+    const h1Bnr: Record<string, BnrRec[]> = {
+      "1020": [
+        { ev: 0, layer: "bak", stems: ["000100"], conf: "high" },
+        { ev: 1, layer: "bak", stems: ["000200"], fadeMs: 300, effect: 11, conf: "high" },
+        { ev: 3, layer: "bak", stems: ["000300"], fadeMs: 300, conf: "high" },
+      ],
+    };
+    setBnrLookup((s) => h1Bnr[s], 2);
+    resetPaintState();
+    env.render();
+    const h0 = env.createdImages.filter((im) => im.src === "assets/bg/b000100.png").pop()!;
+    h0.complete = true; h0.naturalWidth = 1280; h0.naturalHeight = 720; h0.onload?.();
+    stepForward(env.hooks);
+    const h1 = env.createdImages.filter((im) => im.src === "assets/bg/b000200.png").pop()!;
+    h1.complete = true; h1.naturalWidth = 1280; h1.naturalHeight = 720; h1.onload?.();
+    // Click to settle mid-zoom or advance to ev 3 -> triggers cancelLayerEffect("bg") inside paintBackdrop.
+    stepForward(env.hooks);
+    stepForward(env.hooks);
+    const h2 = env.createdImages.filter((im) => im.src === "assets/bg/b000300.png").pop()!;
+    expect(h2.isConnected).toBe(true);
+    h2.complete = true; h2.naturalWidth = 1280; h2.naturalHeight = 720; h2.onload?.();
+    expect(h2.dataset.active).toBe("1");
+  });
+
+  it("handles ch0 voice reset (H3), VW(0) waiting on dialogue (H4), Skip VX (M9), packed VXV ramp (M10), suspended loop (M11), and unvoiced gain preservation (M12)", async () => {
+    let resolveCh1Vpk!: (res: Response) => void;
+    let resolveCh2Vpk!: (res: Response) => void;
+    let resolveCh0Vpk!: (res: Response) => void;
+    const ch1Buf = new ArrayBuffer(12);
+    const ch2Buf = new ArrayBuffer(12);
+    const ch0Buf = new ArrayBuffer(12);
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1021",
+        tokens: 6,
+        warnings: [],
+        events: [
+          { t: "say", speaker: "S", text: "Dialogue line on ch0" },
+          { t: "narrate", text: "Unvoiced narration keeping ch0 gain (M12)" },
+          { t: "say", speaker: "K", text: "Voice for VW0 (H4)" },
+          { t: "narrate", text: "After VW0" },
+          { t: "narrate", text: "Skip VX + uninterruptible VW (M9)" },
+          { t: "narrate", text: "Packed VXV ramp & suspend loop (M10/M11)" },
+        ],
+      }],
+      bnr: {
+        "1021": [
+          { ev: 3, vw: { ch: 0, interruptible: false }, conf: "high" },
+          { ev: 4, vx: { ch: 1, key: "speech_skip", vol: 255, loop: false, sp: 0 }, conf: "high" },
+          { ev: 4, vw: { ch: 1, interruptible: false }, conf: "high" },
+          { ev: 5, vx: { ch: 1, key: "packed_vxv", vol: 255, loop: false, sp: 0 }, conf: "high" },
+          { ev: 5, vxv: { ch: 1, vol: 64, fadeMs: 300 }, conf: "high" },
+          { ev: 5, vx: { ch: 2, key: "packed_loop", vol: 255, loop: true, sp: 0 }, conf: "high" },
+        ],
+      },
+      manifest: {
+        voices: {
+          "0000": "voice/ev0.ogg",
+          "0002": "voice/ev2.ogg",
+          "0099": "voice/packed.vpk#0-8",
+          "speech_skip": "voice/speech.ogg",
+          "packed_vxv": "voice/vxv.vpk#0-8",
+          "packed_loop": "voice/loop.vpk#0-8",
+        },
+      },
+      voiceLookup: (sc, ev) => (sc === "1099" ? "0099" : sc === "1021" ? (ev === 0 ? "0000" : ev === 2 ? "0002" : null) : null),
+      voiceVolLookup: (_sc, ev) => (ev === 0 ? 128 : undefined),
+      fetchImpl: (input) => {
+        const u = String(input);
+        if (u.includes("vxv.vpk")) {
+          return new Promise((r) => {
+            resolveCh1Vpk = () => r({ ok: true, status: 200, arrayBuffer: async () => ch1Buf } as Response);
+          });
+        }
+        if (u.includes("loop.vpk")) {
+          return new Promise((r) => {
+            resolveCh2Vpk = () => r({ ok: true, status: 200, arrayBuffer: async () => ch2Buf } as Response);
+          });
+        }
+        return new Promise((r) => {
+          resolveCh0Vpk = () => r({ ok: true, status: 200, arrayBuffer: async () => ch0Buf } as Response);
+        });
+      },
+      settings: { voiceVol: 1 },
+    });
+    activeCleanup = env.cleanup;
+
+    // Ev 0: voice plays attenuated at 128/256 = 0.5 gain. Advance to unvoiced ev 1 -> gain preserved (M12)!
+    env.render();
+    expect(env.voiceAudio.dataset.cur).toBe("assets/voice/ev0.ogg");
+    expect(env.voiceAudio.dataset.vol).toBe("0.5");
+    stepForward(env.hooks);
+    expect(env.hooks.save.position.event).toBe(1);
+    expect(env.voiceAudio.dataset.cur).toBe("assets/voice/ev0.ogg");
+    expect(env.voiceAudio.dataset.vol).toBe("0.5");
+
+    // Test H3: resetAudioCursors stops playing ch0 AND invalidates pending packed ch0 resolution.
+    resetAudioCursors();
+    expect(env.voiceAudio.paused).toBe(true);
+    expect(env.voiceAudio.src).toBe("");
+    expect(isVoiceChannelActive(0)).toBe(false);
+
+    // Ev 2 starts dialogue voice ch0 -> manual step to ev 3 hits VW(0) and waits (H4)!
+    env.save.position = { script: "1021", event: 2 };
+    env.render();
+    expect(isVoiceChannelActive(0)).toBe(true);
+    stepForward(env.hooks);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+    expect(isVoiceChannelActive(0)).toBe(true);
+    env.voiceAudio.onended?.();
+    expect(isVoiceChannelActive(0)).toBe(false);
+    expect(env.root.querySelector("#textbox")!.innerHTML).toContain("After VW0");
+
+    // Ev 4 under Skip: loop:false VX + uninterruptible VW(1) skips speech instead of starting/blocking (M9)!
+    env.hooks.skip.active = true;
+    const audiosBeforeM9 = env.createdAudios.length;
+    stepForward(env.hooks);
+    expect(env.root.querySelector("#textbox")!.innerHTML).toContain("Skip VX + uninterruptible VW");
+    expect(env.createdAudios.length).toBe(audiosBeforeM9);
+
+    // Ev 5 without Skip: packed VX ch1 gets pending VXV(64, 300ms) -> ramps from 1 to 64/255 on resolve (M10),
+    // AND packed loop ch2 resolves while suspended -> defers playback until resumeAudio() (M11)!
+    env.hooks.skip.active = false;
+    stepForward(env.hooks);
+    expect(resolveCh1Vpk).toBeTruthy();
+    expect(resolveCh2Vpk).toBeTruthy();
+    resolveCh1Vpk({ ok: true, status: 206, arrayBuffer: async () => ch1Buf } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    const ch1Audio = env.createdAudios.find((a) => a.dataset.vch === "1")!;
+    expect(ch1Audio).toBeTruthy();
+    expect(Number(ch1Audio.dataset.vol)).toBeCloseTo(1, 5);
+    expect(Number(ch1Audio.dataset.fadeTarget)).toBeCloseTo(64 / 255, 4);
+    vi.advanceTimersByTime(320);
+    expect(Number(ch1Audio.dataset.vol)).toBeCloseTo(64 / 255, 3);
+
+    suspendAudio();
+    resolveCh2Vpk({ ok: true, status: 206, arrayBuffer: async () => ch2Buf } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    const ch2Audio = env.createdAudios.find((a) => a.dataset.vch === "2")!;
+    expect(ch2Audio.paused).toBe(true);
+    expect(ch2Audio.dataset.wasPlaying).toBe("1");
+    resumeAudio();
+    expect(ch2Audio.paused).toBe(false);
+
+    // Packed ch0 reset safety check (H3): quick-loading to an unvoiced destination
+    // while a packed ch0 voice is still resolving must not inherit old speech.
+    env.hooks.router = new Router([
+      {
+        script: "1099",
+        tokens: 1,
+        warnings: [],
+        events: [{ t: "say", speaker: "X", text: "Packed ch0" }],
+      },
+      {
+        script: "1100",
+        tokens: 1,
+        warnings: [],
+        events: [{ t: "narrate", text: "Unvoiced destination" }],
+      },
+    ], { version: 1, nodes: [] });
+    setScenarioLookup((s) => env.hooks.router.scripts.get(s));
+    env.save.position = { script: "1099", event: 0 };
+    env.hooks.settings.voiceVol = 1;
+    resetPaintState();
+    resetAudioCursors();
+    env.render();
+    // Advance past gateVoice's 5000ms wait timeout so playVoice itself awaits packed resolveAudioUrl on ch0.
+    vi.advanceTimersByTime(5100);
+    expect(isVoiceChannelActive(0)).toBe(true);
+    // Now quick-load to unvoiced "1100":0 while playVoice's packed ch0 fetch is still pending (H3).
+    env.save.position = { script: "1100", event: 0 };
+    resetPaintState();
+    resetAudioCursors();
+    env.render();
+    expect(env.voiceAudio.paused).toBe(true);
+    resolveCh0Vpk?.({ ok: true, status: 206, arrayBuffer: async () => ch0Buf } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.voiceAudio.paused).toBe(true);
+    expect(env.voiceAudio.src).toBe("");
+    expect(isVoiceChannelActive(0)).toBe(false);
+    stopSceneAudio();
+  });
+
+  it("preserves in-flight finite shakes across same-line renders (M4), distinguishes cleared/char-only effct (M8), paints final/timed/single-phase camera (M13-M15), and renders transformed+graded single-loop mask wipes (M6-M7)", async () => {
+    const ops: { ctx: unknown; op: string; args: unknown[] }[] = [];
+    const fakeMasks = new Map<string, { width: number; height: number; pixels: Uint8ClampedArray }>();
+    const OrigImage = globalThis.Image;
+    const createdMaskImgs: { src: string; complete: boolean; naturalWidth: number; naturalHeight: number; onload: (() => void) | null; onerror: (() => void) | null }[] = [];
+    class MockImage {
+      complete = false;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = "";
+      constructor() {
+        createdMaskImgs.push(this);
+      }
+      get src() { return this._src; }
+      set src(v: string) {
+        this._src = v;
+        if (fakeMasks.has(v)) {
+          this.complete = true;
+          this.naturalWidth = 640;
+          this.naturalHeight = 360;
+        }
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+    vi.stubGlobal("ImageData", class FakeImageData {
+      width: number;
+      height: number;
+      data: Uint8ClampedArray;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+        this.data = new Uint8ClampedArray(w * h * 4);
+      }
+    });
+    fakeMasks.set("assets/mask/f0001.png", { width: 4, height: 4, pixels: new Uint8ClampedArray(640 * 360 * 4).fill(128) });
+
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1030",
+        tokens: 7,
+        warnings: [],
+        events: [
+          { t: "filter", file: "legacy.amp" },
+          { t: "narrate", text: "Start char-only effct (M8)" },
+          { t: "narrate", text: "After clear effct + shake (M4/M8)" },
+          { t: "narrate", text: "Nonblocking 1-frame + multi-frame cam (M13)" },
+          { t: "narrate", text: "Timed wait with cam (M14)" },
+          { t: "narrate", text: "Single-phase pan + WSZ (M15)" },
+          { t: "narrate", text: "Masked wipe transform + cache dedup (M6/M7)" },
+        ],
+      }],
+      bnr: {
+        "1030": [
+          { ev: 1, layer: "bak", stems: ["000100"], conf: "high" },
+          { ev: 1, spr: { id: 1, stem: "set001100", pos: 1 }, conf: "high" },
+          { ev: 1, effct: { file: "sepia", selector: 2 }, conf: "high" },
+          { ev: 2, effct: { file: "", selector: 0 }, conf: "high" },
+          { ev: 2, wait: 10, conf: "high" },
+          { ev: 2, shake: { type: 12, strength: 20, frames: 8, direction: 1, speed: 4096 }, conf: "high" },
+          { ev: 3, bgCam: { kind: "pan", x: 180, y: 0, frames: 2, easing: 0 }, conf: "high" },
+          { ev: 3, bgCam: { kind: "zoom", scaleX: 1.25, scaleY: 1.25, frames: 1, easing: 0, px: 640, py: 360 }, conf: "high" },
+          { ev: 4, bgCam: { kind: "pan", x: 240, y: 0, frames: 6, easing: 0 }, wait: 60, conf: "high" },
+          { ev: 5, bgCam: { kind: "pan", x: 300, y: 0, frames: 4, easing: 0 }, bgCamWait: true, conf: "high" },
+          {
+            ev: 6,
+            layer: "bak",
+            stems: ["000200"],
+            fadeMs: 300,
+            effect: 129,
+            maskMode: 0,
+            bgTransform: { x: 40, y: 20, scaleX: 1.5, scaleY: 1.5, angle: 0 },
+            effct: { file: "sepia", selector: 0 },
+            conf: "high",
+          },
+        ],
+      },
+      manifest: {
+        images: {
+          "b000100.tga": "bg/b000100.png",
+          "b000200.tga": "bg/b000200.png",
+          "set001100.tga": "spr/set001100.png",
+          "f0001.bmp": "mask/f0001.png",
+        },
+      },
+      luts: { legacy: true, sepia: true },
+      canvasContextFactory: () => ({
+        fillStyle: "#000",
+        strokeStyle: "#000",
+        globalAlpha: 1,
+        lineWidth: 1,
+        save: (...args: unknown[]) => ops.push({ ctx: 0, op: "save", args }),
+        restore: (...args: unknown[]) => ops.push({ ctx: 0, op: "restore", args }),
+        setTransform: () => undefined,
+        clearRect: () => undefined,
+        beginPath: () => undefined,
+        moveTo: () => undefined,
+        lineTo: () => undefined,
+        stroke: () => undefined,
+        arc: () => undefined,
+        fill: () => undefined,
+        translate: (...args: unknown[]) => ops.push({ ctx: 0, op: "translate", args }),
+        scale: (...args: unknown[]) => ops.push({ ctx: 0, op: "scale", args }),
+        rotate: (...args: unknown[]) => ops.push({ ctx: 0, op: "rotate", args }),
+        fillRect: (...args: unknown[]) => ops.push({ ctx: 0, op: "fillRect", args }),
+        drawImage: (...args: unknown[]) => ops.push({ ctx: 0, op: "drawImage", args }),
+        getImageData: () => ({ data: new Uint8ClampedArray(640 * 360 * 4).fill(128) }),
+        createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: (...args: unknown[]) => ops.push({ ctx: 0, op: "putImageData", args }),
+      }),
+    });
+    activeCleanup = () => {
+      vi.stubGlobal("Image", OrigImage);
+      env.cleanup();
+    };
+
+    // Start at ev 1: char-only effct("sepia") must NOT leak txt "legacy" onto bg, while explicit clear drops all filters (M8).
+    env.save.position = { script: "1030", event: 1 };
+    env.render();
+    const bg1 = env.root.querySelector("#stage > img.stage-bg")!;
+    const spr1 = env.root.querySelector("#stage > img.stage-spr")!;
+    expect(bg1.style.filter).not.toContain("wa2lut-legacy");
+    expect(spr1.style.filter).toContain("wa2lut-sepia");
+    bg1.complete = true; bg1.naturalWidth = 1280; bg1.naturalHeight = 720; bg1.onload?.();
+
+    // Ev 2: explicit empty effct clears both layers; transition starts finite shake preserved across same-line renders (M4).
+    stepForward(env.hooks);
+    vi.advanceTimersByTime(200);
+    expect(env.root.querySelector("#stage")!.classList.contains("stage-shaking")).toBe(true);
+    env.render();
+    expect(env.root.querySelector("#stage")!.classList.contains("stage-shaking")).toBe(true);
+    expect(bg1.style.filter).not.toContain("wa2lut-legacy");
+    expect(bg1.style.filter).not.toContain("wa2lut-sepia");
+
+    // Finish finite shake then advance to ev 3 (nonblocking 1-frame zoom + 2-frame pan):
+    // 1-frame zoom finishes on tick 1 and paints scale(1.25, 1.25); tick 2 paints final pan x=180 (M13).
+    vi.advanceTimersByTime(300);
+    stepForward(env.hooks);
+    vi.advanceTimersByTime(20);
+    expect(bg1.style.transform).toContain("scale(1.25, 1.25)");
+    expect(bg1.style.transform).not.toContain("-14.0625%");
+    vi.advanceTimersByTime(20);
+    expect(bg1.style.transform).toContain("scale(1.25, 1.25)");
+    expect(bg1.style.transform).toContain("-14.0625%"); // -180 / 1280 * 100 = -14.0625%
+
+    // Ev 4: timed Wait(60) with pan (no WSZ): camera moves DURING the 1000ms wait before ev 4 finishes (M14),
+    // and Skip settling mid-tween via timer paints final x=240 pose (M13).
+    stepForward(env.hooks);
+    vi.advanceTimersByTime(60);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+    expect(bg1.style.transform).not.toContain("-14.0625%");
+    env.hooks.skip.active = true;
+    vi.advanceTimersByTime(20);
+    expect(bg1.style.transform).toContain("-18.75%"); // -240 / 1280 * 100 = -18.75%
+    env.hooks.skip.active = false;
+    vi.advanceTimersByTime(1000);
+    expect(env.root.querySelector("#textbox")!.innerHTML).toContain("Timed wait with cam");
+
+    // Ev 5: single-phase pan + WSZ while camera idle: transition stays hidden until 4-frame pan completes (M15).
+    stepForward(env.hooks);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+    vi.advanceTimersByTime(20);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+    vi.advanceTimersByTime(70);
+    expect(env.root.querySelector("#textbox")!.innerHTML).toContain("Single-phase pan + WSZ");
+
+    // Ev 6: cached mask wipe + transform + filter (M6 + M7).
+    stepForward(env.hooks);
+    const wipeTarget = env.createdImages.find((im) => im.src === "assets/bg/b000200.png")!;
+    wipeTarget.complete = true;
+    wipeTarget.naturalWidth = 1280;
+    wipeTarget.naturalHeight = 720;
+    wipeTarget.onload?.();
+
+    // Even if cached maskImg's onload ALSO fires after synchronous complete, only one wipe canvas/loop runs (M7).
+    const maskImg = createdMaskImgs[createdMaskImgs.length - 1]!;
+    expect(env.root.querySelectorAll("#stage > canvas.stage-wipe-canvas").length).toBe(1);
+    maskImg.onload?.();
+    expect(env.root.querySelectorAll("#stage > canvas.stage-wipe-canvas").length).toBe(1);
+
+    // Mask wipe canvas carries bg filter chain and draws transformed target (M6).
+    const wipeCanvas = env.root.querySelector("#stage > canvas.stage-wipe-canvas")!;
+    expect(wipeCanvas.style.filter).toContain("wa2lut-sepia");
+    expect(ops.some((o) => o.op === "scale" && o.args[0] === 1.5 && o.args[1] === 1.5)).toBe(true);
+    expect(ops.some((o) => o.op === "translate")).toBe(true);
+
+    // Quick parity confirmation that M5 slide 16 intentionally starts prevOpacity=0 per WA2.exe (0x40be53..0x40be62) / scene_background.cpp:141.
+    expect(evaluateBackgroundEffect(16, 0)?.prevOpacity).toBe(0);
   });
 });

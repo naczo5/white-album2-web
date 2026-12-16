@@ -27,6 +27,20 @@ export interface SceneEffctState {
   character: string;
   autoCharacter: string;
 }
+export interface SceneEffctTouched {
+  bg: boolean;
+  char: boolean;
+}
+
+function applyEffctTouched(
+  prev: SceneEffctTouched,
+  rec: NonNullable<SceneVfxRecord["effct"]>,
+): SceneEffctTouched {
+  return {
+    bg: prev.bg || rec.selector === 0 || rec.selector === 1,
+    char: prev.char || rec.selector === 0 || rec.selector === 2,
+  };
+}
 export interface CameraTweenState {
   from: [number, number];
   target: [number, number];
@@ -62,6 +76,9 @@ export interface SceneVfxPlayback {
   /** Per-layer .AMP palette state (effct + TOD auto character palette). */
   effctBase: SceneEffctState;
   effct: SceneEffctState;
+  /** Tracks whether SetEffctMode (4,172) explicitly set or cleared each layer. */
+  effctTouchedBase?: SceneEffctTouched;
+  effctTouched?: SceneEffctTouched;
   todBase: number;
   tod: number;
   /** Scene tint inherited at entry to cursor.script, retained for rewinds. */
@@ -461,6 +478,10 @@ export function reconcileSceneVfx(
       ? { ...previous.effctBase }
       : neutralSceneEffct();
     let effct = { ...effctBase };
+    const effctTouchedBase: SceneEffctTouched = sameScript && previous?.effctTouchedBase
+      ? { ...previous.effctTouchedBase }
+      : { bg: false, char: false };
+    let effctTouched: SceneEffctTouched = { ...effctTouchedBase };
     const todBase = sameScript && previous ? previous.todBase : 0;
     let tod = todBase;
     const cameraBase = sameScript && previous
@@ -470,7 +491,10 @@ export function reconcileSceneVfx(
     for (const { record } of orderedHighRecords(records)) {
       if (record.ev > event || !recordExecuted(ranges, record.ev, event)) continue;
       if (record.chroma) Object.assign(chroma, applyChroma(chroma, record.chroma));
-      if (record.effct) effct = applyEffct(effct, record.effct);
+      if (record.effct) {
+        effct = applyEffct(effct, record.effct);
+        effctTouched = applyEffctTouched(effctTouched, record.effct);
+      }
       if (record.tod !== undefined || (record.layer === "bak" && !record.bgReuse)) {
         const auto = resolveAutoPalette(record, tod, knownLuts);
         tod = auto.tod;
@@ -485,6 +509,7 @@ export function reconcileSceneVfx(
       : neutralSceneColour();
     return {
       cursor: { script, event }, chromaBase, chroma, effctBase, effct,
+      effctTouchedBase, effctTouched,
       todBase, tod, colourBase,
       colour: settledColourAt(records, event, ranges, colourBase),
       cameraBase, camera,
@@ -493,11 +518,17 @@ export function reconcileSceneVfx(
 
   const chromaBase = sameScript ? previous.chromaBase : { ...previous.chroma };
   const effctBase = sameScript ? previous.effctBase : { ...previous.effct };
+  const effctTouchedBase: SceneEffctTouched = sameScript && previous.effctTouchedBase
+    ? { ...previous.effctTouchedBase }
+    : (previous.effctTouched ? { ...previous.effctTouched } : { bg: false, char: false });
   const todBase = sameScript ? previous.todBase : previous.tod;
   const colourBase = sameScript ? copySceneColour(previous.colourBase) : copySceneColour(previous.colour);
   const cameraBase = sameScript ? copySceneCamera(previous.cameraBase) : copySceneCamera(previous.camera);
   let chroma = sameScript ? { ...previous.chroma } : { ...chromaBase };
   let effct = sameScript ? { ...previous.effct } : { ...effctBase };
+  let effctTouched: SceneEffctTouched = sameScript && previous.effctTouched
+    ? { ...previous.effctTouched }
+    : { ...effctTouchedBase };
   let tod = sameScript ? previous.tod : todBase;
   let colour = copySceneColour(previous.colour);
   let camera = copySceneCamera(previous.camera);
@@ -505,7 +536,10 @@ export function reconcileSceneVfx(
     if (record.ev > event || !recordExecuted(ranges, record.ev, event)) continue;
     if (sameScript && record.ev <= previous.cursor.event) continue;
     if (record.chroma) chroma = applyChroma(chroma, record.chroma);
-    if (record.effct) effct = applyEffct(effct, record.effct);
+    if (record.effct) {
+      effct = applyEffct(effct, record.effct);
+      effctTouched = applyEffctTouched(effctTouched, record.effct);
+    }
     if (record.tod !== undefined || (record.layer === "bak" && !record.bgReuse)) {
       const auto = resolveAutoPalette(record, tod, knownLuts);
       tod = auto.tod;
@@ -526,6 +560,7 @@ export function reconcileSceneVfx(
   if (skip && sceneCameraBusy(camera)) camera = settleSceneCamera(camera);
   return {
     cursor: { script, event }, chromaBase, chroma, effctBase, effct,
+    effctTouchedBase, effctTouched,
     todBase, tod, colourBase, colour, cameraBase, camera,
   };
 }
@@ -551,6 +586,11 @@ export function applySceneVfxPhase(
     : previous
       ? { ...previous.effct }
       : neutralSceneEffct();
+  const effctTouchedBase: SceneEffctTouched = sameScript && previous?.effctTouchedBase
+    ? { ...previous.effctTouchedBase }
+    : previous?.effctTouched
+      ? { ...previous.effctTouched }
+      : { bg: false, char: false };
   const todBase = sameScript && previous ? previous.todBase : previous ? previous.tod : 0;
   const colourBase = sameScript && previous
     ? copySceneColour(previous.colourBase)
@@ -564,13 +604,19 @@ export function applySceneVfxPhase(
       : neutralSceneCamera();
   let chroma = sameScript && previous ? { ...previous.chroma } : { ...chromaBase };
   let effct = sameScript && previous ? { ...previous.effct } : { ...effctBase };
+  let effctTouched: SceneEffctTouched = sameScript && previous?.effctTouched
+    ? { ...previous.effctTouched }
+    : { ...effctTouchedBase };
   let tod = sameScript && previous ? previous.tod : todBase;
   let colour = previous ? copySceneColour(previous.colour) : copySceneColour(colourBase);
   let camera = previous ? copySceneCamera(previous.camera) : copySceneCamera(cameraBase);
   for (const record of phaseRecs) {
     if (record.conf !== "high") continue;
     if (record.chroma) chroma = applyChroma(chroma, record.chroma);
-    if (record.effct) effct = applyEffct(effct, record.effct);
+    if (record.effct) {
+      effct = applyEffct(effct, record.effct);
+      effctTouched = applyEffctTouched(effctTouched, record.effct);
+    }
     if (record.tod !== undefined || (record.layer === "bak" && !record.bgReuse)) {
       const auto = resolveAutoPalette(record, tod, knownLuts);
       tod = auto.tod;
@@ -591,6 +637,7 @@ export function applySceneVfxPhase(
   if (skip && sceneCameraBusy(camera)) camera = settleSceneCamera(camera);
   return {
     cursor: { script, event }, chromaBase, chroma, effctBase, effct,
+    effctTouchedBase, effctTouched,
     todBase, tod, colourBase, colour, cameraBase, camera,
   };
 }

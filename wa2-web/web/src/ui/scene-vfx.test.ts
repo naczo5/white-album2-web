@@ -229,6 +229,27 @@ describe("per-layer .AMP palettes (effct) and TOD auto-palettes", () => {
     const autoOnly = resolveAutoPalette({ ev: 5, conf: "high", layer: "bak", stems: ["99990"] }, 2, known);
     expect(autoOnly).toEqual({ tod: 2, autoCharacter: "night" });
   });
+
+  it("tracks effctTouched across reconcileSceneVfx and applySceneVfxPhase for explicit clears and char-only updates (M8)", () => {
+    const records: SceneVfxRecord[] = [
+      { ev: 1, conf: "high", effct: { file: "sepia", selector: 2 } },
+      { ev: 2, conf: "high", effct: { file: "", selector: 0 } },
+    ];
+    const untouched = reconcileSceneVfx(null, "1001", 0, records);
+    expect(untouched.effctTouched).toEqual({ bg: false, char: false });
+
+    const charOnly = reconcileSceneVfx(untouched, "1001", 1, records);
+    expect(charOnly.effctTouched).toEqual({ bg: false, char: true });
+
+    const cleared = applySceneVfxPhase(charOnly, "1001", 2, [records[1]!]);
+    expect(cleared.effctTouched).toEqual({ bg: true, char: true });
+    expect(cleared.effct.background).toBe("");
+    expect(cleared.effct.character).toBe("");
+
+    // Seeking backwards resets effctTouched cleanly to base state.
+    const rewound = reconcileSceneVfx(cleared, "1001", 0, records);
+    expect(rewound.effctTouched).toEqual({ bg: false, char: false });
+  });
 });
 
 describe("dynamic 60 Hz camera S/Z/R/StopSZR", () => {

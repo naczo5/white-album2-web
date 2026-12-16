@@ -173,7 +173,8 @@ describe("Extras movie gallery unlock checks", () => {
     expect(first.flag).toBe(200);
     expect(movieUnlocked(first, profile({ gameFlags: { "200": 1 } }))).toBe(true);
     expect(movieUnlocked(first, profile({ gameFlags: { "200": 0 } }))).toBe(false);
-    expect(movieUnlocked(first, profile({ movies: [0] }))).toBe(true);
+    // Legacy movies[0] stored slot 80 rather than mv00 (flag 200 is authoritative).
+    expect(movieUnlocked(first, profile({ movies: [0] }))).toBe(false);
     const second = MOVIE_SLOTS.find((m) => m.flag === 201)!;
     expect(movieUnlocked(second, profile({ movies: [1] }))).toBe(true);
     expect(movieUnlocked(second, null)).toBe(false);

@@ -56,6 +56,8 @@ export interface TransitionPhase {
   waitsForColour?: boolean;
   /** True when `(4,213)` WSZ waits for active S/Z/R background camera motion. */
   waitsForCamera?: boolean;
+  /** True when `recs` starts camera motion and ends on `(4,213)` WSZ. */
+  startsWaitedCamera?: boolean;
   /** True when `(4,135)` K waits for key/click advance mid-sequence. */
   waitKey?: boolean;
 }
@@ -204,6 +206,7 @@ export function planTransitionPhases(
     const startsWaitedVoice = waitVoiceCh !== undefined && curRecs.some((r) =>
       r.vx && !r.vx.loop && r.vx.ch === waitVoiceCh,
     );
+    const startsWaitedCamera = !!opts?.waitsForCamera && curRecs.some((r) => !!r.bgCam);
     phases.push({
       cutoffIndex: curCutoff,
       recs: curRecs,
@@ -218,6 +221,7 @@ export function planTransitionPhases(
       ...(opts?.waitsForImage ? { waitsForImage: true } : {}),
       ...(opts?.waitsForColour ? { waitsForColour: true } : {}),
       ...(opts?.waitsForCamera ? { waitsForCamera: true } : {}),
+      ...(startsWaitedCamera ? { startsWaitedCamera: true } : {}),
       ...(opts?.waitKey ? { waitKey: true } : {}),
     });
     curRecs = [];

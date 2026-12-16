@@ -187,6 +187,9 @@ def filter_voicemap(vm: dict, alt_ir_dir: str, base_ir_dir: str,
                    if k not in dropped},
            "chars": {k: v for k, v in vm.get("chars", {}).items()
                      if k not in dropped}}
+    if "vols" in vm:
+        out["vols"] = {k: v for k, v in vm.get("vols", {}).items()
+                       if k not in dropped}
     return out, dropped
 
 
