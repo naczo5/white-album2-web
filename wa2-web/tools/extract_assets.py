@@ -69,6 +69,62 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
+def convert_inas_ani(payload: bytes, name: str) -> dict | None:
+    """Parse Leaf INAS sprite animation (.ani) -> web JSON spec.
+
+    Verified against sprite_animation.cpp:24-66 (rate, frames with piece
+    crops/offsets, clips with loop/frame opcodes, cp932 texture filenames).
+    """
+    if len(payload) < 36 or payload[:4] != b"INAS" or payload[16] != 1:
+        return None
+    rate, n_frames, n_clips, n_tex = struct.unpack_from("<IIII", payload, 20)
+    if not (1 <= rate <= 1000 and 1 <= n_frames <= 4096 and 1 <= n_clips <= 256 and 1 <= n_tex <= 32):
+        return None
+    pos = 36
+    frames: list[list[list[int]]] = []
+    for _ in range(n_frames):
+        if pos + 24 > len(payload):
+            return None
+        cnt = struct.unpack_from("<I", payload, pos + 20)[0]
+        pos += 24
+        if cnt > 256 or pos + cnt * 40 > len(payload):
+            return None
+        pieces: list[list[int]] = []
+        for _ in range(cnt):
+            tex = payload[pos + 4]
+            sx, sy, w, h, x, y = struct.unpack_from("<hhhhhh", payload, pos + 24)
+            pos += 40
+            if tex < n_tex and sx >= 0 and sy >= 0 and w >= 0 and h >= 0:
+                pieces.append([tex, sx, sy, w, h, x, y])
+        frames.append(pieces)
+    clips: list[list[list[int]]] = []
+    for _ in range(n_clips):
+        if pos + 8 > len(payload):
+            return None
+        if payload[pos] != 1:
+            return None
+        cnt = struct.unpack_from("<I", payload, pos + 4)[0]
+        pos += 8
+        if cnt > 65535 or pos + (cnt + 1) * 8 > len(payload):
+            return None
+        steps: list[list[int]] = []
+        for k in range(cnt + 1):
+            op, arg, _ev, dur = struct.unpack_from("<HHHH", payload, pos + k * 8)
+            if op > 3:
+                return None
+            steps.append([op, arg, dur])
+        pos += (cnt + 1) * 8
+        clips.append(steps)
+    textures: list[str] = []
+    for _ in range(n_tex):
+        nul = payload.find(b"\x00", pos)
+        if nul < 0 or nul == pos:
+            return None
+        textures.append(payload[pos:nul].decode("cp932", errors="replace"))
+        pos = nul + 1
+    return {"rate": rate, "textures": textures, "frames": frames, "clips": clips}
+
+
 def convert_image(src: bytes, dst_png: str, name: str, missing: list) -> bool:
     try:
         from PIL import Image  # type: ignore
@@ -942,7 +998,8 @@ def main() -> None:
 
     os.makedirs(args.out, exist_ok=True)
     manifest: dict = {"version": MANIFEST_VERSION, "images": {}, "bgm": {},
-                      "sfx": {}, "voice": {}, "movies": {}, "subtitles": {}}
+                      "sfx": {}, "voice": {}, "movies": {}, "subtitles": {},
+                      "animations": {}}
     missing: list[str] = []
 
     # Subtitle directories: an explicit --ass-dir wins; otherwise look for
@@ -1131,6 +1188,19 @@ def main() -> None:
                     missing.append(f"{base}:{name}: .g needs arc_unpacker leaf/g")
             elif ext == "px":
                 missing.append(f"{base}:{name}: .px needs arc_unpacker leaf/px")
+            elif ext == "ani":
+                _k, payload = decode_entry(name, flag, stored)
+                ani = convert_inas_ani(payload, name)
+                if ani is None:
+                    missing.append(f"{base}:{name}: unsupported .ani")
+                else:
+                    tag = _pak_tag(pak, args.game)
+                    atable = manifest.setdefault("animations", {})
+                    atable[name] = ani
+                    atable[name.lower()] = ani
+                    if tag:
+                        atable[f"{tag}/{name}"] = ani
+                        atable[f"{tag}/{name.lower()}"] = ani
             elif ext == "txt":
                 pass  # scenario sources handled by build.py, not assets
             elif ext == "bnr":

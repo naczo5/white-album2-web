@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SysProfile } from "../engine/types";
 import {
+  MOVIE_SLOTS,
   MUSIC_BAND_FIRST,
   MUSIC_BAND_LAST,
   cgChapter,
@@ -8,6 +9,7 @@ import {
   cgImageCandidates,
   cgRowUnlocked,
   countCgRows,
+  movieUnlocked,
   musicBandIds,
   musicBandTrack,
   musicUnlocked,
@@ -161,5 +163,20 @@ describe("CG chapter and image candidate generation", () => {
 
   it("returns null when no candidate exists", () => {
     expect(resolveCgImage(200100, () => null)).toBeNull();
+  });
+});
+
+describe("Extras movie gallery unlock checks", () => {
+  it("maps Region C flags 200..224 and legacy movies[0..24] cleanly", () => {
+    expect(MOVIE_SLOTS.length).toBeGreaterThanOrEqual(15);
+    const first = MOVIE_SLOTS[0]!;
+    expect(first.flag).toBe(200);
+    expect(movieUnlocked(first, profile({ gameFlags: { "200": 1 } }))).toBe(true);
+    expect(movieUnlocked(first, profile({ gameFlags: { "200": 0 } }))).toBe(false);
+    // Legacy movies[0] stored slot 80 rather than mv00 (flag 200 is authoritative).
+    expect(movieUnlocked(first, profile({ movies: [0] }))).toBe(false);
+    const second = MOVIE_SLOTS.find((m) => m.flag === 201)!;
+    expect(movieUnlocked(second, profile({ movies: [1] }))).toBe(true);
+    expect(movieUnlocked(second, null)).toBe(false);
   });
 });

@@ -77,6 +77,8 @@ export const SETTINGS_DEFAULTS: StoredSettings = {
   voiceVol: 0.9,
   seVol: 195 / 255,
   bgmVol: 0.7,
+  allVol: 195 / 255,
+  movieQuality: 0,
   eroVoice: true,
   skipRead: false,
   dev: false,
@@ -95,6 +97,8 @@ const SETTINGS_KEYS = [
   "wa2web.voiceVol",
   "wa2web.seVol",
   "wa2web.bgmVol",
+  "wa2web.allVol",
+  "wa2web.movieQuality",
   "wa2web.eroVoice",
   "wa2web.skipRead",
   "wa2web.dev",
@@ -104,6 +108,18 @@ const SETTINGS_KEYS = [
   "wa2web.translationPicked",
   "wa2web.cc",
 ] as const;
+
+/** Native master * channel mixer product (WA2 preferences `all_vol` stage). */
+export function effectiveChannelGain(allVol: number, channelVol: number): number {
+  const m = Number.isFinite(allVol) ? Math.max(0, Math.min(1, allVol)) : SETTINGS_DEFAULTS.allVol;
+  const c = Number.isFinite(channelVol) ? Math.max(0, Math.min(1, channelVol)) : 1;
+  return Math.max(0, Math.min(1, m * c));
+}
+
+function clampMovieQuality(raw: unknown): 0 | 1 | 2 {
+  const n = typeof raw === "string" ? Number(raw) : raw;
+  return n === 0 || n === 1 || n === 2 ? n : SETTINGS_DEFAULTS.movieQuality;
+}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
@@ -525,6 +541,8 @@ export function sanitizeStoredSettings(raw: unknown): StoredSettings {
     voiceVol: clampNumber(raw.voiceVol, d.voiceVol, 0, 1),
     seVol: clampNumber(raw.seVol, d.seVol, 0, 1),
     bgmVol: clampNumber(raw.bgmVol, d.bgmVol, 0, 1),
+    allVol: clampNumber(raw.allVol, d.allVol, 0, 1),
+    movieQuality: clampMovieQuality(raw.movieQuality),
     eroVoice: typeof raw.eroVoice === "boolean" ? raw.eroVoice : d.eroVoice,
     skipRead: typeof raw.skipRead === "boolean" ? raw.skipRead : d.skipRead,
     dev: typeof raw.dev === "boolean" ? raw.dev : d.dev,
@@ -547,6 +565,8 @@ export function readStoredSettings(storage: Storage | null): StoredSettings {
     voiceVol: clampNumber(safeGet(storage, "wa2web.voiceVol"), d.voiceVol, 0, 1),
     seVol: clampNumber(safeGet(storage, "wa2web.seVol"), d.seVol, 0, 1),
     bgmVol: clampNumber(safeGet(storage, "wa2web.bgmVol"), d.bgmVol, 0, 1),
+    allVol: clampNumber(safeGet(storage, "wa2web.allVol"), d.allVol, 0, 1),
+    movieQuality: clampMovieQuality(safeGet(storage, "wa2web.movieQuality")),
     eroVoice: safeGet(storage, "wa2web.eroVoice") !== "0",
     skipRead: safeGet(storage, "wa2web.skipRead") === "1",
     dev: safeGet(storage, "wa2web.dev") === "1",
@@ -568,6 +588,8 @@ export function writeStoredSettings(storage: Storage | null, s: Partial<StoredSe
     if (s.voiceVol !== undefined) storage.setItem("wa2web.voiceVol", String(clampNumber(s.voiceVol, SETTINGS_DEFAULTS.voiceVol, 0, 1)));
     if (s.seVol !== undefined) storage.setItem("wa2web.seVol", String(clampNumber(s.seVol, SETTINGS_DEFAULTS.seVol, 0, 1)));
     if (s.bgmVol !== undefined) storage.setItem("wa2web.bgmVol", String(clampNumber(s.bgmVol, SETTINGS_DEFAULTS.bgmVol, 0, 1)));
+    if (s.allVol !== undefined) storage.setItem("wa2web.allVol", String(clampNumber(s.allVol, SETTINGS_DEFAULTS.allVol, 0, 1)));
+    if (s.movieQuality !== undefined) storage.setItem("wa2web.movieQuality", String(clampMovieQuality(s.movieQuality)));
     if (s.eroVoice !== undefined) storage.setItem("wa2web.eroVoice", s.eroVoice ? "1" : "0");
     if (s.skipRead !== undefined) storage.setItem("wa2web.skipRead", s.skipRead ? "1" : "0");
     if (s.dev !== undefined) storage.setItem("wa2web.dev", s.dev ? "1" : "0");

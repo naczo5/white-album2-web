@@ -1,7 +1,8 @@
-import { loadManifest, voiceUrl, voiceUrlByKey } from "./engine/assets";
+import { loadManifest, movieUrl, subtitleUrl, voiceUrl, voiceUrlByKey } from "./engine/assets";
 import { Router, chapterOfScript, isExtraScenario } from "./engine/router";
 import {
   clampFont,
+  effectiveChannelGain,
   formatBytes,
   getBrowserStorage,
   newSave,
@@ -36,6 +37,7 @@ import {
   activeTranslationId,
   loadGameData,
   loadNativePos,
+  loadTranslationScenario,
   loadTranslations,
   overlayTranslationId,
   resolvePackBase,
@@ -44,11 +46,11 @@ import {
   type TranslationInfo,
 } from "./ui/data";
 import { renderFlowchart, sceneLabel } from "./ui/flowchart";
-import { playPreviewAudio, previewPlayingUrl, renderExtras, stopPreviewAudio } from "./ui/gallery";
+import { playPreviewAudio, previewPlayingUrl, renderExtras, stopPreviewAudio, type MovieSlot } from "./ui/gallery";
 import { renderGuide, type GuideData } from "./ui/guide";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture } from "./engine/wheel";
-import { applyBgmVolume, applySeVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, skipLatches, stopSceneAudio, suspendAudio, toggleText } from "./ui/reader";
-import { stopMovie } from "./ui/movie";
+import { applyBgmVolume, applySeVolume, applyVoiceVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, setVoiceVolLookup, skipLatches, stopLineVoice, stopSceneAudio, suspendAudio, toggleText } from "./ui/reader";
+import { closeOverlayMovie, hasOverlayMovie, openOverlayMovie, setMovieVolume, stopMovie } from "./ui/movie";
 import { applyProfileToRun, exportFullBackupAction, handleJsonImportFile, renderSaves, type BackupRestoredInfo } from "./ui/saves";
 import "./style.css";
 
@@ -62,6 +64,8 @@ interface Settings {
   voiceVol: number; // 0..1
   seVol: number; // 0..1; engine default se_vol = 195/255
   bgmVol: number; // 0..1
+  allVol: number; // 0..1; engine default all_vol = 195/255
+  movieQuality: 0 | 1 | 2;
   /** Original `ero_voice`: play non-heroine voices during EroMode scenes. */
   eroVoice: boolean;
   skipRead: boolean; // true: Ctrl skips only already-read lines
@@ -85,6 +89,8 @@ const settings: Settings = {
   voiceVol: initialSettings.voiceVol,
   seVol: initialSettings.seVol,
   bgmVol: initialSettings.bgmVol,
+  allVol: initialSettings.allVol,
+  movieQuality: initialSettings.movieQuality,
   eroVoice: initialSettings.eroVoice,
   skipRead: initialSettings.skipRead,
   dev: initialSettings.dev,
@@ -143,6 +149,26 @@ function toggleFullscreen(): void {
 
 function persistSettings(): void {
   writeStoredSettings(getBrowserStorage(), { ...settings, translationPicked });
+}
+
+function syncAudioGains(): void {
+  applySeVolume(effectiveChannelGain(settings.allVol, settings.seVol));
+  applyVoiceVolume(effectiveChannelGain(settings.allVol, settings.voiceVol));
+  const bgmEff = effectiveChannelGain(settings.allVol, settings.bgmVol);
+  applyBgmVolume(bgmEff);
+  setMovieVolume(bgmEff);
+}
+
+function openExtrasMovie(mv: MovieSlot): void {
+  const q = settings.movieQuality;
+  const url = movieUrl(mv.id, q);
+  openOverlayMovie({
+    id: mv.id,
+    url,
+    subtitleUrl: url ? subtitleUrl(mv.id, q) : null,
+    volume: effectiveChannelGain(settings.allVol, settings.bgmVol),
+    canSkip: true,
+  });
 }
 
 let data: GameData;
@@ -217,6 +243,8 @@ function handleBackupRestored(
   settings.voiceVol = backup.settings.voiceVol;
   settings.seVol = backup.settings.seVol;
   settings.bgmVol = backup.settings.bgmVol;
+  settings.allVol = backup.settings.allVol;
+  settings.movieQuality = backup.settings.movieQuality;
   settings.eroVoice = backup.settings.eroVoice;
   settings.skipRead = backup.settings.skipRead;
   settings.dev = backup.settings.dev;
@@ -230,10 +258,7 @@ function handleBackupRestored(
   }
   applySettings();
   router.setUnlockAllChoices(settings.unlockAllChoices);
-  applySeVolume(settings.seVol);
-  const voiceEl = document.getElementById("voice") as HTMLAudioElement | null;
-  if (voiceEl) voiceEl.volume = settings.voiceVol;
-  applyBgmVolume(settings.bgmVol);
+  syncAudioGains();
 
   // Sync live `save` with the restored autosave (without jumping into reader).
   const auto = data.demo ? null : (readAutosave(storage) ?? backup.autosave);
@@ -451,6 +476,8 @@ async function boot(): Promise<void> {
   // a map fall back to tok via undefined.
   setVoiceChrLookup((script, ev) =>
     data.voicemap?.chars?.[script]?.[String(ev)]);
+  setVoiceVolLookup((script, ev) =>
+    data.voicemap?.vols?.[script]?.[String(ev)]);
   setVoiceLookup((script, ev) => {
     const m = data.voicemap?.map[script];
     if (!m) return undefined;
@@ -942,7 +969,10 @@ function go(next: Screen): void {
   // Suspend before closing the film, which can restore the scene's BGM.
   if (exitingReplay) stopSceneAudio();
   else if (next !== screen && (next === "title" || next === "extras")) suspendAudio();
-  if (leavingRead) stopMovie();
+  if (leavingRead || hasOverlayMovie()) {
+    stopMovie();
+    closeOverlayMovie();
+  }
   if (next === "read" && screen !== "read") resumeAudio();
   screen = next;
   setReaderLive(next === "read");
@@ -1051,6 +1081,8 @@ function render(): void {
         voiceVol: settings.voiceVol,
         seVol: settings.seVol,
         bgmVol: settings.bgmVol,
+        allVol: settings.allVol,
+        movieQuality: settings.movieQuality,
         eroVoice: settings.eroVoice,
         skipRead: settings.skipRead,
         dev: settings.dev,
@@ -1119,7 +1151,12 @@ function render(): void {
       replayAvailable: scene => data.sysSlots.sceneReplayVersion === 1 &&
         Number.isInteger(scene.replay) && scene.replay >= 1 && scene.replay <= 24 &&
         !!data.cfg?.scripts[scene.script]?.["0"] && router.scripts.has(scene.script),
-      settings: { dev: settings.dev, bgmVol: settings.bgmVol },
+      settings: {
+        dev: settings.dev,
+        bgmVol: effectiveChannelGain(settings.allVol, settings.bgmVol),
+        movieQuality: settings.movieQuality,
+      },
+      onPlayMovie: openExtrasMovie,
       onReplay: (scene, replayMode) => {
         if (!router.scripts.has(scene.script)) {
           notify("That replay scene is not in this build.");
@@ -1217,6 +1254,16 @@ function render(): void {
         if (np) data.nativePos = np;
         return np;
       },
+      altTranslations: data.demo
+        ? undefined
+        : translations
+            .map((t) => ({ t, ov: overlayTranslationId(translations, t.id) }))
+            .filter(({ ov }) => ov !== data.translation)
+            .map(({ t, ov }) => ({
+              id: t.id,
+              label: t.name ?? t.id,
+              loadScript: (sid: string) => loadTranslationScenario(packBase, ov, sid),
+            })),
       dev: settings.dev,
       onBackupRestored: handleBackupRestored,
       onProfileChange: (p) => {
@@ -1278,7 +1325,7 @@ function render(): void {
           stopPreviewAudio();
         } else {
           pauseLineVoice();
-          playPreviewAudio(url, settings.voiceVol, { onStop: syncLogVoiceButtons });
+          playPreviewAudio(url, effectiveChannelGain(settings.allVol, settings.voiceVol), { onStop: syncLogVoiceButtons });
         }
         syncLogVoiceButtons();
         return;
@@ -1325,6 +1372,10 @@ function render(): void {
         <section class="settings-group">
           <h3>Audio</h3>
           <label class="setting">
+            <span class="setting-label">Master volume<small>Scales voice, sound effects, music and movies together. The original default is 77% (all_vol 195/255).</small></span>
+            <span class="range-row"><input type="range" id="mv" min="0" max="100" value="${Math.round(settings.allVol * 100)}"> <span class="range-out" id="mv-val">${Math.round(settings.allVol * 100)}%</span></span>
+          </label>
+          <label class="setting">
             <span class="setting-label">Voice volume<small>Applies to the current line and future clips.</small></span>
             <span class="range-row"><input type="range" id="vv" min="0" max="100" value="${Math.round(settings.voiceVol * 100)}"> <span class="range-out" id="vv-val">${Math.round(settings.voiceVol * 100)}%</span></span>
           </label>
@@ -1333,8 +1384,16 @@ function render(): void {
             <span class="range-row"><input type="range" id="sv" min="0" max="100" value="${Math.round(settings.seVol * 100)}"> <span class="range-out" id="sv-val">${Math.round(settings.seVol * 100)}%</span></span>
           </label>
           <label class="setting">
-            <span class="setting-label">Music volume<small>Background music only; sound effects keep their own mix.</small></span>
+            <span class="setting-label">Music volume<small>Background music and video audio; sound effects keep their own mix.</small></span>
             <span class="range-row"><input type="range" id="bv" min="0" max="100" value="${Math.round(settings.bgmVol * 100)}"> <span class="range-out" id="bv-val">${Math.round(settings.bgmVol * 100)}%</span></span>
+          </label>
+          <label class="setting">
+            <span class="setting-label">Movie quality<small>Chooses the preferred mvNN encode when the pack includes multiple tiers (falls back automatically).</small></span>
+            <select id="mq">
+              <option value="0" ${settings.movieQuality === 0 ? "selected" : ""}>High (mvNN0)</option>
+              <option value="2" ${settings.movieQuality === 2 ? "selected" : ""}>Medium (mvNN2)</option>
+              <option value="1" ${settings.movieQuality === 1 ? "selected" : ""}>Low / fast (mvNN1)</option>
+            </select>
           </label>
           <label class="setting">
             <span class="setting-label">Female voices only in H scenes<small>Original H-scene voice setting: on = 女性ボイスのみ再生 (Haruki muted; other characters remain audible), off = 通常再生 (all voices).</small></span>
@@ -1487,11 +1546,18 @@ function render(): void {
       const out = app.querySelector("#ad-val");
       if (out) out.textContent = settings.autoDelay === 0 ? "off" : `${settings.autoDelay / 1000}s`;
     };
+    const mv = app.querySelector("#mv") as HTMLInputElement;
+    mv.oninput = () => {
+      settings.allVol = Number(mv.value) / 100;
+      syncAudioGains();
+      const out = app.querySelector("#mv-val");
+      if (out) out.textContent = `${Math.round(settings.allVol * 100)}%`;
+      persistSettings();
+    };
     const vv = app.querySelector("#vv") as HTMLInputElement;
     vv.oninput = () => {
       settings.voiceVol = Number(vv.value) / 100;
-      const voice = document.getElementById("voice") as HTMLAudioElement | null;
-      if (voice) voice.volume = settings.voiceVol;
+      syncAudioGains();
       const out = app.querySelector("#vv-val");
       if (out) out.textContent = `${Math.round(settings.voiceVol * 100)}%`;
       persistSettings();
@@ -1499,7 +1565,7 @@ function render(): void {
     const sv = app.querySelector("#sv") as HTMLInputElement;
     sv.oninput = () => {
       settings.seVol = Number(sv.value) / 100;
-      applySeVolume(settings.seVol);
+      syncAudioGains();
       const out = app.querySelector("#sv-val");
       if (out) out.textContent = `${Math.round(settings.seVol * 100)}%`;
       persistSettings();
@@ -1507,11 +1573,19 @@ function render(): void {
     const bv = app.querySelector("#bv") as HTMLInputElement;
     bv.oninput = () => {
       settings.bgmVol = Number(bv.value) / 100;
-      applyBgmVolume(settings.bgmVol);
+      syncAudioGains();
       const out = app.querySelector("#bv-val");
       if (out) out.textContent = `${Math.round(settings.bgmVol * 100)}%`;
       persistSettings();
     };
+    const mq = app.querySelector("#mq") as HTMLSelectElement | null;
+    if (mq) {
+      mq.onchange = () => {
+        const q = Number(mq.value);
+        settings.movieQuality = q === 1 || q === 2 ? q : 0;
+        persistSettings();
+      };
+    }
     const ev = app.querySelector("#ev") as HTMLInputElement;
     ev.onchange = () => {
       // Checkbox is the original "female voices only" choice; the stored
@@ -1678,7 +1752,7 @@ function logVoiceUrl(at: { script: string; event: number }): string | null {
   if (table) {
     const mapped = table[String(at.event)];
     if (mapped === undefined) return null;
-    if (typeof mapped === "string") return voiceUrlByKey(mapped);
+    if (typeof mapped === "string") return voiceUrlByKey(mapped, chapterOfScript(at.script));
     if (typeof mapped === "number") {
       return voiceUrl(at.script, mapped, chapterOfScript(at.script));
     }
@@ -1689,14 +1763,10 @@ function logVoiceUrl(at: { script: string; event: number }): string | null {
   return voiceUrl(at.script, ev.tok, chapterOfScript(at.script));
 }
 
-/** Stop the reader's line voice without leaving a stale `dataset.cur` that
- * would make the next render think it is still playing; the backlog preview
- * must not overlap it. */
+/** Stop the reader's line voice (WaitVoice waiters, packed fetches, and audio
+ * element) cleanly so backlog preview never leaves a stale VW(0) waiter. */
 function pauseLineVoice(): void {
-  const audio = document.getElementById("voice") as HTMLAudioElement | null;
-  if (!audio) return;
-  audio.pause();
-  delete audio.dataset.cur;
+  stopLineVoice();
 }
 
 function syncLogVoiceButtons(): void {

@@ -1,16 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  advanceInasPlayer,
   applyBmpRecord,
   bmpActionDelayMs,
   bmpActionsAt,
   bmpFadeMs,
   bmpGeometry,
   bmpStylePlan,
+  clearBmp,
+  createInasPlayer,
+  paintBmp,
+  paintBmpPhase,
   resolveBmpBase,
   SCRIPT_FRAME_MS,
   type BmpLayer,
   type BmpRec,
 } from "./bmp";
+import { loadManifest } from "../engine/assets";
+import type { InasAnimation } from "../engine/types";
 
 function rec(partial: Partial<BmpRec> & { ev: number }): BmpRec {
   return { conf: "high", ...partial } as BmpRec;
@@ -126,5 +133,226 @@ describe("BMP overlay timeline", () => {
     expect(bmpActionDelayMs(rec({ ev: 1, wait: 60 }))).toBe(1000);
     expect(bmpActionDelayMs(rec({ ev: 1, wait: 99_999 }))).toBe(10_000);
     expect(bmpActionDelayMs(rec({ ev: 1 }))).toBe(0);
+  });
+
+  it("handles SetBmpZoom2 0..100 scale, LoadBmpAnime, and INAS clip loops", () => {
+    const state = new Map<number, BmpLayer>();
+    applyBmpRecord(state, rec({ ev: 1, bmpAnime: { id: 4, file: "rain.ani", folder: "sub", z: 255, independent: true } }));
+    applyBmpRecord(state, rec({ ev: 1, bmpScale: { id: 4, x: 100, y: 200, scale: 25 } }));
+    const layer = state.get(4)!;
+    expect(layer).toMatchObject({ anime: true, folder: "sub", z: 255, independent: true, scale: 25 });
+
+    const anim: InasAnimation = {
+      rate: 60,
+      textures: ["tex0.tga"],
+      frames: [[[0, 0, 0, 16, 16, 0, 0]], [[0, 16, 0, 16, 16, 0, 0]]],
+      clips: [[[2, 1, 0], [1, 0, 1], [1, 1, 1], [3, 0, 0], [0, 0, 0]]],
+    };
+    let p = createInasPlayer();
+    p = advanceInasPlayer(p, anim, 60);
+    expect(p.frame).toBe(0);
+    p = advanceInasPlayer(p, anim, 60);
+    expect(p.frame).toBe(1);
+    p = advanceInasPlayer(p, anim, 60);
+    expect(p.frame).toBe(0); // repeated via op=2 arg=1 -> 2 total iterations before wrapping op=0
+  });
+});
+
+describe("animated world BMP canvas retirement cloning (M1)", () => {
+  afterEach(() => {
+    clearBmp();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("copies bitmap pixels onto outgoing canvas clones in paintBmp and paintBmpPhase", async () => {
+    vi.useFakeTimers();
+    const origFetch = globalThis.fetch;
+    const drawCalls: { target: unknown; args: unknown[] }[] = [];
+
+    class FakeClassList {
+      private s = new Set<string>();
+      add(cls: string): void { this.s.add(cls); }
+      remove(cls: string): void { this.s.delete(cls); }
+      toggle(cls: string, force?: boolean): boolean {
+        const on = force ?? !this.s.has(cls);
+        if (on) this.s.add(cls); else this.s.delete(cls);
+        return on;
+      }
+      contains(cls: string): boolean { return this.s.has(cls); }
+    }
+
+    const makeStyle = () => {
+      const m = new Map<string, string>();
+      return {
+        setProperty(k: string, v: string) { m.set(k, v); },
+        getPropertyValue(k: string) { return m.get(k) ?? ""; },
+        removeProperty(k: string) { m.delete(k); },
+      } as Record<string, unknown>;
+    };
+
+    class FakeCanvasEl {
+      tagName = "CANVAS";
+      className = "";
+      classList = new FakeClassList();
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = makeStyle();
+      parentElement: FakeDiv | null = null;
+      width = 0;
+      height = 0;
+      get isConnected() { return this.parentElement !== null; }
+      cloneNode(): FakeCanvasEl {
+        const c = new FakeCanvasEl();
+        c.className = this.className;
+        c.dataset = { ...this.dataset };
+        c.style = makeStyle();
+        return c;
+      }
+      removeAttribute(k: string): void {
+        if (k === "data-id") delete this.dataset.id;
+      }
+      after(node: FakeCanvasEl): void {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        node.parentElement = this.parentElement;
+        if (idx >= 0) this.parentElement.children.splice(idx + 1, 0, node);
+        else this.parentElement.children.push(node);
+      }
+      remove(): void {
+        if (!this.parentElement) return;
+        this.parentElement.children = this.parentElement.children.filter((ch) => ch !== this);
+        this.parentElement = null;
+      }
+      getContext() {
+        return {
+          clearRect: () => undefined,
+          drawImage: (...args: unknown[]) => drawCalls.push({ target: this, args }),
+        };
+      }
+    }
+
+    class FakeDiv {
+      tagName = "DIV";
+      className = "";
+      classList = new FakeClassList();
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = makeStyle();
+      children: (FakeDiv | FakeCanvasEl)[] = [];
+      parentElement: FakeDiv | null = null;
+      clientWidth = 1280;
+      clientHeight = 720;
+      get isConnected() { return true; }
+      setAttribute(): void {}
+      removeAttribute(): void {}
+      closest() { return null; }
+      remove(): void {
+        if (!this.parentElement) return;
+        this.parentElement.children = this.parentElement.children.filter((ch) => ch !== this);
+        this.parentElement = null;
+      }
+      querySelector(sel: string): FakeDiv | FakeCanvasEl | null {
+        return this.querySelectorAll(sel)[0] ?? null;
+      }
+      querySelectorAll(sel: string): (FakeDiv | FakeCanvasEl)[] {
+        const directOnly = sel.startsWith(":scope >");
+        const lastSeg = sel.split(">").pop()!.trim();
+        const wantNotRetiring = lastSeg.includes(":not(.stage-bmp-retiring)");
+        const cleanSeg = lastSeg.replace(/:not\([^)]+\)/g, "");
+        const tagM = /^([a-z0-9]+)/i.exec(cleanSeg);
+        const clsM = [...cleanSeg.matchAll(/\.([a-z0-9_-]+)/gi)].map((m) => m[1]!);
+        const attrM = /\[data-id="([^"]+)"\]/.exec(cleanSeg);
+        const collect = (node: FakeDiv, direct: boolean): (FakeDiv | FakeCanvasEl)[] =>
+          direct
+            ? [...node.children]
+            : node.children.flatMap((c) => [c, ...(c instanceof FakeDiv ? collect(c, false) : [])]);
+        // Sibling chain `:scope > .stage-bmp-space > .stage-bmp...` searches space children directly.
+        let pool: (FakeDiv | FakeCanvasEl)[];
+        if (sel.includes(".stage-bmp-space >")) {
+          const spaces = this.children.filter((c) => c.className.split(/\s+/).includes("stage-bmp-space"));
+          pool = spaces.flatMap((s) => (s instanceof FakeDiv ? s.children : []));
+        } else {
+          pool = collect(this, directOnly && !sel.includes(" > ", 8));
+        }
+        return pool.filter((el) => {
+          if (tagM && el.tagName !== tagM[1]!.toUpperCase()) return false;
+          const classes = el.className.split(/\s+/);
+          for (const cls of clsM) if (!classes.includes(cls)) return false;
+          if (wantNotRetiring && classes.includes("stage-bmp-retiring")) return false;
+          if (attrM && el.dataset.id !== attrM[1]) return false;
+          return true;
+        });
+      }
+      appendChild<T extends FakeDiv | FakeCanvasEl>(ch: T): T {
+        ch.parentElement = this;
+        this.children.push(ch);
+        return ch;
+      }
+    }
+
+    vi.stubGlobal("HTMLCanvasElement", FakeCanvasEl);
+    vi.stubGlobal("document", {
+      createElement: (tag: string) => (tag === "canvas" ? new FakeCanvasEl() : new FakeDiv()),
+    });
+    vi.stubGlobal("window", {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      getComputedStyle: () => ({ opacity: "1" }),
+    });
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        version: 1,
+        images: { "tex0.tga": "img/tex0.png" },
+        bgm: {},
+        sfx: {},
+        voice: {},
+        animations: {
+          "rain.ani": {
+            rate: 60,
+            textures: ["tex0.tga"],
+            frames: [[[0, 0, 0, 16, 16, 0, 0]]],
+            clips: [[[1, 0, 10]]],
+          },
+        },
+      }),
+    }) as Response) as typeof fetch;
+
+    try {
+      await loadManifest("assets/manifest.json");
+      const stage = new FakeDiv() as unknown as HTMLElement;
+      const recs: BmpRec[] = [
+        rec({ ev: 1, bmpAnime: { id: 0, file: "rain.ani", z: 2, independent: false } }),
+        rec({ ev: 2, layer: "bak", bgReuse: true, fadeMs: 300 }),
+      ];
+
+      paintBmp(stage, "1001", 1, recs, "", undefined, () => 0);
+      const liveCanvas = (stage as unknown as FakeDiv).querySelectorAll("canvas.stage-bmp")[0] as FakeCanvasEl;
+      expect(liveCanvas).toBeTruthy();
+      expect(liveCanvas.width).toBe(1280);
+      expect(liveCanvas.height).toBe(720);
+
+      // Forward transition retiring the animated canvas via paintBmp must copy pixels onto the clone.
+      paintBmp(stage, "1001", 2, recs, "", undefined, () => 300);
+      expect(drawCalls.some((d) => d.args[0] === liveCanvas && d.args[1] === 0 && d.args[2] === 0)).toBe(true);
+      const clone1 = drawCalls.find((d) => d.args[0] === liveCanvas)!.target as FakeCanvasEl;
+      expect(clone1.width).toBe(1280);
+      expect(clone1.height).toBe(720);
+
+      // Phase transition path (`paintBmpPhase`) retiring a world animation must copy pixels too.
+      clearBmp(stage);
+      drawCalls.length = 0;
+      paintBmpPhase(stage, recs, [recs[0]!], 1, "", undefined, () => 0);
+      const live2 = (stage as unknown as FakeDiv).querySelectorAll("canvas.stage-bmp")[0] as FakeCanvasEl;
+      paintBmpPhase(stage, recs, [recs[1]!], 2, "", undefined, () => 300);
+      const clone2 = drawCalls.find((d) => d.args[0] === live2)?.target as FakeCanvasEl | undefined;
+      expect(clone2).toBeTruthy();
+      expect(clone2?.width).toBe(1280);
+      expect(clone2?.height).toBe(720);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

@@ -39,10 +39,41 @@
    * mix-blend-mode. bmp.ts scales this wrapper with `zoom`. */
 }
 
-.reader .stage > .stage-bmp-space > img.stage-bmp {
+.reader .stage > .stage-bmp-space > img.stage-bmp,
+.reader .stage > .stage-bmp-space > canvas.stage-bmp {
   position: absolute;
   pointer-events: none;
   user-select: none;
+}
+
+/* Independent BMP overlays sit in `.reader` above weather (65) and below
+ * `.movie-layer` (70) / `.reader-bottom` (80) so scene/chroma CSS filters inside
+ * `.stage` (isolated) never alter them. */
+.reader > .stage-bmp-space-fg {
+  position: absolute;
+  inset: 0;
+  z-index: 68;
+  width: 1280px;
+  height: 720px;
+  pointer-events: none;
+}
+
+.reader > .stage-bmp-space-fg > img.stage-bmp,
+.reader > .stage-bmp-space-fg > canvas.stage-bmp {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+}
+
+.stage-wipe-canvas {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -72,15 +103,44 @@
   height: auto;
   min-height: 0;
   max-height: min(78%, 44rem);
-  background:
-    linear-gradient(180deg, rgb(3 20 26 / 0.78), rgb(1 10 14 / 0.84));
+  background: transparent;
   --tb-border: rgb(160 250 245 / 0.18);
-  box-shadow: 0 18px 50px rgb(0 0 0 / 0.35);
+  box-shadow: none;
+  isolation: isolate;
   pointer-events: auto;
 }
 
-.reader.novel-mode .textbox::after {
-  display: none;
+.reader.novel-mode .textbox::before {
+  transition: opacity var(--novel-backing-fade-ms, 0ms) linear;
+}
+
+.reader.novel-mode .textbox:not(.prompt-only)::after {
+  display: block;
+  content: "";
+  position: absolute;
+  inset: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: auto;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgb(3 20 26 / 0.78), rgb(1 10 14 / 0.84));
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.35);
+  transition: opacity var(--novel-backing-fade-ms, 0ms) linear;
+}
+
+.reader.novel-mode.novel-backing-hidden .textbox {
+  text-shadow:
+    0 1px 3px rgb(0 0 0 / 0.95),
+    0 0 12px rgb(0 0 0 / 0.75);
+}
+
+.reader.novel-mode.novel-backing-hidden .textbox::before,
+.reader.novel-mode.novel-backing-hidden .textbox:not(.prompt-only)::after {
+  opacity: 0;
 }
 
 /* The stage behind the novel page must still take advance clicks, but the
@@ -91,6 +151,19 @@
 
 .reader.novel-mode .reader-progress {
   opacity: 0.55;
+}
+
+.reader.novel-mode .reader-bottom {
+  transition: opacity var(--novel-fade-ms, 0ms) linear;
+}
+
+.reader.novel-mode.novel-hidden .reader-bottom {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.reader.novel-mode.novel-hidden .textbox {
+  pointer-events: none;
 }
 
 /* EroMode (4,221) changes no artwork/layout by itself: the reader uses the
@@ -192,45 +265,12 @@
 /* Type 1 (4,150): horizontal. Animates the independent `translate`
  * property, not `transform`, so a camera/zoom `transform` on the same stage
  * still applies. Duration/amplitude are set inline by applyShake(). */
-.stage.stage-shake-x {
-  animation: wa2-shake-x var(--shake-ms, 300ms) linear;
-  will-change: translate;
-}
-
-@keyframes wa2-shake-x {
-  0%, 100% { translate: 0 0; }
-  10%, 30%, 50%, 70%, 90% { translate: calc(var(--shake-x) * -1) calc(var(--shake-y) * -1); }
-  20%, 40%, 60%, 80% { translate: var(--shake-x) var(--shake-y); }
-}
-
-/* Type 9 (4,150): two axes. */
-.stage.stage-shake-2d {
-  animation: wa2-shake-2d var(--shake-ms, 300ms) linear;
-  will-change: translate;
-}
-
-@keyframes wa2-shake-2d {
-  0%, 100% { translate: 0 0; }
-  10% { translate: calc(var(--shake-amp, 4px) * -1) 0; }
-  20% { translate: var(--shake-amp, 4px) 0; }
-  30% { translate: 0 calc(var(--shake-amp, 4px) * -1); }
-  40% { translate: 0 var(--shake-amp, 4px); }
-  50% { translate: calc(var(--shake-amp, 4px) * -0.8) calc(var(--shake-amp, 4px) * -0.5); }
-  60% { translate: calc(var(--shake-amp, 4px) * 0.8) calc(var(--shake-amp, 4px) * 0.5); }
-  70% { translate: calc(var(--shake-amp, 4px) * -0.5) calc(var(--shake-amp, 4px) * 0.8); }
-  80% { translate: calc(var(--shake-amp, 4px) * 0.5) calc(var(--shake-amp, 4px) * -0.8); }
-  90% { translate: calc(var(--shake-amp, 4px) * -0.2) calc(var(--shake-amp, 4px) * 0.2); }
+.stage.stage-shaking,
+.reader-bottom.stage-shaking {
+  will-change: translate, scale, rotate;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  /* The weather canvas is drawn once as a static layer by weather.ts. Shake
-   * is a strong vestibular trigger; keep the class lifecycle but drop the
-   * motion. */
-  .stage.stage-shake-x,
-  .stage.stage-shake-2d {
-    animation: none;
-  }
-
   .reader > .calendar-stamp {
     transition: opacity 200ms ease;
     translate: none;

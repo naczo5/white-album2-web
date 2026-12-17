@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import { advanceBlockedByGesture, choiceIndexForKey, clickBlockedByTextGesture, currentPositionMatches, currentSaveMatches, nextMovieUrl, nextTextPage, resolveReaderKey, textGestureVerdict, type ReaderKeyInput } from "./reader";
 import { Router } from "../engine/router";
@@ -394,5 +394,146 @@ describe("native movie progress policy", () => {
     expect(movieCanSkip(undefined, undefined, () => false)).toBe(true);
     expect(movieCanSkip(201, "hypothesis", () => false)).toBe(true);
     expect(movieCanSkip(-1, "high", () => false)).toBe(true);
+  });
+});
+
+describe("overlay movie host re-entrancy (M-B)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("stops the prior overlay movie before mounting a replacement and binds teardown per instance", async () => {
+    vi.useFakeTimers();
+    class MiniEl {
+      tag: string;
+      className = "";
+      hidden = false;
+      muted = false;
+      volume = 1;
+      paused = true;
+      ended = false;
+      currentTime = 0;
+      duration = 10;
+      offsetHeight = 40;
+      textContent = "";
+      src = "";
+      dataset: Record<string, string> = {};
+      attrs = new Map<string, string>();
+      style: Record<string, string> = {};
+      children: MiniEl[] = [];
+      parentElement: MiniEl | null = null;
+      bySelector = new Map<string, MiniEl>();
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      play = vi.fn(() => { this.paused = false; return Promise.resolve(); });
+      pause = vi.fn(() => { this.paused = true; });
+      load = vi.fn();
+      classList = {
+        set: new Set<string>(),
+        add: (...cs: string[]) => cs.forEach((c) => this.classList.set.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classList.set.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const on = force !== undefined ? force : !this.classList.set.has(c);
+          if (on) this.classList.set.add(c); else this.classList.set.delete(c);
+          return on;
+        },
+        contains: (c: string) => this.classList.set.has(c),
+      };
+      constructor(tag: string) { this.tag = tag.toLowerCase(); }
+      setAttribute(k: string, v: string): void { this.attrs.set(k, v); }
+      removeAttribute(k: string): void { this.attrs.delete(k); if (k === "src") this.src = ""; }
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      appendChild(c: MiniEl): MiniEl { c.parentElement = this; this.children.push(c); return c; }
+      remove(): void {
+        if (!this.parentElement) return;
+        const i = this.parentElement.children.indexOf(this);
+        if (i >= 0) this.parentElement.children.splice(i, 1);
+        this.parentElement = null;
+      }
+      set innerHTML(v: string) {
+        if (v.includes("movie-video")) {
+          const selectors = [
+            "video.movie-video",
+            ".movie-subs-top",
+            ".movie-subs-bottom",
+            ".movie-hud",
+            ".movie-hint",
+            '[data-m="mute"]',
+            '[data-m="cc"]',
+            '[data-m="skip"]',
+            '[data-m="continue"]',
+            ".movie-bar > i",
+            '[data-m="unmute"]',
+            ".movie-missing",
+          ];
+          for (const sel of selectors) {
+            const node = new MiniEl(sel.startsWith("video") ? "video" : "div");
+            if (sel === ".movie-missing") node.hidden = true;
+            this.bySelector.set(sel, node);
+          }
+        } else {
+          this.children = [];
+        }
+      }
+      querySelector(sel: string): MiniEl | null {
+        if (sel === ":scope > .movie-layer") {
+          return this.children.find((c) => c.className.includes("movie-layer")) ?? null;
+        }
+        return this.bySelector.get(sel) ?? null;
+      }
+    }
+
+    const body = new MiniEl("body");
+    vi.stubGlobal("document", {
+      body,
+      hidden: false,
+      createElement: (t: string) => new MiniEl(t),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("window", {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+
+    const { closeOverlayMovie, hasOverlayMovie, openOverlayMovie } = await import("./movie");
+    const ov1 = openOverlayMovie({
+      id: "mv01",
+      url: "assets/movie/mv010.mp4",
+      subtitleUrl: null,
+      volume: 1,
+      canSkip: true,
+    });
+    expect(body.children).toContain(ov1 as unknown as MiniEl);
+    expect(hasOverlayMovie()).toBe(true);
+
+    // Re-invoking (e.g. Enter on still-focused Play button) while mv01 plays must
+    // tear down ov1 cleanly and leave the replacement ov2 mounted and playing.
+    const ov2 = openOverlayMovie({
+      id: "mv02",
+      url: "assets/movie/mv020.mp4",
+      subtitleUrl: null,
+      volume: 1,
+      canSkip: true,
+    });
+    expect(ov2).not.toBe(ov1);
+    expect(ov1.parentElement).toBeNull();
+    expect(body.children).toEqual([ov2 as unknown as MiniEl]);
+    expect(hasOverlayMovie()).toBe(true);
+
+    // Stale teardown targeting ov1 must never remove ov2.
+    closeOverlayMovie(ov1);
+    expect(body.children).toEqual([ov2 as unknown as MiniEl]);
+    expect(hasOverlayMovie()).toBe(true);
+
+    closeOverlayMovie();
+    expect(body.children.length).toBe(0);
+    expect(hasOverlayMovie()).toBe(false);
   });
 });

@@ -5,10 +5,47 @@
 // from game text. Locked entries deliberately carry no image URL, CG id or
 // script id in the DOM so a menu screenshot cannot spoil a scene.
 
-import { bgmTrackUrl, imageUrl } from "../engine/assets";
+import { bgmTrackUrl, imageUrl, movieUrl, type MovieQuality } from "../engine/assets";
 import type { SysProfile, SysSlotsTable } from "../engine/types";
 
 export type SceneSlot = NonNullable<SysSlotsTable["sceneSlots"]>[number];
+
+export interface MovieSlot {
+  id: string;
+  title: string;
+  slot: number;
+  flag: number;
+  chapter: "Intro" | "Closing" | "Coda";
+}
+
+/** Native Extra -> Movie gallery catalogue (Region C flags 200..224 + (4,193)). */
+export const MOVIE_SLOTS: readonly MovieSlot[] = [
+  { id: "mv00", title: "Title OP", slot: 0, flag: 200, chapter: "Intro" },
+  { id: "mv01", title: "Opening (Introductory Chapter)", slot: 1, flag: 201, chapter: "Intro" },
+  { id: "mv02", title: "Todokanai Koi (Live)", slot: 2, flag: 202, chapter: "Intro" },
+  { id: "mv07", title: "Airport Departure I", slot: 7, flag: 207, chapter: "Intro" },
+  { id: "mv08", title: "Airport Departure II", slot: 8, flag: 208, chapter: "Intro" },
+  { id: "mv09", title: "Airport Departure III", slot: 9, flag: 209, chapter: "Intro" },
+  { id: "mv10", title: "Opening (Closing Chapter)", slot: 10, flag: 210, chapter: "Closing" },
+  { id: "mv11", title: "Closing Chapter ED (Setsuna)", slot: 12, flag: 212, chapter: "Closing" },
+  { id: "mv12", title: "Closing Chapter ED (Koharu)", slot: 13, flag: 213, chapter: "Closing" },
+  { id: "mv13", title: "Closing Chapter ED (Chiaki)", slot: 13, flag: 213, chapter: "Closing" },
+  { id: "mv14", title: "Closing Chapter ED (Mari)", slot: 13, flag: 213, chapter: "Closing" },
+  { id: "mv20", title: "Opening (Coda)", slot: 20, flag: 220, chapter: "Coda" },
+  { id: "mv24", title: "Coda ED (normal/good)", slot: 21, flag: 221, chapter: "Coda" },
+  { id: "mv22", title: "Coda ED (Kazusa True)", slot: 22, flag: 222, chapter: "Coda" },
+  { id: "mv23", title: "Coda ED (Setsuna True)", slot: 23, flag: 223, chapter: "Coda" },
+  { id: "mv21", title: "Coda ED (After Story)", slot: 24, flag: 224, chapter: "Coda" },
+];
+
+export function movieUnlocked(movie: MovieSlot, profile: SysProfile | null): boolean {
+  if (!profile) return false;
+  const movies = profile.movies ?? [];
+  // Legacy Sys.sav profiles used movies[0] for slot 80 rather than movie flag 200.
+  if ((movie.slot > 0 && movies.includes(movie.slot)) || movies.includes(movie.flag)) return true;
+  const gameFlag = profile.gameFlags?.[String(movie.flag)];
+  return typeof gameFlag === "number" && gameFlag !== 0;
+}
 
 /** `SysProfile.music` stores the track id (`slot - 100`, 1..99); the Region C
  * flag band is 101..199. Accept both forms when matching an imported profile,
@@ -187,7 +224,7 @@ export function stopPreviewAudio(): void {
 
 // ---- Extras screen ------------------------------------------------------
 
-export type ExtraTab = "cg" | "music" | "scenes";
+export type ExtraTab = "cg" | "music" | "movies" | "scenes";
 
 let activeTab: ExtraTab = "cg";
 
@@ -198,8 +235,9 @@ export interface ExtrasHooks {
   sceneSlots?: readonly SceneSlot[];
   replayAvailable?(scene: SceneSlot): boolean;
   introAvailable?: boolean;
-  settings: { dev: boolean; bgmVol: number };
+  settings: { dev: boolean; bgmVol: number; movieQuality?: MovieQuality };
   onReplay(scene: SceneSlot, replayMode: number): void;
+  onPlayMovie?(movie: MovieSlot): void;
 }
 
 export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
@@ -213,6 +251,8 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
   const music = h.profile?.music ?? [];
   let musicCount = 0;
   for (const band of musicBandIds()) if (musicUnlocked(music, band)) musicCount++;
+  let movieCount = 0;
+  for (const mv of MOVIE_SLOTS) if (movieUnlocked(mv, h.profile)) movieCount++;
   let sceneCount = 0;
   for (const scene of scenes) if (sceneUnlocked(scene, h.profile, h.introAvailable)) sceneCount++;
 
@@ -221,6 +261,8 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
       aria-selected="${activeTab === "cg"}">CG gallery<span class="extras-tab-count">${counts.unlocked}/${counts.total}</span></button>
     <button type="button" class="extras-tab" role="tab" data-tab="music" aria-controls="extras-panel"
       aria-selected="${activeTab === "music"}">Music<span class="extras-tab-count">${musicCount}/${MUSIC_BAND_LAST - MUSIC_BAND_FIRST + 1}</span></button>
+    <button type="button" class="extras-tab" role="tab" data-tab="movies" aria-controls="extras-panel"
+      aria-selected="${activeTab === "movies"}">Movies<span class="extras-tab-count">${movieCount}/${MOVIE_SLOTS.length}</span></button>
     ${hasScenes ? `<button type="button" class="extras-tab" role="tab" data-tab="scenes" aria-controls="extras-panel"
       aria-selected="${activeTab === "scenes"}">Scenes<span class="extras-tab-count">${sceneCount}/${scenes.length}</span></button>` : ""}
   </div>
@@ -267,7 +309,38 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
   const renderPanel = (): void => {
     if (activeTab === "cg") renderCg();
     else if (activeTab === "music") renderMusic();
+    else if (activeTab === "movies") renderMovies();
     else renderScenes();
+  };
+
+  const renderMovies = (): void => {
+    const quality = h.settings.movieQuality ?? 0;
+    const rows = MOVIE_SLOTS.map((mv, i) => {
+      const no = String(i + 1).padStart(2, "0");
+      if (!movieUnlocked(mv, h.profile)) {
+        return `<li class="scene-row locked"><span class="scene-no">${no}</span>
+          <span class="scene-name">Locked</span></li>`;
+      }
+      const url = movieUrl(mv.id, quality);
+      if (!url) {
+        return `<li class="scene-row"><span class="scene-no">${no}</span>
+          <span class="scene-name">${escapeHtml(mv.title)}</span><span class="dim">Asset not installed</span></li>`;
+      }
+      return `<li class="scene-row"><span class="scene-no">${no}</span>
+        <button type="button" class="scene-play movie-gallery-play" data-movie="${i}">Play ${escapeHtml(mv.title)}</button>
+        <span class="scene-meta">${mv.chapter}</span></li>`;
+    }).join("");
+    panel.innerHTML = `<p class="extras-count">${movieCount} / ${MOVIE_SLOTS.length} movies unlocked</p>
+      <p class="extras-note">Movies unlock when played in the story or imported from a system save (flags 200–224).</p>
+      <ol class="scene-list">${rows}</ol>`;
+    panel.querySelectorAll<HTMLButtonElement>("[data-movie]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mv = MOVIE_SLOTS[Number(btn.dataset.movie)];
+        if (!mv || !movieUnlocked(mv, h.profile)) return;
+        stopPreviewAudio();
+        h.onPlayMovie?.(mv);
+      });
+    });
   };
 
   const renderCg = (): void => {

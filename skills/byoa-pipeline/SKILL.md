@@ -16,7 +16,8 @@ not pipeline bugs: the loader logs partial loads to the console.
 python3 wa2-web/tools/extract_assets.py /path/to/game OUT --jobs 8
 ```
 
-- KCAP via `kcap.py`/`lzss.py`; non-KCAP falls back to arc_unpacker.
+- KCAP via `kcap.py`/`lzss.py`; non-KCAP falls back to arc_unpacker; `.ani` `INAS` spritesheets (`LoadBmpAnime`, `雨640x360.ani`) extract into `manifest["animations"]`.
+- Movie tiers `mvNN0/1/2` (`wa2web.movieQuality`) and matching `.vtt` subtitles populate `manifest["movies"]` / `manifest["subtitles"]`.
 - Name ciphers: nested BGM/SE/VOICE LAC names are XOR-0xFF
   (`decode_lac_name`); voice keys are `{script}_{line}` with `ic/`-prefixed
   IC keys; BGM loop pairs (`_A` intro + `_B` body) prefer `_B`.

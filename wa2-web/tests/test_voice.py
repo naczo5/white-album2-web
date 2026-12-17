@@ -195,3 +195,32 @@ def test_match_jp_to_mao_short_beat_merged_row_still_contains():
     mao = ["あのこれはどうだろうか", "つぎのしゃべりです"]
     got = match_jp_to_mao(jp, mao)
     assert got[1] == 0 and got[2] == 1
+
+
+def test_voice_anchors_beyond_3_stmts_144_130_and_vols(monkeypatch):
+    import struct
+    import build_voice
+
+    def stmt(words):
+        return words + [6, 30]
+
+    # Voice 0 anchored 6 statements ahead on (4,144); voice 1 anchored on (4,130);
+    # voice 2 stops before stealing later voice's token when separated by (4,138);
+    # both carry attenuated per-line volumes.
+    words = (
+        stmt([5, 3, 2, 5, 3, 128, 5, 3, 0, 5, 3, 0, 5, 3, 10, 4, 138])
+        + stmt([4, 195])
+        + stmt([4, 185])
+        + stmt([4, 170])
+        + stmt([4, 146])
+        + stmt([4, 154])
+        + stmt([3, 0, 4, 144])
+        + stmt([5, 3, 15, 5, 3, 80, 5, 3, 0, 5, 3, 0, 5, 3, 11, 4, 138])
+        + stmt([3, 1, 4, 130])
+    )
+    payload = (b"LSCR" + struct.pack("<II", 0x14, 0) + b"\x00" * 16
+               + struct.pack(f"<{len(words)}I", *words))
+    monkeypatch.setattr(build_voice, "load_bnr", lambda *_a: (payload, None))
+    assert build_voice.anchor_toks(b"", "syn") == [0, 1]
+    assert build_voice.voice_vols(b"", "syn") == [128, 80]
+    assert build_voice.chars_from_payload(payload, [0, 1]) == {"0": 2, "1": 15}

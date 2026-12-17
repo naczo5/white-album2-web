@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadGameData, loadNativePos, resolvePackBase } from "./data";
+import { loadGameData, loadNativePos, loadTranslationScenario, resolvePackBase } from "./data";
 
 const SCENARIO = {
   script: "1001",
@@ -147,6 +147,76 @@ describe("loadGameData external pack", () => {
     expect(await loadNativePos("https://pack.example/wa2/")).toEqual(anchors);
     expect(await loadNativePos("https://pack.example/wa2")).toEqual(anchors);
     expect(calls).toEqual(["https://pack.example/wa2/data/native-pos.json"]);
+  });
+
+  it("loads single alternate translation scripts lazily and reuses cached bundled base scripts", async () => {
+    const maoScenario = { ...SCENARIO, events: [{ t: "narrate" as const, text: "MAO line" }] };
+    const tdScenario = { ...SCENARIO, events: [{ t: "narrate" as const, text: "Todokanai line" }] };
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(url);
+      if (url === "https://pack.tx/data/bundle.json") {
+        return new Response(JSON.stringify({
+          version: 1,
+          scenarios: [maoScenario],
+          flow: FLOW,
+        }), { status: 200 });
+      }
+      if (url === "https://pack.tx/data/translations/todokanai/scripts/index.json") {
+        return new Response(JSON.stringify(["1001"]), { status: 200 });
+      }
+      if (url === "https://pack.tx/data/translations/todokanai/flow.json") {
+        return new Response(JSON.stringify(FLOW), { status: 200 });
+      }
+      if (url === "https://pack.tx/data/translations/todokanai/scripts/1001.json") {
+        return new Response(JSON.stringify(tdScenario), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }));
+
+    const data = await loadGameData("https://pack.tx", "todokanai");
+    expect(data.translation).toBe("todokanai");
+    expect(data.scenarios[0]).toEqual(tdScenario);
+    const callsBefore = calls.length;
+
+    // Pack default ("") comes from the cached bundle without any extra network fetch.
+    expect(await loadTranslationScenario("https://pack.tx", "", "1001")).toEqual(maoScenario);
+    expect(calls.length).toBe(callsBefore);
+
+    // Invalid script names (slashes, traversal, backslashes, query/hash) fail closed without fetching.
+    for (const bad of ["../bad", "a\\b", "1001?x=1", "1001#h", "1001%2f1002"]) {
+      expect(await loadTranslationScenario("https://pack.tx", "todokanai", bad)).toBeNull();
+    }
+    expect(calls.length).toBe(callsBefore);
+
+    // Fetching an overlay scenario caches across repeated imports.
+    expect(await loadTranslationScenario("https://pack.tx", "todokanai", "1001")).toEqual(tdScenario);
+    expect(await loadTranslationScenario("https://pack.tx", "todokanai", "1001")).toEqual(tdScenario);
+    expect(calls.length).toBe(callsBefore + 1);
+  });
+
+  it("evicts transient failures in loadTranslationScenario and loads loose-pack defaults", async () => {
+    const loose1002 = { ...SCENARIO, script: "1002", events: [{ t: "narrate" as const, text: "Loose MAO 1002" }] };
+    let failNext = true;
+    let fetches = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      fetches++;
+      if (url === "https://loose.tx/data/scripts/1002.json") {
+        if (failNext) {
+          failNext = false;
+          return new Response("gateway timeout", { status: 504 });
+        }
+        return new Response(JSON.stringify(loose1002), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }));
+
+    expect(await loadTranslationScenario("https://loose.tx", "", "1002")).toBeNull();
+    // Transient failure must not poison the session cache: retry succeeds.
+    expect(await loadTranslationScenario("https://loose.tx", "", "1002")).toEqual(loose1002);
+    expect(fetches).toBe(2);
+    expect(await loadTranslationScenario("https://loose.tx", "", "1002")).toEqual(loose1002);
+    expect(fetches).toBe(2);
   });
 
   it("fetches cfg.json when omitted from bundle", async () => {

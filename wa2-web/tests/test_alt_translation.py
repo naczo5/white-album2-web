@@ -263,11 +263,14 @@ class TestFilterVoicemap:
         base, alt = self._irs(tmp_path, 5, 4)
         vm = {"version": 2,
               "map": {"2001": {"1": "k"}, "1002": {"2": "k"}},
-              "chars": {"2001": {"1": 3}, "1002": {"2": 4}}}
+              "chars": {"2001": {"1": 3}, "1002": {"2": 4}},
+              "vols": {"2001": {"1": 128}, "1002": {"2": 192}}}
         out, dropped = B.filter_voicemap(vm, alt, base, ["2001", "1002"])
         assert dropped == ["2001"]
         assert "2001" not in out["map"] and "2001" not in out["chars"]
+        assert "2001" not in out["vols"]
         assert out["map"]["1002"] == {"2": "k"}
+        assert out["vols"]["1002"] == {"2": 192}
 
     def test_missing_ir_keeps_script(self, tmp_path):
         base, alt = self._irs(tmp_path, 5, 5)

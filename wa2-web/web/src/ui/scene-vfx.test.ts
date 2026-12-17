@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+  advanceSceneCamera,
   advanceSceneColour,
+  applySceneVfxPhase,
   beginSceneColour,
   chromaMatrix,
+  easeSceneCamera,
+  neutralSceneCamera,
   neutralSceneColour,
   reconcileSceneVfx,
+  resolveAutoPalette,
   resolveChromaAt,
+  sceneCameraBusy,
   sceneColourBlocksAdvance,
   sceneColourMatrix,
+  settleSceneCamera,
   settleSceneColour,
   type SceneVfxPlayback,
   type SceneVfxRecord,
@@ -194,5 +201,100 @@ describe("native chroma state", () => {
     const matrix = chromaMatrix(0);
     expect(matrix.slice(0, 5)).toEqual([77 / 256, 151 / 256, 28 / 256, 0, 0]);
     expect(matrix.slice(15)).toEqual([0, 0, 0, 1, 0]);
+  });
+});
+
+describe("per-layer .AMP palettes (effct) and TOD auto-palettes", () => {
+  it("tracks independent background/character effct selectors and TOD autoCharacter", () => {
+    const known = new Set(["evening", "night", "b001201"]);
+    const records: SceneVfxRecord[] = [
+      { ev: 1, conf: "high", effct: { file: "sepia", selector: 1 } },
+      { ev: 2, conf: "high", tod: 1 },
+      { ev: 2, conf: "high", layer: "bak", stems: ["001201"] },
+      { ev: 3, conf: "high", effct: { file: "night", selector: 2 } },
+      { ev: 4, conf: "high", effct: { file: "", selector: 0 } },
+    ];
+    const s1 = reconcileSceneVfx(null, "1001", 1, records, undefined, false, known);
+    expect(s1.effct).toEqual({ background: "sepia", character: "", autoCharacter: "" });
+    const s2 = reconcileSceneVfx(s1, "1001", 2, records, undefined, false, known);
+    expect(s2.tod).toBe(1);
+    expect(s2.effct.autoCharacter).toBe("b001201");
+    const s3 = reconcileSceneVfx(s2, "1001", 3, records, undefined, false, known);
+    expect(s3.effct.character).toBe("night");
+    const s4 = reconcileSceneVfx(s3, "1001", 4, records, undefined, false, known);
+    expect(s4.effct.background).toBe("");
+    expect(s4.effct.character).toBe("");
+
+    // Falls back to "evening"/"night"/"indoor" when specific bXXXXTV LUT is absent.
+    const autoOnly = resolveAutoPalette({ ev: 5, conf: "high", layer: "bak", stems: ["99990"] }, 2, known);
+    expect(autoOnly).toEqual({ tod: 2, autoCharacter: "night" });
+  });
+
+  it("tracks effctTouched across reconcileSceneVfx and applySceneVfxPhase for explicit clears and char-only updates (M8)", () => {
+    const records: SceneVfxRecord[] = [
+      { ev: 1, conf: "high", effct: { file: "sepia", selector: 2 } },
+      { ev: 2, conf: "high", effct: { file: "", selector: 0 } },
+    ];
+    const untouched = reconcileSceneVfx(null, "1001", 0, records);
+    expect(untouched.effctTouched).toEqual({ bg: false, char: false });
+
+    const charOnly = reconcileSceneVfx(untouched, "1001", 1, records);
+    expect(charOnly.effctTouched).toEqual({ bg: false, char: true });
+
+    const cleared = applySceneVfxPhase(charOnly, "1001", 2, [records[1]!]);
+    expect(cleared.effctTouched).toEqual({ bg: true, char: true });
+    expect(cleared.effct.background).toBe("");
+    expect(cleared.effct.character).toBe("");
+
+    // Seeking backwards resets effctTouched cleanly to base state.
+    const rewound = reconcileSceneVfx(cleared, "1001", 0, records);
+    expect(rewound.effctTouched).toEqual({ bg: false, char: false });
+  });
+});
+
+describe("dynamic 60 Hz camera S/Z/R/StopSZR", () => {
+  it("evaluates native easing modes 0..4 and advances pan/zoom/rot/StopSZR pauses cleanly", () => {
+    expect(easeSceneCamera(0, 0.5)).toBeCloseTo(0.5, 6);
+    expect(easeSceneCamera(1, 0.5)).toBeCloseTo(0.25, 6);
+    expect(easeSceneCamera(2, 0.5)).toBeCloseTo(0.75, 6);
+    expect(easeSceneCamera(3, 0.25)).toBeCloseTo(0.125, 6);
+    expect(easeSceneCamera(4, 0.25)).toBeCloseTo(0.375, 6);
+
+    const records: SceneVfxRecord[] = [
+      { ev: 1, conf: "high", layer: "bak", stems: ["000100"] },
+      { ev: 2, conf: "high", bgCam: { kind: "pan", x: 100, y: -40, frames: 4, easing: 0 } },
+      { ev: 2, conf: "high", bgCam: { kind: "zoom", scaleX: 1.5, scaleY: 1.5, frames: 4, easing: 2, px: 320, py: 180 } },
+      { ev: 2, conf: "high", bgCam: { kind: "rot", angle: 12, frames: 4, easing: 1, px: 320, py: 180 } },
+    ];
+    let vfx = reconcileSceneVfx(null, "1001", 1, records);
+    vfx = reconcileSceneVfx(vfx, "1001", 2, records);
+    expect(sceneCameraBusy(vfx.camera)).toBe(true);
+    expect(vfx.camera.pose.pivotX).toBe(320);
+
+    let cam = vfx.camera;
+    for (let i = 0; i < 4; i++) cam = advanceSceneCamera(cam);
+    expect(sceneCameraBusy(cam)).toBe(false);
+    expect(cam.pose.x).toBe(100);
+    expect(cam.pose.y).toBe(-40);
+    expect(cam.pose.scaleX).toBeCloseTo(1.5, 5);
+    expect(cam.pose.angle).toBeCloseTo(12, 5);
+
+    // StopSZR pause freezes tween progress for pauseTicks before resuming on forward advance, while seek settles.
+    const pausedRecs: SceneVfxRecord[] = [
+      { ev: 1, conf: "high", bgCam: { kind: "pan", x: 80, y: 0, frames: 2, easing: 0 } },
+      { ev: 1, conf: "high", bgCamStop: { paused: true, frames: 2 } },
+    ];
+    const pStart = reconcileSceneVfx(null, "1001", 0, pausedRecs);
+    let pCam = reconcileSceneVfx(pStart, "1001", 1, pausedRecs).camera;
+    expect(pCam.paused).toBe(true);
+    pCam = advanceSceneCamera(pCam);
+    expect(pCam.pose.x).toBe(0);
+    pCam = advanceSceneCamera(pCam);
+    expect(pCam.paused).toBe(false);
+    const settled = settleSceneCamera(pCam);
+    expect(settled.pose.x).toBe(80);
+    expect(sceneCameraBusy(settled)).toBe(false);
+    expect(reconcileSceneVfx(null, "1001", 1, pausedRecs).camera.paused).toBe(false);
+    expect(settleSceneCamera(neutralSceneCamera()).paused).toBe(false);
   });
 });

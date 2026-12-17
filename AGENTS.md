@@ -80,6 +80,8 @@ With the game data present (`WA2_EN_PAK` / `--game`) the same gates grow to full
 - Fast production shell check (avoids copying multi-GB `web/public/assets` into `dist/`):
   `node --input-type=module -e 'import { build } from "vite"; await build({ publicDir: false, build: { outDir: "/tmp/wa2-dist-check", emptyOutDir: true } });'`
 
+> **Cloudflare PR check (`Workers Builds: white-album2-web`):** PR checks run on non-`master` branches and report failure because Cloudflare deployment builds target `master`; verify shell builds locally with `npx tsc --noEmit` + Vite `build()`.
+
 `--game` unlocks the asset-dependent steps (luts, flags, bnr choice gate).
 Copy `OUT/data/*` → `web/public/data/`; assets via `extract_assets.py`
 (see `docs/BYOA.md`). `web/public/data` and `web/public/assets` are

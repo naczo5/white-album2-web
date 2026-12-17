@@ -138,6 +138,16 @@ export interface BgmData {
   cues: Record<string, BgmCue[]>;
 }
 
+/** Parsed Leaf INAS sprite animation (manifest.animations). */
+export interface InasAnimation {
+  rate: number;
+  textures: string[];
+  /** frames[frameIdx][pieceIdx] = [texIdx, sx, sy, w, h, x, y] */
+  frames: number[][][];
+  /** clips[clipIdx][stepIdx] = [op, arg, dur] (0=end, 1=frame, 2=loopStart, 3=loopEnd) */
+  clips: number[][][];
+}
+
 /** Per-line voice map (built by tools/build_voice.py from .bnr (4,138)).
  * Keys are event indices; values are exact archive line keys (v2:
  * "1008_0199" / "ic/1002_0000", resolved via the family-base chain) or
@@ -150,6 +160,9 @@ export interface VoiceMapData {
    * the EroMode voice filter (slots 1..5 are the five heroines). Missing
    * events are unfiltered, never guessed. */
   chars?: Record<string, Record<string, number>>;
+  /** Optional per-line native voice attenuation (`0..255` from (4,138) arg1
+   * when != default `256`). */
+  vols?: Record<string, Record<string, number>>;
 }
 
 /** Display-name overrides (tools/build_voice.py from the MAO manuscript):
@@ -193,8 +206,31 @@ export interface BnrRec {
   colour?: { frames: number; returnFrames: number | null; rgb: number[] };
   /** Image chroma setting (0..256): selector 0 = both, 1 = background, 2 = character. */
   chroma?: { value: number; selector: number };
+  /** Screen/layer .AMP palette effect (4,172) [stem, selector 0/1/2]. */
+  effct?: { file: string; selector: number };
+  /** Explicit SetTimeMode (4,170) time-of-day lighting (0..3). */
+  tod?: number;
+  /** Experimental camera hint (`conf: "hypothesis"` only; does not drive playback). */
   cam?: { zoom: number; dur: number };
   fadeMs?: number;
+  /** Backdrop transition effect (11..14 zoom, 16..19 slide, >=128 mask wipe). */
+  effect?: number;
+  /** Mask transition mode (0..3) when effect >= 128. */
+  maskMode?: number;
+  /** Dynamic 60 Hz background camera S(210), Z(211), R(212). */
+  bgCam?:
+    | { kind: "pan"; x: number; y: number; frames: number; easing: number }
+    | { kind: "zoom"; scaleX: number; scaleY: number; frames: number; easing: number; px: number; py: number }
+    | { kind: "rot"; angle: number; frames: number; easing: number; px: number; py: number };
+  /** Dynamic camera wait barrier WSZ (4,213). */
+  bgCamWait?: boolean;
+  /** Dynamic camera pause/stop StopSZR (4,214). */
+  bgCamStop?: { paused: boolean; frames: number };
+  /** Extended multi-channel voice ops VX(139)/VW(140)/VS(141)/VXV(235). */
+  vx?: { ch: number; sp: number; key: string; vol: number; loop: boolean };
+  vw?: { ch: number; interruptible: boolean };
+  vs?: { ch: number; fadeMs?: number };
+  vxv?: { ch: number; vol: number; fadeMs?: number };
   /** Standing sprite show (4,154)/(4,155): prefix id + full filename
    * stem ("kaz001101"), resolved char\{prefix}{base+face:06d}. */
   /** Standing sprite show (4,154)/(4,155): prefix id + full filename
@@ -242,12 +278,22 @@ export interface BnrRec {
   };
   /** Weather stop (4,175). */
   weatherStop?: boolean;
-  /** Screen shake (4,150) [type, strength, frames]; types 1/9 are valid. */
-  shake?: { type: number; strength: number; frames: number };
+  /** Screen shake (4,150)/(4,231) [type, strength, frames, ...]; stop (4,151). */
+  shake?: {
+    type: number;
+    strength: number;
+    frames: number;
+    direction?: number;
+    speed?: number;
+    scope?: number;
+    wait?: boolean;
+  };
+  shakeStop?: boolean;
   /** Calendar stamp (4,203) [year, month, day, weekday]. */
   cal?: { year: number; month: number; day: number; dow: number; mode?: number; display?: boolean };
-  /** BMP overlay layer (4,176): id, filename, z-order and source folder. */
+  /** BMP overlay layer (4,176) and animated BMP (4,177). */
   bmp?: { id: number; file: string; folder?: string; z: number; independent?: boolean };
+  bmpAnime?: { id: number; file: string; folder?: string; z: number; independent?: boolean };
   /** BMP release (4,180) [id]. */
   bmpRelease?: number;
   /** BMP opacity/fade (4,185) [id, mode, alpha 0-255, frames]. Mode 3/4 are
@@ -259,12 +305,19 @@ export interface BnrRec {
   bmpRect?: { id: number; x: number; y: number; w: number; h: number };
   /** BMP zoom (4,191) [id, pivotX, pivotY, scale]. */
   bmpScale?: { id: number; x: number; y: number; scale: number };
-  /** Engine wait (4,194) [frames,0,flag] in 60 Hz frames. */
+  /** Engine wait (4,194)/(4,236) [frames,rel,uninterruptible,readable]. */
   wait?: number;
-  /** True when (4,194) arg 2 is non-zero (skip does not bypass this wait). */
+  waitRelative?: boolean;
+  waitReadable?: boolean;
+  /** True when (4,194)/(4,236) arg 2 is non-zero (skip does not bypass this wait). */
   waitUninterruptible?: boolean;
-  /** NovelMode (4,220) [flag] and EroMode (4,221) [flag] state. */
+  /** Blocking key-wait K (4,135). */
+  waitKey?: boolean;
+  /** Demo mode SetDemoMode (4,136). */
+  demoMode?: { mode: number; ticks: number };
+  /** NovelMode (4,220) [flag], NB/NBR (4,233)/(4,234), and EroMode (4,221) [flag] state. */
   novel?: boolean;
+  novelHide?: { hide: boolean; frames: number; wait?: boolean };
   ero?: boolean;
   conf: "high" | "hypothesis";
 }
@@ -517,6 +570,10 @@ export interface StoredSettings {
   voiceVol: number; // 0..1
   seVol: number; // 0..1; engine default se_vol = 195/255
   bgmVol: number; // 0..1
+  /** Native master volume (`all_vol`, default 195/255). Multiplies all mix buses. */
+  allVol: number; // 0..1
+  /** Preferred movie encode suffix (`0` = high `mvNN0`, `1` = low `mvNN1`, `2` = medium `mvNN2`). */
+  movieQuality: 0 | 1 | 2;
   /** Original `ero_voice`: play non-heroine voices during EroMode scenes. */
   eroVoice: boolean;
   skipRead: boolean; // true: Ctrl skips only already-read lines

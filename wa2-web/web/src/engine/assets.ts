@@ -3,9 +3,12 @@
 // Missing assets resolve to `null` and the UI renders tasteful placeholders,
 // so the game is fully playable text-first with zero assets installed.
 
+import type { InasAnimation } from "./types";
+
 export interface AssetManifest {
   version: 1;
   images: Record<string, string>;
+  animations?: Record<string, InasAnimation>;
   bgm: Record<string, string>;
   sfx: Record<string, string>;
   voice: Record<string, string>;
@@ -147,31 +150,59 @@ export function seUrl(id: number | string, chapter?: string): string | null {
   return null;
 }
 
+export type MovieQuality = 0 | 1 | 2;
+
+const MOVIE_SUFFIX_ORDER: Record<MovieQuality, readonly string[]> = {
+  0: ["0", "1", "2"],
+  1: ["1", "2", "0"],
+  2: ["2", "0", "1"],
+};
+
+export function animationSpec(file: string, chapter?: string): InasAnimation | null {
+  const table = manifest?.animations;
+  if (!table) return null;
+  if (chapter === "intro") {
+    const ic = table[`ic/${file}`] ?? table[`ic/${file.toLowerCase()}`];
+    if (ic) return ic;
+  }
+  return table[file] ?? table[file.toLowerCase()] ?? null;
+}
+
 export function resolveMovieUrl(
   table: Record<string, string> | undefined,
   id: string,
+  quality: MovieQuality = 0,
 ): string | null {
-  // Engine cues are mvNN; files are mvNN0 (high) / mvNN1 (low) pairs.
+  // Engine cues are mvNN; files are mvNN0 (high) / mvNN1 (low) / optional mvNN2 pairs.
   const key = id.toLowerCase();
-  return lookup(table, key) ??
-    lookup(table, `${key}0`) ??
-    lookup(table, `${key}1`) ??
-    lookup(table, `${key}.mp4`);
+  if (quality === 0) {
+    const direct = lookup(table, key);
+    if (direct) return direct;
+  }
+  for (const sfx of MOVIE_SUFFIX_ORDER[quality]) {
+    const hit = lookup(table, `${key}${sfx}`);
+    if (hit) return hit;
+  }
+  return lookup(table, key) ?? lookup(table, `${key}.mp4`);
 }
 
-export function movieUrl(id: string): string | null {
-  return resolveMovieUrl(manifest?.movies, id);
+export function movieUrl(id: string, quality: MovieQuality = 0): string | null {
+  return resolveMovieUrl(manifest?.movies, id, quality);
 }
 
 /** WebVTT track for a movie cue, if the pack ships one.
- * Same key chain as the movie file (mv01 -> mv010 / mv011), and the
- * `.mp4`-stripped form so `mv010.mp4.vtt`-style manifests also resolve. */
-export function subtitleUrl(id: string): string | null {
+ * Matches movie suffix priority so mv010/mv011/mv012 subtitle tracks stay aligned. */
+export function subtitleUrl(id: string, quality: MovieQuality = 0): string | null {
   const key = id.toLowerCase();
-  return lookup(manifest?.subtitles, key) ??
-    lookup(manifest?.subtitles, `${key}0`) ??
-    lookup(manifest?.subtitles, `${key}1`) ??
-    lookup(manifest?.subtitles, `${key}.mp4`);
+  if (quality === 0) {
+    const direct = lookup(manifest?.subtitles, key);
+    if (direct) return direct;
+  }
+  for (const sfx of MOVIE_SUFFIX_ORDER[quality]) {
+    const hit = lookup(manifest?.subtitles, `${key}${sfx}`);
+    if (hit) return hit;
+  }
+  return lookup(manifest?.subtitles, key) ?? lookup(manifest?.subtitles, `${key}.mp4`);
 }
 
 /**
@@ -211,8 +242,14 @@ export function voiceUrl(script: string, tok: number | undefined, chapter?: stri
  * as resolved by tools/build_voice.py (family-base chain for variant
  * scripts). Preferred path: the key IS the manifest key.
  */
-export function voiceUrlByKey(key: string): string | null {
-  return lookup(manifest?.voice, key);
+export function voiceUrlByKey(key: string, chapter?: string): string | null {
+  const direct = lookup(manifest?.voice, key);
+  if (direct) return direct;
+  if (!key.startsWith("ic/") && !key.startsWith("IC/")) {
+    const ic = lookup(manifest?.voice, `ic/${key}`);
+    if (ic && (chapter === "intro" || chapter === undefined)) return ic;
+  }
+  return null;
 }
 
 export function hasAssets(): boolean {
@@ -371,6 +408,7 @@ export function preloadImage(url: string | null): Promise<boolean> {
   if (typeof Image === "undefined") return Promise.resolve(false);
   const p = new Promise<boolean>((resolve) => {
     const img = new Image();
+    img.crossOrigin = "anonymous";
     img.decoding = "async";
     img.onload = () => resolve(true);
     img.onerror = () => resolve(false);

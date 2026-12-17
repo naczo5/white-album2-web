@@ -47,7 +47,7 @@ import {
 } from "../engine/sys-save";
 import { getReadKeys, ingestReadKeys } from "./reader";
 import { sceneLabel } from "./flowchart";
-import type { BnrData, FlowData, FullBackupData, NativePosData, SaveData, SysProfile, SysSlotsTable } from "../engine/types";
+import type { BnrData, FlowData, FullBackupData, NativePosData, SaveData, Scenario, SysProfile, SysSlotsTable } from "../engine/types";
 
 export const MAX_JSON_IMPORT_BYTES = 25 * 1024 * 1024;
 
@@ -55,6 +55,12 @@ export interface BackupRestoredInfo {
   /** True when the restored settings specify a different available translation
    * that takes effect after a page reload. */
   translationChanged?: boolean;
+}
+
+export interface AlternateTranslationSource {
+  id: string;
+  label?: string;
+  loadScript(scriptId: string): Promise<Scenario | null>;
 }
 
 export interface SaveHooks {
@@ -82,6 +88,9 @@ export interface SaveHooks {
   /** Lazy loader for the import-only `.bnr` anchors; called on the first
    * native import when `nativePos` is null (boot does not fetch the file). */
   loadNativePos?: () => Promise<NativePosData | null>;
+  /** Alternate script translations in this pack so native `.sav` files from
+   * another translation can still resolve to the shared script spine. */
+  altTranslations?: AlternateTranslationSource[];
   /** Called after an import/removal so callers can repaint and re-sync. */
   onProfileChange?(p: SysProfile | null): void;
   /** Called after a full backup is written to storage so callers can sync
@@ -274,26 +283,35 @@ export function exportFullBackupAction(opts: {
   return backup;
 }
 
-/** Prefer a route/variant script when the native save names one; fall back
- * to the base script. Returns every ambiguous line candidate so the user
- * can choose instead of silently landing in the wrong scene. `nativePos`
- * (.bnr label anchors) ranks duplicates by the save's own ScriptPos. */
-export function nativeCandidates(
-  router: Router,
-  native: NativeSave,
-  nativePos?: NativePosData | null,
-) {
+function nativeRouteVariants(
+  scripts: ReadonlyMap<string, unknown>,
+  native: Pick<NativeSave, "script" | "route">,
+): string[] {
   const base = native.script;
   const route = native.route.replace(/^0+/, "");
   const variants: string[] = [];
   if (route) {
-    for (const id of router.scripts.keys()) {
+    for (const id of scripts.keys()) {
       if (id !== base && id.startsWith(`${base}_`) &&
         (id.startsWith(`${base}_${native.route}`) || id.startsWith(`${base}_${route}`))) {
         variants.push(id);
       }
     }
   }
+  return variants;
+}
+
+/** Prefer a route/variant script when the native save names one; fall back
+ * to the base script. Returns every ambiguous line candidate so the user
+ * can choose instead of silently landing in the wrong scene. `nativePos`
+ * (.bnr label anchors) ranks duplicates by the save's own ScriptPos. */
+export function nativeCandidates(
+  router: Pick<Router, "scripts">,
+  native: NativeSave,
+  nativePos?: NativePosData | null,
+): NativePosition[] {
+  const base = native.script;
+  const variants = nativeRouteVariants(router.scripts, native);
   // A route variant wins only on an exact line match; a fuzzy/choice match
   // in a variant is not enough to move the user into another file. Collect
   // exact candidates from every matching variant instead of silently
@@ -314,6 +332,67 @@ export function nativeCandidates(
   if (exact.length > 0) return exact;
   const scenario = router.scripts.get(base);
   return scenario ? findNativeCandidates(native, scenario, nativePos) : [];
+}
+
+function remapAltNativePositions(
+  positions: NativePosition[],
+  altScripts: ReadonlyMap<string, Scenario>,
+  targetScripts: ReadonlyMap<string, Scenario>,
+  defaultScript: string,
+): NativePosition[] {
+  const out: NativePosition[] = [];
+  for (const p of positions) {
+    const sid = p.script ?? defaultScript;
+    const srcSc = altScripts.get(sid);
+    const dstSc = targetScripts.get(sid);
+    if (!srcSc || !dstSc || srcSc.events.length !== dstSc.events.length || p.event >= dstSc.events.length) {
+      continue;
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+/** Resolve a native `.sav` against the active translation first, then fall back
+ * across any alternate pack translations so cross-translation imports work
+ * without forcing the player to switch translations first. An exact or choice
+ * match always wins over a fuzzy overlap match in the wrong translation. */
+export async function findNativeCandidatesAcrossTranslations(
+  router: Pick<Router, "scripts">,
+  native: NativeSave,
+  nativePos?: NativePosData | null,
+  altTranslations?: AlternateTranslationSource[],
+): Promise<{ positions: NativePosition[]; matchedTranslation?: string }> {
+  const direct = nativeCandidates(router, native, nativePos);
+  const directExact = direct.some((p) => p.confidence === "exact" || p.confidence === "choice");
+  if (directExact || !altTranslations?.length) {
+    return { positions: direct };
+  }
+  const candidateIds = [...new Set([...nativeRouteVariants(router.scripts, native), native.script])];
+  let altFallback: { positions: NativePosition[]; matchedTranslation?: string } | null = null;
+  for (const source of altTranslations) {
+    const loaded = await Promise.all(
+      candidateIds.map(async (id) => [id, await source.loadScript(id)] as const),
+    );
+    const altScripts = new Map<string, Scenario>();
+    for (const [id, sc] of loaded) {
+      if (sc) altScripts.set(id, sc);
+    }
+    if (altScripts.size === 0) continue;
+    const hits = nativeCandidates({ scripts: altScripts }, native, nativePos);
+    if (hits.length === 0) continue;
+    const mapped = remapAltNativePositions(hits, altScripts, router.scripts, native.script);
+    if (mapped.length === 0) continue;
+    const label = source.label || source.id;
+    if (mapped.some((p) => p.confidence === "exact" || p.confidence === "choice")) {
+      return { positions: mapped, matchedTranslation: label };
+    }
+    if (!altFallback) {
+      altFallback = { positions: mapped, matchedTranslation: label };
+    }
+  }
+  if (direct.length > 0) return { positions: direct };
+  return altFallback ?? { positions: [] };
 }
 
 const CHAPTER_LABEL: Record<string, string> = {
@@ -517,6 +596,178 @@ export function handleJsonImportFile(
     h.notify("Could not read that file.");
   };
   reader.readAsText(file);
+}
+
+export interface NativeImportFileLike {
+  name: string;
+  size: number;
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+/** Serialize native-import batches so rapid selections cannot snapshot stale
+ * `native.imports` before a pending network translation lookup writes back. */
+let nativeImportQueue: Promise<unknown> = Promise.resolve();
+let nativeImportBusy = false;
+
+/** Import a batch of native PC `.sav` / `Sys.sav` files, matching against the
+ * active translation first and falling back across alternate pack translations. */
+export function importNativeSaveFiles(
+  files: readonly NativeImportFileLike[],
+  h: Pick<
+    SaveHooks,
+    "router" | "save" | "sysSlots" | "flow" | "profile" | "nativePos" | "loadNativePos" | "altTranslations" | "onProfileChange" | "notify"
+  >,
+  storage: Storage | null = getBrowserStorage(),
+): Promise<SysProfile | null> {
+  const run = nativeImportQueue.then(() => runNativeSaveImportBatch(files, h, storage));
+  nativeImportQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function runNativeSaveImportBatch(
+  files: readonly NativeImportFileLike[],
+  h: Pick<
+    SaveHooks,
+    "router" | "save" | "sysSlots" | "flow" | "profile" | "nativePos" | "loadNativePos" | "altTranslations" | "onProfileChange" | "notify"
+  >,
+  storage: Storage | null,
+): Promise<SysProfile | null> {
+  const imported = readNativeImportsFromStorage(storage);
+  let profile = h.profile ?? readProfile(storage);
+  let nativePos = h.nativePos ?? null;
+  let loadedNativePos = nativePos !== null;
+  let added = 0;
+  let systems = 0;
+  let sysImported: SysImportResult | null = null;
+  const sysWrongSize: number[] = [];
+  const sysTruncated: number[] = [];
+  let sysUnreadable = 0;
+  let sysUnsupported = 0;
+  let skipped = 0;
+  let japanese = 0;
+  const matchedAltTx = new Set<string>();
+  let runSave = h.save;
+  for (const file of files) {
+    try {
+      const looksSystem = /^sys\.sav$/i.test(file.name) || file.size === NATIVE_SYS_SIZE;
+      if (file.size > NATIVE_SYS_SIZE) {
+        if (looksSystem) sysWrongSize.push(file.size);
+        else skipped++;
+        continue;
+      }
+      const buffer = await file.arrayBuffer();
+      const parsed = parseNativeFile(buffer, file.name);
+      if (parsed.kind === "system") {
+        systems++;
+        if (!h.sysSlots || !h.flow) {
+          sysUnsupported++;
+          continue;
+        }
+        const result = importSysSave(
+          buffer, file.name, h.sysSlots, h.router, h.flow, runSave, storage,
+        );
+        if (!result.ok) {
+          if (result.reason === "truncated") sysTruncated.push(result.size);
+          else sysUnreadable++;
+          continue;
+        }
+        sysImported = result;
+        runSave = result.save;
+        profile = result.profile;
+        h.onProfileChange?.(result.profile);
+        continue;
+      }
+      if (parsed.kind !== "slot") {
+        skipped++;
+        continue;
+      }
+      if (!loadedNativePos && h.loadNativePos) {
+        nativePos = await h.loadNativePos();
+        loadedNativePos = true;
+      }
+      const resolved = await findNativeCandidatesAcrossTranslations(
+        h.router,
+        parsed.save,
+        nativePos,
+        h.altTranslations,
+      );
+      const positions = resolved.positions;
+      if (positions.length === 0) {
+        if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(parsed.save.text)) japanese++;
+        skipped++;
+        continue;
+      }
+      if (resolved.matchedTranslation) matchedAltTx.add(resolved.matchedTranslation);
+      // Preserve the ranking: candidate 1 (the ScriptPos-ranked best)
+      // must render first, not last. `unshift(...group)` keeps group order.
+      const group = positions.map((pos, i) => nativeToSave(
+        parsed.save, pos, file.name, i + 1, positions.length,
+        { router: h.router, profileGameFlags: profile?.gameFlags, nativePos },
+      ));
+      imported.unshift(...group);
+      added += group.length;
+    } catch {
+      skipped++;
+    }
+  }
+  const sysNote = sysImported
+    ? `Sys.sav imported: ${sysImported.readKeys.length.toLocaleString("en-US")} read lines ` +
+      `(${sysImported.addedReadKeys.toLocaleString("en-US")} new), ` +
+      `${sysImported.profile.visited.length} visited scripts, ` +
+      `${sysImported.profile.endings.length} endings, ` +
+      `${sysImported.profile.cg.length} gallery CGs, ` +
+      `${sysImported.profile.music.length} music tracks, ` +
+      `${profileMovieLabel(sysImported.profile)}; ` +
+      `reading position unchanged`
+    : "";
+  const storageNote = sysImported
+    ? sysStorageNote(sysImported.profileSaved, sysImported.readKeysPersisted)
+    : "";
+  const sysSizeNotes = sysSkipNote({
+    wrongSize: sysWrongSize,
+    truncated: sysTruncated,
+    unreadable: sysUnreadable,
+    unsupported: sysUnsupported,
+  });
+  if (added > 0) {
+    const persisted = writeNativeImportsToStorage(storage, imported);
+    const extra = [
+      !persisted ? "browser storage is full, so the list could not be persisted" : "",
+      matchedAltTx.size > 0 ? `matched via ${[...matchedAltTx].join(", ")}` : "",
+      storageNote,
+      sysNote,
+      sysSizeNotes,
+      japanese ? `${japanese} Japanese-language save(s) could not be matched to the English script` : "",
+      skipped && !japanese ? `${skipped} file(s) skipped` : "",
+    ].filter(Boolean).join("; ");
+    h.notify(`Imported ${added} native save option${added === 1 ? "" : "s"}${extra ? `; ${extra}` : ""}.`);
+  } else if (sysNote) {
+    const trailer = [
+      storageNote,
+      sysSizeNotes,
+      skipped && !japanese ? `${skipped} other file(s) skipped` : "",
+    ].filter(Boolean).join("; ");
+    h.notify(`${sysNote}${trailer ? `; ${trailer}` : ""}.`);
+  } else if (sysWrongSize.length > 0) {
+    h.notify(
+      `That file is ${sysWrongSize[0]!.toLocaleString("en-US")} bytes; a Sys.sav is exactly ` +
+      `${NATIVE_SYS_SIZE.toLocaleString("en-US")} bytes, so it was not imported.`,
+    );
+  } else if (sysTruncated.length > 0) {
+    h.notify(
+      `Sys.sav is shorter than the expected ${NATIVE_SYS_SIZE.toLocaleString("en-US")} bytes; ` +
+      "the copy is truncated, so nothing was imported.",
+    );
+  } else if (sysUnreadable > 0) {
+    h.notify("Sys.sav could not be decoded; nothing was imported.");
+  } else if (systems > 0) {
+    h.notify("Sys.sav was recognized, but this build has no slot table to decode it with.");
+  } else if (japanese > 0) {
+    h.notify("Native saves were read, but their text is Japanese; this build matches English-patched saves only.");
+  } else {
+    h.notify(`No native saves matched this build (${skipped} skipped).`);
+  }
+  return profile;
 }
 
 export function renderSaves(el: HTMLElement, h: SaveHooks): void {
@@ -807,140 +1058,21 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   });
 
   const nativeImp = el.querySelector("[data-native-imp]") as HTMLInputElement | null;
-  el.querySelector("[data-native-trigger]")?.addEventListener("click", () => nativeImp?.click());
+  const nativeTrigger = el.querySelector("[data-native-trigger]") as HTMLButtonElement | null;
+  if (nativeTrigger) nativeTrigger.disabled = nativeImportBusy;
+  nativeTrigger?.addEventListener("click", () => { if (!nativeImportBusy) nativeImp?.click(); });
   nativeImp?.addEventListener("change", async () => {
     const files = [...(nativeImp.files ?? [])];
     nativeImp.value = "";
-    if (files.length === 0) return;
-    const imported = readNativeImportsFromStorage(storage);
-    let added = 0;
-    let systems = 0;
-    let sysImported: SysImportResult | null = null;
-    /** Files that are clearly a `Sys.sav` but not the full expected size. */
-    const sysWrongSize: number[] = [];
-    /** Cuts of a `Sys.sav` that stopped half-way (a real but partial file). */
-    const sysTruncated: number[] = [];
-    let sysUnreadable = 0;
-    let sysUnsupported = 0;
-    let skipped = 0;
-    let japanese = 0;
-    let runSave = h.save;
-    for (const file of files) {
-      try {
-        const looksSystem = /^sys\.sav$/i.test(file.name) || file.size === NATIVE_SYS_SIZE;
-        if (file.size > NATIVE_SYS_SIZE) {
-          // Only a `Sys.sav` name can be a wrong-size system save; any other
-          // oversized upload is just not a save this build reads.
-          if (looksSystem) sysWrongSize.push(file.size);
-          else skipped++;
-          continue;
-        }
-        const buffer = await file.arrayBuffer();
-        const parsed = parseNativeFile(buffer, file.name);
-        if (parsed.kind === "system") {
-          systems++;
-          if (!h.sysSlots || !h.flow) {
-            sysUnsupported++;
-            continue;
-          }
-          const result = importSysSave(
-            buffer, file.name, h.sysSlots, h.router, h.flow, runSave, storage,
-          );
-          if (!result.ok) {
-            if (result.reason === "truncated") sysTruncated.push(result.size);
-            else sysUnreadable++;
-            continue;
-          }
-          sysImported = result;
-          runSave = result.save;
-          profile = result.profile;
-          h.onProfileChange?.(result.profile);
-          continue;
-        }
-        if (parsed.kind !== "slot") {
-          skipped++;
-          continue;
-        }
-        const nativePos = h.nativePos ?? (h.loadNativePos ? await h.loadNativePos() : null);
-        const positions = nativeCandidates(h.router, parsed.save, nativePos);
-        if (positions.length === 0) {
-          if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(parsed.save.text)) japanese++;
-          skipped++;
-          continue;
-        }
-        // Preserve the ranking: candidate 1 (the ScriptPos-ranked best)
-        // must render first, not last. `unshift(...group)` keeps group order.
-        const group = positions.map((pos, i) => nativeToSave(
-          parsed.save, pos, file.name, i + 1, positions.length,
-          { router: h.router, profileGameFlags: profile?.gameFlags, nativePos },
-        ));
-        imported.unshift(...group);
-        added += group.length;
-      } catch {
-        skipped++;
-      }
+    if (files.length === 0 || nativeImportBusy) return;
+    nativeImportBusy = true;
+    if (nativeTrigger) nativeTrigger.disabled = true;
+    try {
+      profile = await importNativeSaveFiles(files, { ...h, profile }, storage);
+    } finally {
+      nativeImportBusy = false;
+      renderSaves(el, { ...h, profile });
     }
-    const sysNote = sysImported
-      ? `Sys.sav imported: ${sysImported.readKeys.length.toLocaleString("en-US")} read lines ` +
-        `(${sysImported.addedReadKeys.toLocaleString("en-US")} new), ` +
-        `${sysImported.profile.visited.length} visited scripts, ` +
-        `${sysImported.profile.endings.length} endings, ` +
-        `${sysImported.profile.cg.length} gallery CGs, ` +
-        `${sysImported.profile.music.length} music tracks, ` +
-        `${profileMovieLabel(sysImported.profile)}; ` +
-        `reading position unchanged`
-      : "";
-    // Storage can reject the profile and/or the read set while the parse
-    // itself succeeded: never report a durable import we did not write.
-    const storageNote = sysImported
-      ? sysStorageNote(sysImported.profileSaved, sysImported.readKeysPersisted)
-      : "";
-    /** Wrong-size and truncated reads are different mistakes: a file that is
-     * not `Sys.sav` at all, versus a copy that stopped mid-write. */
-    const sysSizeNotes = sysSkipNote({
-      wrongSize: sysWrongSize,
-      truncated: sysTruncated,
-      unreadable: sysUnreadable,
-      unsupported: sysUnsupported,
-    });
-    if (added > 0) {
-      const persisted = writeNativeImportsToStorage(storage, imported);
-      const extra = [
-        !persisted ? "browser storage is full, so the list could not be persisted" : "",
-        storageNote,
-        sysNote,
-        sysSizeNotes,
-        japanese ? `${japanese} Japanese-language save(s) could not be matched to the English script` : "",
-        skipped && !japanese ? `${skipped} file(s) skipped` : "",
-      ].filter(Boolean).join("; ");
-      h.notify(`Imported ${added} native save option${added === 1 ? "" : "s"}${extra ? `; ${extra}` : ""}.`);
-    } else if (sysNote) {
-      const trailer = [
-        storageNote,
-        sysSizeNotes,
-        skipped && !japanese ? `${skipped} other file(s) skipped` : "",
-      ].filter(Boolean).join("; ");
-      h.notify(`${sysNote}${trailer ? `; ${trailer}` : ""}.`);
-    } else if (sysWrongSize.length > 0) {
-      h.notify(
-        `That file is ${sysWrongSize[0]!.toLocaleString("en-US")} bytes; a Sys.sav is exactly ` +
-        `${NATIVE_SYS_SIZE.toLocaleString("en-US")} bytes, so it was not imported.`,
-      );
-    } else if (sysTruncated.length > 0) {
-      h.notify(
-        `Sys.sav is shorter than the expected ${NATIVE_SYS_SIZE.toLocaleString("en-US")} bytes; ` +
-        "the copy is truncated, so nothing was imported.",
-      );
-    } else if (sysUnreadable > 0) {
-      h.notify("Sys.sav could not be decoded; nothing was imported.");
-    } else if (systems > 0) {
-      h.notify("Sys.sav was recognized, but this build has no slot table to decode it with.");
-    } else if (japanese > 0) {
-      h.notify("Native saves were read, but their text is Japanese; this build matches English-patched saves only.");
-    } else {
-      h.notify(`No native saves matched this build (${skipped} skipped).`);
-    }
-    renderSaves(el, { ...h, profile });
   });
 
   el.querySelector("[data-profile-remove]")?.addEventListener("click", () => {

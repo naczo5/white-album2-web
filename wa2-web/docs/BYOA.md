@@ -194,12 +194,12 @@ npm run build && npm run preview         # production preview
 ```
 
 Saves: `Save / Load` screen — progress lives in a file YOU own
-(download JSON, re-import anywhere) plus 8 browser slots + autosave.
-The reader also has Q.Save / Q.Load; Save/Load exposes the autosave and a
-manual quick-save row. The same screen imports original-PC
-`save_XX.sav` / `save_Q.sav` files from the game folder (`Sys.sav` is
-recognised but its global read/choice flags are not imported yet; see
-docs/PARSING.md).
+(download JSON or full backup, re-import anywhere) plus 100 browser
+slots, quick save, and autosave (shared across active translations). The
+reader also has Q.Save / Q.Load; Save/Load imports original-PC
+`save_XX.sav` / `save_Q.sav` files across any English translation in the
+pack as well as `Sys.sav` global progress (`readKeys`, endings, CGs,
+music, and movies; see docs/PARSING.md).
 
 ## 4. External pack URL (`VITE_PACK_URL` / `?pack=`)
 

@@ -43,7 +43,9 @@ MAO-TLs repo (clone or Pages, pinned EXPECTED = 2.1.0)
   `tools/build_sys_table.py`); the UI merges the profile into read state,
   endings and the flowchart without touching the run save.
 - `ui/saves.ts` — quick save/load row, autosave load/export row, native
-  import list, JSON slots; `reader.ts` exposes desktop Q.Save/Q.Load.
+  import list (resolving native `.sav` positions across all translations
+  in a multi-translation pack via lazy `<script>.json` fallback), JSON slots;
+  `reader.ts` exposes desktop Q.Save/Q.Load.
 - `engine/assets.ts` — manifest lookup with null fallback (text-first
   placeholders when assets are missing).
 - `engine/vtt.ts` — WebVTT parser for movie subtitles (two regions,

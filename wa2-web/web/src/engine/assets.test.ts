@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { audioPreloadStatus, bgmIntroUrl, bgmLoopUrl, bgmSoloUrl, bgmTrackUrl, clearAudioPackCache, imageUrl, loadManifest, movieUrl, preloadAudio, resolveAudioUrl, resolveMovieUrl, seUrl, subtitleUrl, voiceUrl } from "./assets";
+import { audioPreloadStatus, bgmIntroUrl, bgmLoopUrl, bgmSoloUrl, bgmTrackUrl, clearAudioPackCache, imageUrl, loadManifest, movieUrl, preloadAudio, preloadImage, resolveAudioUrl, resolveMovieUrl, seUrl, subtitleUrl, voiceUrl, voiceUrlByKey } from "./assets";
 
 const TABLE = {
   mv000: "movie/mv000.mp4",
@@ -9,7 +9,16 @@ const TABLE = {
 };
 
 describe("movie cue resolution (engine mvNN -> file mvNN0/1 pairs)", () => {
-  it("prefers the high variant, falls back to low", () => {
+  it("prefers requested quality tier and falls back cleanly across variants", () => {
+    const multi = {
+      mv010: "movie/mv010.mp4",
+      mv011: "movie/mv011.mp4",
+      mv012: "movie/mv012.mp4",
+    };
+    expect(resolveMovieUrl(multi, "mv01", 0)).toBe("movie/mv010.mp4");
+    expect(resolveMovieUrl(multi, "mv01", 1)).toBe("movie/mv011.mp4");
+    expect(resolveMovieUrl(multi, "mv01", 2)).toBe("movie/mv012.mp4");
+    expect(resolveMovieUrl({ mv010: "movie/mv010.mp4" }, "mv01", 2)).toBe("movie/mv010.mp4");
     expect(resolveMovieUrl(TABLE, "mv01")).toBe("movie/mv010.mp4");
     expect(resolveMovieUrl({ mv011: "movie/mv011.mp4" }, "mv01")).toBe("movie/mv011.mp4");
     expect(resolveMovieUrl(TABLE, "mv10")).toBe("movie/mv100.mp4");
@@ -346,6 +355,79 @@ describe("chunked .vpk audio resolution", () => {
     }));
     expect(await resolveAudioUrl("assets/vpk/c1.vpk#0-10")).toBeNull();
     expect(await resolveAudioUrl("assets/vpk/c1.vpk#3-2")).toBeNull();
+  });
+});
+
+describe("preloadImage CORS policy", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sets crossOrigin='anonymous' before assigning src so BYOA mask canvas readback never taints", async () => {
+    const seen: { src: string; crossOriginWhenSrcSet: string | null }[] = [];
+    const created: {
+      crossOrigin: string | null;
+      decoding: string;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+      src: string;
+    }[] = [];
+    class FakeImage {
+      crossOrigin: string | null = null;
+      decoding = "";
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = "";
+      constructor() {
+        created.push(this);
+      }
+      get src() { return this._src; }
+      set src(v: string) {
+        this._src = v;
+        seen.push({ src: v, crossOriginWhenSrcSet: this.crossOrigin });
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+
+    const okUrl = "https://r2.setsuna.rocks/assets/cg/cors_ok.png";
+    const okP = preloadImage(okUrl);
+    expect(seen).toEqual([{ src: okUrl, crossOriginWhenSrcSet: "anonymous" }]);
+    created[0]!.onload?.();
+    expect(await okP).toBe(true);
+
+    const errUrl = "https://r2.setsuna.rocks/assets/cg/cors_err.png";
+    const errP = preloadImage(errUrl);
+    expect(seen[1]).toEqual({ src: errUrl, crossOriginWhenSrcSet: "anonymous" });
+    created[1]!.onerror?.();
+    expect(await errP).toBe(false);
+  });
+
+  it("gates voiceUrlByKey ic/ fallback to intro or unspecified chapter", async () => {
+    const body = {
+      version: 1,
+      images: {},
+      bgm: {},
+      sfx: {},
+      voice: {
+        "ic/1002_0001": "ic/voice/1002_0001.ogg",
+        "2001_0002": "voice/2001_0002.ogg",
+      },
+      movies: {},
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({
+      ok: true, json: async () => body,
+    })) as unknown as typeof fetch;
+    try {
+      await loadManifest("assets/manifest.json");
+      expect(voiceUrlByKey("1002_0001", "intro")).toBe("assets/ic/voice/1002_0001.ogg");
+      expect(voiceUrlByKey("1002_0001", "closing")).toBeNull();
+      expect(voiceUrlByKey("1002_0001", "coda")).toBeNull();
+      expect(voiceUrlByKey("1002_0001")).toBe("assets/ic/voice/1002_0001.ogg");
+      expect(voiceUrlByKey("2001_0002", "closing")).toBe("assets/voice/2001_0002.ogg");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });
 
