@@ -838,7 +838,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     return `<li><span class="slot-no">${code}</span>
       <span class="slot-main"><b>${label}</b>
       <span>${escapeHtml(posText)} · ${escapeHtml(s.updatedAt.slice(0, 16).replace("T", " "))}</span></span>
-      <span class="slot-actions"><button ${loadAttr}>Load</button> <button ${expAttr}>File</button>${saveAttr ? ` <button ${saveAttr}>Save now</button>` : ""}</span></li>`;
+      <span class="slot-actions"><button ${loadAttr}>Load</button> <button ${expAttr}>Export</button>${saveAttr ? ` <button ${saveAttr}>Save now</button>` : ""}</span></li>`;
   };
 
   const pageTabs = Array.from({ length: SLOT_PAGES }, (_, p) => {
@@ -856,7 +856,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   }).join("");
   const rangeLabel = `Slots ${String(pageStart + 1).padStart(2, "0")}–${String(pageEnd).padStart(2, "0")} of ${SLOT_COUNT}`;
 
-  let html = `<header class="screen-head"><div><h2>Save / Load</h2>
+  let html = `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div><h2>Save / Load</h2>
     <p class="screen-sub">Export a full backup to safely keep all saves, your global
     profile, read history, and settings across browsers or devices.</p></div></header>
     <div class="save-row">
@@ -899,7 +899,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
         <span class="slot-no">${slotNum}</span>
         <span class="slot-main"><b>${escapeHtml(s.name)}</b>
         <span>${escapeHtml(slotPlace)} · ${escapeHtml(s.updatedAt.slice(0, 10))}</span></span>
-        <span class="slot-actions"><button data-load="${i}">Load</button> <button data-exp="${i}">File</button> <button data-save="${i}">Save here</button> <button data-del="${i}" class="slot-del" aria-label="Delete slot ${slotNum}" title="Delete slot ${slotNum}">×</button></span>`;
+        <span class="slot-actions"><button data-load="${i}">Load</button> <button data-exp="${i}">Export</button> <button data-save="${i}">Save here</button> <button data-del="${i}" class="slot-del" aria-label="Delete slot ${slotNum}" title="Delete slot ${slotNum}">×</button></span>`;
     } else if (r.corrupt) {
       html += `<li class="corrupt">
         <span class="slot-no">${slotNum}</span>

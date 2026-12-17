@@ -505,7 +505,7 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
   const svgH = g.height + pad * 2;
 
   el.innerHTML = `
-    <header class="screen-head"><div><h2>Flowchart</h2>
+    <div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div><h2>Flowchart</h2>
     <p class="screen-sub">Each card is the first frame of a scene. Seen scenes
     stay clear; ${hideUnrevealed
       ? "scenes you have not reached yet stay black."

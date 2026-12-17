@@ -300,6 +300,9 @@ function dataNamespace(): string {
   return `pack-${h.toString(16)}`;
 }
 const app = document.getElementById("app")!;
+app.addEventListener("click", (event) => {
+  if ((event.target as Element).closest("[data-screen-return]")) go(backTo);
+});
 
 const GATE_SLOT_NAMES: Record<string, string> = {
   icClearSlot: "icClear",
@@ -921,7 +924,7 @@ function snowflakeSvg(): string {
 }
 
 function screenHead(title: string, sub: string): string {
-  return `<header class="screen-head"><div>
+  return `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div>
     <h2>${title}</h2>
     <p class="screen-sub">${sub}</p>
   </div></header>`;
@@ -1353,7 +1356,7 @@ function render(): void {
           <h3>Reading</h3>
           <label class="setting">
             <span class="setting-label">Text size<small>Applies immediately to the dialogue window.</small></span>
-            <input type="range" id="fs" min="14" max="26" value="${settings.fontSize}">
+            <span class="range-row"><input type="range" id="fs" min="14" max="26" value="${settings.fontSize}"><span class="range-out" id="fs-val">${settings.fontSize}px</span></span>
           </label>
           <label class="setting">
             <span class="setting-label">Text speed<small>Characters per second; zero reveals each line at once.</small></span>
@@ -1527,6 +1530,8 @@ function render(): void {
     const fs = app.querySelector("#fs") as HTMLInputElement;
     fs.oninput = () => {
       settings.fontSize = clampFont(Number(fs.value));
+      const out = app.querySelector("#fs-val");
+      if (out) out.textContent = `${settings.fontSize}px`;
       persistSettings();
       applySettings();
     };

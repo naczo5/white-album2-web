@@ -62,21 +62,26 @@ export function renderGuide(
   const profile = opts.profile ?? null;
   const dev = !!opts.dev;
   const gotEndings = guideEndings(save, profile);
-  let html = `<header class="screen-head"><div><h2>Guide</h2>
+  let html = `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div><h2>Guide</h2>
     <p class="screen-sub">Route tables join the engine's choices to walkthrough
     research. Rows marked unverified still need a play-test before you trust them.
     ${spoiler ? "Spoilers are on." : "Spoilers are off, so unvisited options stay hidden."}</p></div></header>`;
 
+  html += `<nav class="guide-nav" aria-label="Guide sections"><a href="#guide-order">Recommended order</a><a href="#guide-endings">Endings</a><a href="#guide-choices">Choices</a></nav>`;
   if (guide.recommended_order) {
     const names = new Map(guide.endings.map((e) => [e.id, e.name]));
-    html += `<h3>Recommended order</h3><ol class="rec">` +
-      guide.recommended_order.map((id) => `<li>${escapeHtml(names.get(id) ?? id)}${gotEndings.has(id) ? ' <span class="badge ok">seen</span>' : ""}</li>`).join("") +
+    html += `<h3 id="guide-order">Recommended order</h3><ol class="rec">` +
+      guide.recommended_order.map((id) => `<li>${escapeHtml(spoiler || gotEndings.has(id) ? (names.get(id) ?? id) : "Ending not yet seen")}${gotEndings.has(id) ? ' <span class="badge ok">seen</span>' : ""}</li>`).join("") +
       `</ol>`;
   }
 
-  html += `<h3>Endings</h3><ol class="endings">`;
+  html += `<h3 id="guide-endings">Endings</h3><ol class="endings">`;
   for (const e of guide.endings) {
     const got = gotEndings.has(e.id);
+    if (!spoiler && !got) {
+      html += `<li class="ending"><b>Ending not yet seen</b><div class="dim">Turn on spoilers in Settings to reveal details.</div></li>`;
+      continue;
+    }
     const badgeCls = e.status === "EXPERT_SOURCED" ? "ok" : "warn";
     const badgeTitle = e.status === "EXPERT_SOURCED"
       ? "Sourced from walkthrough consensus + engine text"
@@ -102,15 +107,16 @@ export function renderGuide(
     if (!groups.has(ch)) groups.set(ch, []);
     groups.get(ch)!.push(n);
   }
+  html += `<h3 id="guide-choices">Choices by chapter</h3>`;
   for (const [ch, nodes] of groups) {
-    html += `<h3>${chapterName[ch] ?? "Special"} choices</h3><ol class="chart">`;
+    html += `<details class="guide-chapter" id="guide-${ch}"><summary>${chapterName[ch] ?? "Special"} choices <span>${nodes.length} choices</span></summary><ol class="chart">`;
     for (const n of nodes) {
       const picked = save.picks[n.id];
       // `displayDate` strips the annotator's flow notes (`12/24 ROUTER`,
       // `1/29 FINAL ROUTER`, `12/18~19? (drifts)`) unless dev mode is on;
       // a standalone keyword is mechanics, not a scene date.
       const date = displayDate(n.date, dev);
-      html += `<li class="node${picked ? " picked" : ""}"><div class="node-head"><code>${escapeHtml(n.engine.script)}:${n.engine.event}</code>
+      html += `<li class="node${picked ? " picked" : ""}"><div class="node-head">${dev ? `<code>${escapeHtml(n.engine.script)}:${n.engine.event}</code>` : ""}
         ${date ? `<span class="date">${escapeHtml(date)}</span>` : ""}</div>`;
       for (const o of n.options) {
         const chosen = picked === o.n;
@@ -120,7 +126,7 @@ export function renderGuide(
       }
       html += `</li>`;
     }
-    html += `</ol>`;
+    html += `</ol></details>`;
   }
   html += `<button class="back" data-back>← Back</button>`;
   el.innerHTML = html;
