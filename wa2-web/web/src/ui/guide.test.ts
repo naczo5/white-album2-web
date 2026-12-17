@@ -22,7 +22,8 @@ describe("guide spoiler protection", () => {
     const html = render(false);
     expect(html).not.toContain("Hidden ending");
     expect(html).not.toContain("Secret route");
-    expect(html).toContain("Ending not yet seen");
+    expect(html).toContain("The recommended order contains spoilers");
+    expect(html).toContain("Unseen endings are hidden");
   });
   it("reveals seen endings and permits opting into spoilers", () => {
     for (const html of [render(false, true), render(true)]) {

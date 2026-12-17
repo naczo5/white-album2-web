@@ -3835,7 +3835,7 @@ ruby rt {
 }
 
 /* Shared navigation and reading surfaces */
-.screen-nav { position: sticky; top: var(--safe-t); z-index: 20; height: 0; display: flex; justify-content: flex-end; pointer-events: none; }
+.screen-nav { position: sticky; top: var(--safe-t); z-index: 20; height: 0; display: flex; align-items: flex-start; justify-content: flex-end; pointer-events: none; }
 .screen-return { pointer-events: auto; margin: 0.75rem 0.25rem 0 0; padding: 0.65rem 1rem; border: 1px solid rgb(150 244 240 / 0.38); border-radius: 3px; background: #092d38; color: #e5f6f5; cursor: pointer; box-shadow: 0 3px 14px rgb(0 0 0 / 0.25); }
 .screen-return:hover { background: #15505c; }
 .screen-head { padding-right: 7rem; }

@@ -70,18 +70,19 @@ export function renderGuide(
   html += `<nav class="guide-nav" aria-label="Guide sections"><a href="#guide-order">Recommended order</a><a href="#guide-endings">Endings</a><a href="#guide-choices">Choices</a></nav>`;
   if (guide.recommended_order) {
     const names = new Map(guide.endings.map((e) => [e.id, e.name]));
-    html += `<h3 id="guide-order">Recommended order</h3><ol class="rec">` +
-      guide.recommended_order.map((id) => `<li>${escapeHtml(spoiler || gotEndings.has(id) ? (names.get(id) ?? id) : "Ending not yet seen")}${gotEndings.has(id) ? ' <span class="badge ok">seen</span>' : ""}</li>`).join("") +
-      `</ol>`;
+    html += `<h3 id="guide-order">Recommended order</h3>`;
+    if (!spoiler && guide.recommended_order.some((id) => !gotEndings.has(id))) {
+      html += `<p class="guide-hidden">The recommended order contains spoilers. Turn on spoilers in Settings to see it.</p>`;
+    } else {
+      html += `<ol class="rec">` + guide.recommended_order.map((id) =>
+        `<li>${escapeHtml(names.get(id) ?? id)}${gotEndings.has(id) ? ' <span class="badge ok">seen</span>' : ""}</li>`).join("") + `</ol>`;
+    }
   }
 
   html += `<h3 id="guide-endings">Endings</h3><ol class="endings">`;
   for (const e of guide.endings) {
     const got = gotEndings.has(e.id);
-    if (!spoiler && !got) {
-      html += `<li class="ending"><b>Ending not yet seen</b><div class="dim">Turn on spoilers in Settings to reveal details.</div></li>`;
-      continue;
-    }
+    if (!spoiler && !got) continue;
     const badgeCls = e.status === "EXPERT_SOURCED" ? "ok" : "warn";
     const badgeTitle = e.status === "EXPERT_SOURCED"
       ? "Sourced from walkthrough consensus + engine text"
@@ -92,6 +93,9 @@ export function renderGuide(
       <div class="dim">${escapeHtml(e.unlock)}</div></li>`;
   }
   html += `</ol>`;
+  if (!spoiler && guide.endings.some((e) => !gotEndings.has(e.id))) {
+    html += `<p class="guide-hidden">Unseen endings are hidden. Turn on spoilers in Settings to reveal them.</p>`;
+  }
 
   // Per-route pick tables, grouped by chapter from engine flow nodes.
   const chapterName: Record<string, string> = {
