@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { audioPreloadStatus, bgmIntroUrl, bgmLoopUrl, bgmSoloUrl, bgmTrackUrl, clearAudioPackCache, imageUrl, loadManifest, movieUrl, preloadAudio, resolveAudioUrl, resolveMovieUrl, seUrl, subtitleUrl, voiceUrl } from "./assets";
+import { audioPreloadStatus, bgmIntroUrl, bgmLoopUrl, bgmSoloUrl, bgmTrackUrl, clearAudioPackCache, imageUrl, loadManifest, movieUrl, preloadAudio, preloadImage, resolveAudioUrl, resolveMovieUrl, seUrl, subtitleUrl, voiceUrl } from "./assets";
 
 const TABLE = {
   mv000: "movie/mv000.mp4",
@@ -355,6 +355,51 @@ describe("chunked .vpk audio resolution", () => {
     }));
     expect(await resolveAudioUrl("assets/vpk/c1.vpk#0-10")).toBeNull();
     expect(await resolveAudioUrl("assets/vpk/c1.vpk#3-2")).toBeNull();
+  });
+});
+
+describe("preloadImage CORS policy", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sets crossOrigin='anonymous' before assigning src so BYOA mask canvas readback never taints", async () => {
+    const seen: { src: string; crossOriginWhenSrcSet: string | null }[] = [];
+    const created: {
+      crossOrigin: string | null;
+      decoding: string;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+      src: string;
+    }[] = [];
+    class FakeImage {
+      crossOrigin: string | null = null;
+      decoding = "";
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = "";
+      constructor() {
+        created.push(this);
+      }
+      get src() { return this._src; }
+      set src(v: string) {
+        this._src = v;
+        seen.push({ src: v, crossOriginWhenSrcSet: this.crossOrigin });
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+
+    const okUrl = "https://r2.setsuna.rocks/assets/cg/cors_ok.png";
+    const okP = preloadImage(okUrl);
+    expect(seen).toEqual([{ src: okUrl, crossOriginWhenSrcSet: "anonymous" }]);
+    created[0]!.onload?.();
+    expect(await okP).toBe(true);
+
+    const errUrl = "https://r2.setsuna.rocks/assets/cg/cors_err.png";
+    const errP = preloadImage(errUrl);
+    expect(seen[1]).toEqual({ src: errUrl, crossOriginWhenSrcSet: "anonymous" });
+    created[1]!.onerror?.();
+    expect(await errP).toBe(false);
   });
 });
 

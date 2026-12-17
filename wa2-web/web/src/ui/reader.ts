@@ -2419,6 +2419,34 @@ function stageHasDynamicCamera(
   return false;
 }
 
+function findActiveOverlayEl(stage: HTMLElement): HTMLImageElement | null {
+  const els = [...stage.querySelectorAll(":scope > img.stage-ov")] as HTMLImageElement[];
+  return els.find((el) => el.dataset.retiring !== "1" && el.dataset.pending !== "1") ?? null;
+}
+
+function reapplyStageCameraAfterReveal(stage: HTMLElement): void {
+  if (!readerLive || !stage.isConnected || moviePlaying() || !sceneVfxPlayback) return;
+  const vfxNow = sceneVfxPlayback;
+  const curSave = curHooks?.save;
+  const curRanges = curSave && curSave.position.script === vfxNow.cursor.script
+    ? activeExecutedRanges(curSave)
+    : undefined;
+  if (activeTransition && activeTransition.script === vfxNow.cursor.script && activeTransition.ev === vfxNow.cursor.event) {
+    const curPhase = activeTransition.phases[Math.max(0, activeTransition.phaseIndex - 1)];
+    const recs = curPhase ? activeTransition.fullRecs.slice(0, curPhase.cutoffIndex + 1) : undefined;
+    applySceneCameraOnStage(stage, vfxNow.camera, false, recs, vfxNow.cursor.event, curRanges, curPhase?.recs);
+    return;
+  }
+  applySceneCameraOnStage(
+    stage,
+    vfxNow.camera,
+    false,
+    bnrLookup?.(vfxNow.cursor.script) ?? null,
+    vfxNow.cursor.event,
+    curRanges,
+  );
+}
+
 function applySceneCameraOnStage(
   stage: HTMLElement,
   camera: SceneVfxPlayback["camera"] | undefined,
@@ -2430,7 +2458,7 @@ function applySceneCameraOnStage(
   force = false,
 ): void {
   if (movieNext || !camera) return;
-  const ov = stage.querySelector(':scope > img.stage-ov:not([data-retiring="1"])') as HTMLImageElement | null;
+  const ov = findActiveOverlayEl(stage);
   const bg = stage.querySelector(':scope > img.stage-bg[data-active="1"]') as HTMLImageElement | null;
   const busy = sceneCameraBusy(camera) || camera.paused;
   const target = ov ?? bg;
@@ -2671,7 +2699,7 @@ function paintPresentation(
       clearShake();
     }
   } else if (activeContShake) {
-    const key = `${script}:${activeContShake.ev}:${activeContShake.seq}`;
+    const key = `${script}:${activeContShake.ev}`;
     if (continuousShakeKey !== key) {
       continuousShakeKey = key;
       applyShake(reader, activeContShake);
@@ -3042,6 +3070,9 @@ function finishLayerReveal(
       }
       wipeCanvas?.remove();
       wipeCanvas = null;
+      next.style.removeProperty("transition");
+      next.style.transitionDuration = "0ms";
+      void next.offsetWidth;
       next.style.opacity = "1";
       if (active && active !== next) {
         cancelLayerRemoval(active);
@@ -3142,6 +3173,7 @@ function finishLayerReveal(
       cancelled = true;
       fallbackCrossfade();
     };
+    maskImg.crossOrigin = "anonymous";
     maskImg.src = maskUrl;
     if (maskImg.complete && maskImg.naturalWidth > 0) startMaskLoop();
     return;
@@ -3222,12 +3254,17 @@ function paintBackdrop(
   next.style.zIndex = "1";
   let busyToken: string | null = null;
   let notifiedReady = false;
+  let revealed = false;
   const notifyReady = () => {
     if (notifiedReady) return;
     notifiedReady = true;
     onReady?.();
   };
   const reveal = () => {
+    if (revealed) return;
+    revealed = true;
+    next!.onload = null;
+    next!.onerror = null;
     if (next!.dataset.cur !== st.url) {
       notifyReady();
       return;
@@ -3245,9 +3282,14 @@ function paintBackdrop(
       st.effect,
       st.maskMode,
     );
+    reapplyStageCameraAfterReveal(stage);
   };
   next.onload = reveal;
   next.onerror = () => {
+    if (revealed) return;
+    revealed = true;
+    next!.onload = null;
+    next!.onerror = null;
     if (next!.dataset.cur !== st.url) {
       notifyReady();
       return;
@@ -3256,6 +3298,7 @@ function paintBackdrop(
     next!.remove();
     notifyReady();
   };
+  next.crossOrigin = "anonymous";
   if (next.getAttribute("src") !== st.url) next.src = st.url;
   if (next.complete && next.naturalWidth > 0) {
     // Memory-cache hit: reveal in the same frame, and cancel any delayed
@@ -3555,6 +3598,8 @@ export function resolveStageOverlayEx(
   return null;
 }
 
+const overlayReadyCallbacks = new WeakMap<HTMLImageElement, Set<() => void>>();
+
 function paintOverlay(
   stage: HTMLElement,
   save: SaveData,
@@ -3571,9 +3616,25 @@ function paintOverlay(
       el.remove();
     });
   }
-  const prev = stage.querySelector(':scope > img.stage-ov:not([data-retiring="1"])') as HTMLImageElement | null;
   const recs = recsOverride !== undefined ? recsOverride : (bnrLookup?.(save.position.script) ?? null);
   const hint = stageOverlayHint(save, chromaBase, recs);
+  const targetUrl = hint?.url ?? null;
+  const allOverlays = [...stage.querySelectorAll(":scope > img.stage-ov")] as HTMLImageElement[];
+  let reusedPending: HTMLImageElement | null = null;
+  for (const el of allOverlays) {
+    if (el.dataset.retiring === "1" || el.dataset.pending !== "1") continue;
+    if (targetUrl && !seeking && el.dataset.cur === targetUrl && !reusedPending) {
+      reusedPending = el;
+      continue;
+    }
+    el.onload = null;
+    el.onerror = null;
+    el.dataset.retiring = "1";
+    delete el.dataset.pending;
+    overlayReadyCallbacks.delete(el);
+    el.remove();
+  }
+  const prev = findActiveOverlayEl(stage);
   if (!hint) {
     cancelLayerEffect("ov");
     if (prev) {
@@ -3606,7 +3667,14 @@ function paintOverlay(
     return null;
   }
   const { url } = hint;
-  if (prev instanceof HTMLImageElement && prev.dataset.cur === url) {
+  if (reusedPending) {
+    reusedPending.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
+    reusedPending.dataset.cueEv = String(hint.cueEv ?? "");
+    setStageImageTransform(reusedPending, hint.bgTransform);
+    if (onReady) overlayReadyCallbacks.get(reusedPending)?.add(onReady);
+    return url;
+  }
+  if (prev && prev.dataset.cur === url) {
     prev.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
     prev.dataset.cueEv = String(hint.cueEv ?? "");
     setStageImageTransform(prev, hint.bgTransform);
@@ -3625,6 +3693,7 @@ function paintOverlay(
   const img = document.createElement("img");
   img.className = "stage-ov";
   img.dataset.cur = url;
+  img.dataset.pending = "1";
   img.dataset.chroma = String(hint.backgroundChroma ?? DEFAULT_CHROMA);
   img.dataset.cueEv = String(hint.cueEv ?? "");
   setStageImageTransform(img, hint.bgTransform);
@@ -3633,15 +3702,26 @@ function paintOverlay(
     img.style.opacity = "0";
     img.style.transition = `opacity ${ms}ms`;
   }
+  const readySet = new Set<() => void>();
+  if (onReady) readySet.add(onReady);
+  overlayReadyCallbacks.set(img, readySet);
   let notifiedReady = false;
+  let revealed = false;
   const notifyReady = () => {
     if (notifiedReady) return;
     notifiedReady = true;
-    onReady?.();
+    const cbs = overlayReadyCallbacks.get(img);
+    overlayReadyCallbacks.delete(img);
+    if (cbs) for (const cb of cbs) cb();
   };
   const chName = chapterOfScript(save.position.script);
   const reveal = () => {
-    if (img.dataset.cur !== url || img.dataset.retiring === "1") {
+    if (revealed) return;
+    revealed = true;
+    img.onload = null;
+    img.onerror = null;
+    delete img.dataset.pending;
+    if (!img.isConnected || img.dataset.cur !== url || img.dataset.retiring === "1") {
       notifyReady();
       return;
     }
@@ -3657,14 +3737,22 @@ function paintOverlay(
       hint.effect,
       hint.maskMode,
     );
+    reapplyStageCameraAfterReveal(stage);
   };
   img.onload = reveal;
   img.onerror = () => {
+    if (revealed) return;
+    revealed = true;
+    img.onload = null;
+    img.onerror = null;
+    delete img.dataset.pending;
+    img.remove();
     notifyReady();
   };
-  img.src = url;
-  if (img.complete) reveal();
   stage.appendChild(img);
+  img.crossOrigin = "anonymous";
+  img.src = url;
+  if (img.complete && img.naturalWidth > 0) reveal();
   return url;
 }
 
@@ -4419,7 +4507,7 @@ const extVoiceWaiters = new Map<number, Set<() => void>>();
 const voiceStopping = new Set<number>();
 const pendingVoiceGains = new Map<
   number,
-  { from: number; target: number; fadeMs: number; loop?: boolean }
+  { from: number; target: number; fadeMs: number; loop?: boolean; url?: string }
 >();
 let vxCursor: { script: string; ev: number } | null = null;
 
@@ -4555,7 +4643,7 @@ function playExternalVoiceCue(
   const seq = nextAudioSequence(extVoiceSeq, ch);
   extVoiceActive.set(ch, seq);
   const targetGain = clamp01(cue.vol / 255);
-  pendingVoiceGains.set(ch, { from: targetGain, target: targetGain, fadeMs: 0, loop: cue.loop });
+  pendingVoiceGains.set(ch, { from: targetGain, target: targetGain, fadeMs: 0, loop: cue.loop, url });
   const finish = () => {
     if (extVoiceActive.get(ch) === seq) {
       extVoiceActive.delete(ch);
@@ -4703,10 +4791,17 @@ function updateExternalVoices(
   }
   for (const [ch, cue] of loops) {
     const url = voiceUrlByKey(cue.key);
+    if (!url) continue;
     const cur = extVoiceEls.get(ch)?.dataset.cur;
-    if (url && cur !== url && !pendingVoiceGains.has(ch)) {
-      playExternalVoiceCue(cue, false);
+    const pending = pendingVoiceGains.get(ch);
+    if (pending) {
+      if (pending.url === url) continue;
+      // Invalidate stale in-flight packed loop when the desired loop changes (NM3).
+      stopVoiceChannel(ch);
+    } else if (cur === url) {
+      continue;
     }
+    playExternalVoiceCue(cue, false);
   }
 }
 
@@ -5311,10 +5406,13 @@ function stopSettledTransitionAudio(
   }
 }
 
-function phasesWaitOnExistingVoiceChannel(phases: readonly TransitionPhase[], ch: number): boolean {
+function phasesPreserveExistingVoiceChannel(phases: readonly TransitionPhase[], ch: number): boolean {
   for (const p of phases) {
+    for (const r of p.recs) {
+      if (r.vx?.ch === ch) return false;
+      if (r.vs?.ch === ch || r.vxv?.ch === ch) return true;
+    }
     if (p.waitVoiceCh === ch && !p.startsWaitedVoice) return true;
-    if (p.recs.some((r) => r.vs?.ch === ch || r.vx?.ch === ch)) return false;
   }
   return false;
 }
@@ -5327,7 +5425,7 @@ function startActiveTransition(
   phases: TransitionPhase[],
 ): void {
   cancelActiveTransition();
-  if (!phasesWaitOnExistingVoiceChannel(phases, 0)) cutVoice();
+  if (!phasesPreserveExistingVoiceChannel(phases, 0)) cutVoice();
   const { save } = h;
   const pos = save.position;
   if (ambScript !== null && ambScript !== pos.script) {
@@ -6235,13 +6333,18 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
         if (cues) showCaption(audio, cues);
         else clearCaptionForAudio(audio);
       };
-      if (!url.includes("#")) {
-        audio.src = url;
+      const startClip = (src: string) => {
+        audio.src = src;
         bindCaption();
         audio.play().catch((err) => {
-          rememberBlockedVoice(err, url, seq, save);
-          if (!isAutoplayBlock(err)) onFinish();
+          // Release VW(0) waiter on playback rejection (incl. autoplay block)
+          // while keeping blockedVoice available for a gesture retry (NM1).
+          onFinish();
+          rememberBlockedVoice(err, url, seq, chSeq, save, onFinish);
         });
+      };
+      if (!url.includes("#")) {
+        startClip(url);
       } else {
         audio.pause();
         audio.removeAttribute("src");
@@ -6251,12 +6354,7 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
             if (!resolved && audioSequenceIsCurrent(extVoiceSeq, 0, chSeq)) onFinish();
             return;
           }
-          audio.src = resolved;
-          bindCaption();
-          audio.play().catch((err) => {
-            rememberBlockedVoice(err, url, seq, save);
-            if (!isAutoplayBlock(err)) onFinish();
-          });
+          startClip(resolved);
         });
       }
     }
@@ -6268,21 +6366,23 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
 // click/keypress instead of leaving that line permanently silent. Only a
 // NotAllowedError is recoverable; a decode/unsupported error must not wedge
 // advancement by consuming every click.
-let blockedVoice: { url: string; seq: number; script: string; event: number } | null = null;
+let blockedVoice: { url: string; seq: number; chSeq: number; script: string; event: number; onFinish: () => void } | null = null;
 
 function isAutoplayBlock(err: unknown): boolean {
   return !!err && (err as { name?: string }).name === "NotAllowedError";
 }
 
 function rememberBlockedVoice(
-  err: unknown, url: string, seq: number, save: SaveData,
+  err: unknown, url: string, seq: number, chSeq: number, save: SaveData, onFinish: () => void,
 ): void {
   if (!isAutoplayBlock(err)) return;
   blockedVoice = {
     url,
     seq,
+    chSeq,
     script: save.position.script,
     event: save.position.event,
+    onFinish,
   };
 }
 
@@ -6299,7 +6399,11 @@ function retryBlockedVoice(): boolean {
     return false;
   }
   blockedVoice = null;
+  if (audioSequenceIsCurrent(extVoiceSeq, 0, pending.chSeq) && !audio.ended) {
+    extVoiceActive.set(0, pending.chSeq);
+  }
   audio.play().catch((err) => {
+    pending.onFinish();
     // Still blocked: let the next click try again instead of losing it.
     if (isAutoplayBlock(err) && audio.dataset.cur === pending.url &&
       pending.seq === voicePlaySeq) {

@@ -408,6 +408,7 @@ export function preloadImage(url: string | null): Promise<boolean> {
   if (typeof Image === "undefined") return Promise.resolve(false);
   const p = new Promise<boolean>((resolve) => {
     const img = new Image();
+    img.crossOrigin = "anonymous";
     img.decoding = "async";
     img.onload = () => resolve(true);
     img.onerror = () => resolve(false);

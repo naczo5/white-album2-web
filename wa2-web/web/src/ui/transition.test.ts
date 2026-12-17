@@ -326,7 +326,10 @@ class FakeStyle {
   [key: string]: unknown;
   setProperty(k: string, v: string): void { this.props.set(k, v); }
   getPropertyValue(k: string): string { return this.props.get(k) ?? ""; }
-  removeProperty(k: string): void { this.props.delete(k); }
+  removeProperty(k: string): void {
+    this.props.delete(k);
+    delete this[k];
+  }
 }
 
 class FakeElement {
@@ -345,16 +348,20 @@ class FakeElement {
   scrollTop = 0;
   scrollHeight = 100;
   clientHeight = 100;
+  offsetWidth = 1280;
   alt = "";
   preload = "";
   loop = false;
   volume = 1;
   paused = true;
+  ended = false;
   currentTime = 0;
   duration = NaN;
   complete = false;
   naturalWidth = 0;
   naturalHeight = 0;
+  crossOrigin: string | null = null;
+  crossOriginAtSrcAssign: string | null = null;
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onended: (() => void) | null = null;
@@ -383,6 +390,7 @@ class FakeElement {
   get currentSrc(): string { return this._src; }
   get src(): string { return this._src; }
   set src(v: string) {
+    this.crossOriginAtSrcAssign = this.crossOrigin;
     this._src = v;
     if (v) this.attrs.set("src", v);
     else this.attrs.delete("src");
@@ -753,6 +761,7 @@ async function setupReaderEnv(opts: {
   if (opts.voiceLookup) setVoiceLookup(opts.voiceLookup);
   if (opts.voiceVolLookup) setVoiceVolLookup(opts.voiceVolLookup);
   resetAudioCursors();
+  resumeAudio();
   resetPaintState();
   setReaderLive(true);
 
@@ -771,6 +780,7 @@ async function setupReaderEnv(opts: {
   const cleanup = () => {
     setReaderLive(false);
     resetAudioCursors();
+    resumeAudio();
     resetPaintState();
     setBnrLookup(null);
     setBgmLookup(null);
@@ -1773,11 +1783,13 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     const ops: { ctx: unknown; op: string; args: unknown[] }[] = [];
     const fakeMasks = new Map<string, { width: number; height: number; pixels: Uint8ClampedArray }>();
     const OrigImage = globalThis.Image;
-    const createdMaskImgs: { src: string; complete: boolean; naturalWidth: number; naturalHeight: number; onload: (() => void) | null; onerror: (() => void) | null }[] = [];
+    const createdMaskImgs: { src: string; complete: boolean; naturalWidth: number; naturalHeight: number; crossOrigin: string | null; crossOriginAtSrcAssign: string | null; onload: (() => void) | null; onerror: (() => void) | null }[] = [];
     class MockImage {
       complete = false;
       naturalWidth = 0;
       naturalHeight = 0;
+      crossOrigin: string | null = null;
+      crossOriginAtSrcAssign: string | null = null;
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
       private _src = "";
@@ -1786,6 +1798,7 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
       }
       get src() { return this._src; }
       set src(v: string) {
+        this.crossOriginAtSrcAssign = this.crossOrigin;
         this._src = v;
         if (fakeMasks.has(v)) {
           this.complete = true;
@@ -1958,5 +1971,492 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
 
     // Quick parity confirmation that M5 slide 16 intentionally starts prevOpacity=0 per WA2.exe (0x40be53..0x40be62) / scene_background.cpp:141.
     expect(evaluateBackgroundEffect(16, 0)?.prevOpacity).toBe(0);
+  });
+
+  it("isolates slow pending CG overlays from prev selection and clears superseded cues safely (NH1)", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1040",
+        tokens: 5,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "CG0" },
+          { t: "narrate", text: "Slow CG1 with zoom" },
+          { t: "narrate", text: "Fast CG2" },
+          { t: "narrate", text: "Slow CG3 with zoom" },
+          { t: "narrate", text: "Clear CG" },
+        ],
+      }],
+      bnr: {
+        "1040": [
+          { ev: 0, layer: "grp", stems: ["100100"], conf: "high" },
+          { ev: 1, layer: "grp", stems: ["100200"], fadeMs: 300, effect: 16, conf: "high" },
+          { ev: 2, layer: "grp", stems: ["100300"], fadeMs: 300, conf: "high" },
+          { ev: 3, layer: "grp", stems: ["100400"], fadeMs: 300, effect: 16, conf: "high" },
+          { ev: 4, layer: "grp", clear: true, fadeMs: 300, conf: "high" },
+        ],
+      },
+      manifest: {
+        images: {
+          "v100100.tga": "cg/v100100.png",
+          "v100200.tga": "cg/v100200.png",
+          "v100300.tga": "cg/v100300.png",
+          "v100400.tga": "cg/v100400.png",
+        },
+      },
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    const cg0 = env.createdImages.find((im) => im.src === "assets/cg/v100100.png")!;
+    cg0.complete = true; cg0.naturalWidth = 1280; cg0.naturalHeight = 720; cg0.onload?.();
+    expect(cg0.dataset.pending).toBeUndefined();
+
+    // Ev 1: CG1 is still loading (`data-pending="1"`), so CG0 remains live.
+    stepForward(env.hooks);
+    const cg1 = env.createdImages.find((im) => im.src === "assets/cg/v100200.png")!;
+    const cg1Onload = cg1.onload;
+    expect(cg1.dataset.pending).toBe("1");
+    expect(cg0.isConnected).toBe(true);
+
+    // Advance to Ev 2 before CG1 finishes loading: CG1 is cancelled & removed cleanly.
+    stepForward(env.hooks);
+    expect(cg1.isConnected).toBe(false);
+    expect(cg1.onload).toBeNull();
+    const cg2 = env.createdImages.find((im) => im.src === "assets/cg/v100300.png")!;
+    // Even if a pre-captured onload fires late, CG1 stays detached and does not affect CG2.
+    cg1Onload?.();
+    expect(cg1.isConnected).toBe(false);
+    expect(env.root.querySelectorAll("#stage > img.stage-ov")).toEqual([cg2]);
+    cg2.complete = true; cg2.naturalWidth = 1280; cg2.naturalHeight = 720; cg2.onload?.();
+    expect(cg2.dataset.pending).toBeUndefined();
+
+    // Ev 3 (slow zoom CG3) superseded by Ev 4 clear before CG3 loads: CG2 retires smoothly, CG3 stays gone.
+    stepForward(env.hooks);
+    const cg3 = env.createdImages.find((im) => im.src === "assets/cg/v100400.png")!;
+    const cg3Onload = cg3.onload;
+    stepForward(env.hooks);
+    expect(cg3.isConnected).toBe(false);
+    expect(cg2.dataset.retiring).toBe("1");
+    cg3Onload?.();
+    expect(cg3.isConnected).toBe(false);
+    vi.advanceTimersByTime(400);
+    expect(env.root.querySelectorAll("#stage > img.stage-ov").length).toBe(0);
+  });
+
+  it("sets crossOrigin='anonymous' before src, deduplicates cached complete+onload, and resets transition styles after mask wipe (NH2/NM5/NM6)", async () => {
+    const fakeMasks = new Map<string, boolean>([["assets/mask/f0002.png", true]]);
+    const OrigImage = globalThis.Image;
+    const createdMaskImgs: { src: string; complete: boolean; naturalWidth: number; naturalHeight: number; crossOrigin: string | null; crossOriginAtSrcAssign: string | null; onload: (() => void) | null; onerror: (() => void) | null }[] = [];
+    class MockImage {
+      complete = false;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      crossOrigin: string | null = null;
+      crossOriginAtSrcAssign: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = "";
+      constructor() { createdMaskImgs.push(this); }
+      get src() { return this._src; }
+      set src(v: string) {
+        this.crossOriginAtSrcAssign = this.crossOrigin;
+        this._src = v;
+        if (fakeMasks.has(v)) {
+          this.complete = true;
+          this.naturalWidth = 640;
+          this.naturalHeight = 360;
+        }
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+    vi.stubGlobal("ImageData", class FakeImageData {
+      width: number;
+      height: number;
+      data: Uint8ClampedArray;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+        this.data = new Uint8ClampedArray(w * h * 4);
+      }
+    });
+
+    const queuedLoads: (() => void)[] = [];
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1041",
+        tokens: 5,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Seed bg0 + cg0" },
+          { t: "narrate", text: "Cached bg1 crossfade" },
+          { t: "narrate", text: "Cached cg05 crossfade" },
+          { t: "narrate", text: "Mask wipe bg2" },
+          { t: "narrate", text: "Mask wipe cg1" },
+        ],
+      }],
+      bnr: {
+        "1041": [
+          { ev: 0, layer: "bak", stems: ["000100"], conf: "high" },
+          { ev: 0, layer: "grp", stems: ["100100"], conf: "high" },
+          { ev: 1, layer: "bak", stems: ["000200"], fadeMs: 300, bgReuse: true, conf: "high" },
+          { ev: 2, layer: "grp", stems: ["100150"], fadeMs: 300, effect: 16, conf: "high" },
+          { ev: 3, layer: "bak", stems: ["000300"], fadeMs: 300, bgReuse: true, effect: 130, maskMode: 0, conf: "high" },
+          { ev: 4, layer: "grp", stems: ["100200"], fadeMs: 300, effect: 130, maskMode: 0, conf: "high" },
+        ],
+      },
+      manifest: {
+        images: {
+          "b000100.tga": "bg/b000100.png",
+          "b000200.tga": "bg/b000200.png",
+          "b000300.tga": "bg/b000300.png",
+          "v100100.tga": "cg/v100100.png",
+          "v100150.tga": "cg/v100150.png",
+          "v100200.tga": "cg/v100200.png",
+          "f0002.bmp": "mask/f0002.png",
+        },
+      },
+      canvasContextFactory: () => ({
+        setTransform: () => undefined,
+        clearRect: () => undefined,
+        beginPath: () => undefined,
+        moveTo: () => undefined,
+        lineTo: () => undefined,
+        stroke: () => undefined,
+        arc: () => undefined,
+        fill: () => undefined,
+        fillRect: () => undefined,
+        save: () => undefined,
+        restore: () => undefined,
+        translate: () => undefined,
+        scale: () => undefined,
+        rotate: () => undefined,
+        drawImage: () => undefined,
+        getImageData: () => ({ data: new Uint8ClampedArray(640 * 360 * 4).fill(128) }),
+        createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: () => undefined,
+      }),
+    });
+    activeCleanup = () => {
+      vi.stubGlobal("Image", OrigImage);
+      env.cleanup();
+    };
+
+    // Intercept createElement for cached image url ("assets/bg/b000200.png"):
+    // simulate Chromium/WebKit memory cache where setting .src synchronously marks
+    // complete=true AND a queued `load` task fires right afterward.
+    const doc = globalThis.document as unknown as { createElement: (t: string) => FakeElement };
+    const baseCreate = doc.createElement.bind(doc);
+    doc.createElement = (tag: string) => {
+      const el = baseCreate(tag);
+      if (tag.toLowerCase() === "img") {
+        const desc = Object.getOwnPropertyDescriptor(FakeElement.prototype, "src")!;
+        Object.defineProperty(el, "src", {
+          configurable: true,
+          get: () => desc.get!.call(el) as string,
+          set: (v: string) => {
+            desc.set!.call(el, v);
+            if (v === "assets/bg/b000200.png" || v === "assets/cg/v100150.png") {
+              el.complete = true;
+              el.naturalWidth = 1280;
+              el.naturalHeight = 720;
+              if (el.onload) queuedLoads.push(el.onload);
+            }
+          },
+        });
+      }
+      return el;
+    };
+
+    env.render();
+    const bg0 = env.createdImages.find((im) => im.src === "assets/bg/b000100.png")!;
+    const cg0 = env.createdImages.find((im) => im.src === "assets/cg/v100100.png")!;
+    expect(bg0.crossOriginAtSrcAssign).toBe("anonymous");
+    expect(cg0.crossOriginAtSrcAssign).toBe("anonymous");
+    bg0.complete = true; bg0.naturalWidth = 1280; bg0.naturalHeight = 720; bg0.onload?.();
+    cg0.complete = true; cg0.naturalWidth = 1280; cg0.naturalHeight = 720; cg0.onload?.();
+
+    // Ev 1 (NM5 on backdrop): cached bg1 triggers synchronous complete + queued onload:
+    // second reveal must be ignored so outgoing bg0 is NOT removed early.
+    stepForward(env.hooks);
+    const bg1 = env.createdImages.find((im) => im.src === "assets/bg/b000200.png")!;
+    expect(bg1.dataset.active).toBe("1");
+    expect(bg0.isConnected).toBe(true);
+    expect(queuedLoads.length).toBe(1);
+    queuedLoads[0]!();
+    expect(bg0.isConnected).toBe(true);
+    vi.advanceTimersByTime(400);
+    expect(bg0.isConnected).toBe(false);
+
+    // Ev 2 (NM5 on CG overlay): cached cg05 triggers synchronous complete + queued onload:
+    // second reveal must be ignored so outgoing cg0 is NOT removed early.
+    stepForward(env.hooks);
+    const cg05 = env.createdImages.find((im) => im.src === "assets/cg/v100150.png")!;
+    expect(cg05.dataset.pending).toBeUndefined();
+    expect(cg0.isConnected).toBe(true);
+    expect(queuedLoads.length).toBe(2);
+    queuedLoads[1]!();
+    expect(cg0.isConnected).toBe(true);
+    vi.advanceTimersByTime(400);
+    expect(cg0.isConnected).toBe(false);
+
+    // Ev 3 (NH2 + NM6 on backdrop): maskImg sets crossOrigin="anonymous" before src, and cleanup resets transitionDuration="0ms".
+    stepForward(env.hooks);
+    const bg2 = env.createdImages.find((im) => im.src === "assets/bg/b000300.png")!;
+    bg2.complete = true; bg2.naturalWidth = 1280; bg2.naturalHeight = 720; bg2.onload?.();
+    const maskBg = createdMaskImgs[createdMaskImgs.length - 1]!;
+    expect(maskBg.crossOriginAtSrcAssign).toBe("anonymous");
+    expect(env.root.querySelectorAll("#stage > canvas.stage-wipe-canvas").length).toBe(1);
+    vi.advanceTimersByTime(350);
+    expect(env.root.querySelectorAll("#stage > canvas.stage-wipe-canvas").length).toBe(0);
+    expect(bg2.style.transitionDuration).toBe("0ms");
+    expect(bg2.style.getPropertyValue("transition")).toBe("");
+    expect(bg2.style.transition).toBeUndefined();
+    expect(bg2.style.opacity).toBe("1");
+
+    // Ev 4 (NM6 on CG overlay): mask wipe cleanup strips inline `transition: opacity 300ms` before opacity="1".
+    stepForward(env.hooks);
+    const cg1 = env.createdImages.find((im) => im.src === "assets/cg/v100200.png")!;
+    expect(cg1.style.transition).toBe("opacity 300ms");
+    cg1.complete = true; cg1.naturalWidth = 1280; cg1.naturalHeight = 720; cg1.onload?.();
+    expect(env.root.querySelectorAll("#stage > canvas.stage-wipe-canvas").length).toBe(1);
+    vi.advanceTimersByTime(350);
+    expect(env.root.querySelectorAll("#stage > canvas.stage-wipe-canvas").length).toBe(0);
+    expect(cg1.style.transitionDuration).toBe("0ms");
+    expect(cg1.style.transition).toBeUndefined();
+    expect(cg1.style.opacity).toBe("1");
+  });
+
+  it("clears active ch-0 tracking on autoplay-blocked direct/packed dialogue and re-arms on click retry (NM1)", async () => {
+    let resolveVpk!: (res: Response) => void;
+    const vpkPromise = new Promise<Response>((r) => { resolveVpk = r; });
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1042",
+        tokens: 4,
+        warnings: [],
+        events: [
+          { t: "say", speaker: "Kazusa", text: "Direct autoplay blocked line" },
+          { t: "narrate", text: "After VW0 from blocked ev0" },
+          { t: "say", speaker: "Kazusa", text: "Packed autoplay blocked line" },
+          { t: "narrate", text: "After VW0 from retried ev2" },
+        ],
+      }],
+      bnr: {
+        "1042": [
+          { ev: 1, vw: { ch: 0, interruptible: true }, conf: "high" },
+          { ev: 3, vw: { ch: 0, interruptible: true }, conf: "high" },
+        ],
+      },
+      manifest: {
+        voices: {
+          "1042_0000_00": "voice/1042_0000.ogg",
+          "1042_0002_00": "vpk/c0.vpk#0-8:ogg",
+        },
+      },
+      voiceLookup: (_s, ev) => (ev === 0 ? "1042_0000_00" : ev === 2 ? "1042_0002_00" : null),
+      settings: { voiceVol: 1 },
+      fetchImpl: () => vpkPromise,
+    });
+    activeCleanup = env.cleanup;
+
+    // Direct clip blocked by autoplay policy -> ch 0 must release immediately so VW(0) does not wedge.
+    const blockErr = Object.assign(new Error("Autoplay blocked"), { name: "NotAllowedError" });
+    env.voiceAudio.play = vi.fn(() => Promise.reject(blockErr));
+    env.render();
+    await Promise.resolve();
+    expect(isVoiceChannelActive(0)).toBe(false);
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(1);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(false);
+
+    // Packed .vpk clip blocked -> ch 0 releases; clicking retries clip & re-arms ch 0 so VW(0) waits.
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(2);
+    resolveVpk({ ok: true, status: 206, arrayBuffer: async () => new Uint8Array(8).buffer } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(isVoiceChannelActive(0)).toBe(false);
+
+    env.voiceAudio.play = vi.fn(() => {
+      env.voiceAudio.paused = false;
+      return Promise.resolve();
+    });
+    env.root.dispatch("click", { target: env.root.querySelector("#textbox")! });
+    expect(env.save.position.event).toBe(2);
+    expect(env.voiceAudio.play).toHaveBeenCalledTimes(1);
+    expect(isVoiceChannelActive(0)).toBe(true);
+
+    // Advancing into VW(0) waits for retried clip until onended fires.
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(3);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+    env.voiceAudio.onended?.();
+    expect(isVoiceChannelActive(0)).toBe(false);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(false);
+  });
+
+  it("preserves existing ch-0 dialogue across sequenced VS(0) fade and VXV(0) attenuation (NM2)", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1043",
+        tokens: 4,
+        warnings: [],
+        events: [
+          { t: "say", speaker: "Setsuna", text: "Spoken before VS(0)" },
+          { t: "narrate", text: "After VS(0) fade" },
+          { t: "say", speaker: "Setsuna", text: "Spoken before VXV(0)" },
+          { t: "narrate", text: "After VXV(0) ramp" },
+        ],
+      }],
+      bnr: {
+        "1043": [
+          { ev: 1, vs: { ch: 0, fadeMs: 300 }, conf: "high" },
+          { ev: 1, wait: 20, conf: "high" },
+          { ev: 3, vxv: { ch: 0, vol: 64, fadeMs: 300 }, conf: "high" },
+          { ev: 3, wait: 20, conf: "high" },
+        ],
+      },
+      manifest: {
+        voices: {
+          "1043_0000_00": "voice/1043_0000.ogg",
+          "1043_0002_00": "voice/1043_0002.ogg",
+        },
+      },
+      voiceLookup: (_s, ev) => (ev === 0 ? "1043_0000_00" : ev === 2 ? "1043_0002_00" : null),
+      settings: { voiceVol: 1 },
+    });
+    activeCleanup = env.cleanup;
+
+    // Ev 0 -> Ev 1 (VS(0) 300ms): must NOT hard-cut voice at transition start.
+    env.render();
+    expect(isVoiceChannelActive(0)).toBe(true);
+    expect(env.voiceAudio.paused).toBe(false);
+    expect(env.voiceAudio.volume).toBe(1);
+
+    stepForward(env.hooks);
+    expect(env.voiceAudio.paused).toBe(false);
+    expect(env.voiceAudio.dataset.fadeTarget).toBe("0");
+    vi.advanceTimersByTime(150);
+    expect(env.voiceAudio.volume).toBeGreaterThan(0);
+    expect(env.voiceAudio.volume).toBeLessThan(1);
+    vi.advanceTimersByTime(250);
+    expect(isVoiceChannelActive(0)).toBe(false);
+    expect(env.voiceAudio.paused).toBe(true);
+
+    // Ev 2 -> Ev 3 (VXV(0) -> 64/255 over 300ms): must preserve & attenuate instead of cutting.
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(2);
+    expect(env.voiceAudio.paused).toBe(false);
+    expect(env.voiceAudio.volume).toBe(1);
+
+    stepForward(env.hooks);
+    expect(env.voiceAudio.paused).toBe(false);
+    vi.advanceTimersByTime(350);
+    expect(env.voiceAudio.volume).toBeCloseTo(64 / 255, 2);
+  });
+
+  it("cancels in-flight packed VX loop when superseded by another loop on the same channel (NM3)", async () => {
+    let resolveA!: (res: Response) => void;
+    let resolveB!: (res: Response) => void;
+    const pA = new Promise<Response>((r) => { resolveA = r; });
+    const pB = new Promise<Response>((r) => { resolveB = r; });
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1044",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Loop A" },
+          { t: "narrate", text: "Still Loop A" },
+          { t: "narrate", text: "Loop B" },
+        ],
+      }],
+      bnr: {
+        "1044": [
+          { ev: 0, vx: { ch: 1, sp: 1, key: "loop_a", vol: 200, loop: true }, conf: "high" },
+          { ev: 2, vx: { ch: 1, sp: 1, key: "loop_b", vol: 200, loop: true }, conf: "high" },
+        ],
+      },
+      manifest: {
+        voices: {
+          loop_a: "vpk/vx.vpk#0-8:ogg",
+          loop_b: "vpk/vx.vpk#8-16:ogg",
+        },
+      },
+      settings: { voiceVol: 1 },
+      fetchImpl: (_input, init) => {
+        const range = init?.headers ? new Headers(init.headers).get("range") : "";
+        return range === "bytes=0-7" ? pA : pB;
+      },
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    // Advancing to Ev 1 keeps identical pending loop_a without cancelling pA.
+    stepForward(env.hooks);
+    // Advancing to Ev 2 wants loop_b: must cancel pending loop_a and start loop_b.
+    stepForward(env.hooks);
+
+    resolveA({ ok: true, status: 206, arrayBuffer: async () => new Uint8Array(8).buffer } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    // Stale loop_a resolution must NOT create/play channel 1 with loop_a.
+    expect(env.createdAudios.some((a) => a.dataset.cur === "assets/vpk/vx.vpk#0-8:ogg")).toBe(false);
+
+    resolveB({ ok: true, status: 206, arrayBuffer: async () => new Uint8Array(8).buffer } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    const ch1 = env.createdAudios.find((a) => a.dataset.cur === "assets/vpk/vx.vpk#8-16:ogg");
+    expect(ch1).toBeDefined();
+    expect(ch1!.play).toHaveBeenCalledTimes(1);
+    expect(ch1!.paused).toBe(false);
+  });
+
+  it("reapplies settled stage camera pose after uncached load reveals image (NM4) and keeps continuous shake stable across non-forward renders (NL1)", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1045",
+        tokens: 4,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Bg + shake" },
+          { t: "narrate", text: "Pan" },
+          { t: "narrate", text: "Zoom" },
+          { t: "narrate", text: "Settled pose" },
+        ],
+      }],
+      bnr: {
+        "1045": [
+          { ev: 0, layer: "bak", stems: ["000100"], conf: "high" },
+          { ev: 0, shake: { type: 12, strength: 15, frames: 0, direction: 1, speed: 4096 }, conf: "high" },
+          { ev: 1, bgCam: { kind: "pan", x: 180, y: 0, frames: 4, easing: 0 }, conf: "high" },
+          { ev: 2, bgCam: { kind: "zoom", scaleX: 1.5, scaleY: 1.5, frames: 4, easing: 0, px: 640, py: 360 }, conf: "high" },
+        ],
+      },
+      manifest: {
+        images: { "b000100.tga": "bg/b000100.png" },
+      },
+      start: { script: "1045", event: 3 },
+    });
+    activeCleanup = env.cleanup;
+
+    // NM4: save loaded onto Ev 3 (camera settled at x=180, scale=1.5) while backdrop is uncached.
+    env.render();
+    const bg = env.createdImages.find((im) => im.src === "assets/bg/b000100.png")!;
+    expect(bg.dataset.active).not.toBe("1");
+    bg.complete = true; bg.naturalWidth = 1280; bg.naturalHeight = 720; bg.onload?.();
+    expect(bg.dataset.active).toBe("1");
+    expect(bg.style.transform).toContain("-14.0625%");
+    expect(bg.style.transform).toContain("scale(1.5, 1.5)");
+
+    // NL1: continuous shake was seeded on non-forward Ev 3 render via `${script}:${ev}`;
+    // a subsequent same-line render must match continuousShakeKey and NOT restart/clear shake.
+    const stage = env.root.querySelector("#stage")!;
+    expect(stage.classList.contains("stage-shaking")).toBe(true);
+    const removeSpy = vi.spyOn(stage.classList, "remove");
+    env.render();
+    expect(removeSpy).not.toHaveBeenCalled();
+    expect(stage.classList.contains("stage-shaking")).toBe(true);
   });
 });
