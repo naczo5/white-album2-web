@@ -11,7 +11,7 @@ import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelSt
 import { createTouchTracker, type TouchAction } from "../engine/touch";
 import { isFullscreenAvailable, syncWakeLock } from "../engine/pwa";
 import { movieCanSkip, moviePlaying, openMovie, preloadMovieAhead } from "./movie";
-import { calendarPopupAction, applyShake, clearShake, disposeWeather, hasShakeStop, hasWeatherStop, hideCalendar, mountWeather, pauseWeather, resolveActiveShake, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
+import { calendarPopupAction, applyShake, clearShake, disposeWeather, hasShakeStop, hasWeatherBackdropReset, hasWeatherStop, hideCalendar, mountWeather, pauseWeather, resolveActiveShake, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
 import { clearBmp, paintBmp, paintBmpPhase, pauseBmp, stageWorldZ } from "./bmp";
 import {
   collectTransitionSlice,
@@ -228,6 +228,7 @@ export function resetPaintState(): void {
   currentDemoMode = false;
   lastPainted = null;
   textHidden = false;
+  novelShowPrePopulatedKey = null;
   warmCursor = null;
   blockedVoice = null;
   clearVoiceGate();
@@ -1172,6 +1173,19 @@ function syncVoiceCaption(script: string, event: number, ev: ScenarioEvent): voi
   showCaption(audio, cues);
 }
 
+function renderDialogueMarkup(
+  save: SaveData,
+  ev: Extract<ScenarioEvent, { t: "say" | "narrate" }>,
+): { who: string; outer: string; full: string } {
+  const cls = ev.t === "say" ? "say" : "narrate";
+  const who = ev.t === "say" && displaySpeaker(save, ev)
+    ? `<div class="speaker">${escapeAttr(displaySpeaker(save, ev))}</div>` : "";
+  const outer = `${cls}${ev.style === "whisper" ? " whisper" : ""}`;
+  return { who, outer, full: `${who}<div class="${outer}">${renderText(ev.text)}</div>` };
+}
+
+let novelShowPrePopulatedKey: string | null = null;
+
 export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   clearTimers();
   curHooks = h;
@@ -1687,15 +1701,13 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     // "read" and Ctrl-skip ignored the read-only setting entirely.
     currentWasRead = wasRead;
     markRead(save);
-    const cls = ev.t === "say" ? "say" : "narrate";
-    const who = ev.t === "say" && displaySpeaker(save, ev)
-      ? `<div class="speaker">${escapeAttr(displaySpeaker(save, ev))}</div>` : "";
-    const outer = `${cls}${ev.style === "whisper" ? " whisper" : ""}`;
-    const full = `${who}<div class="${outer}">${renderText(ev.text)}</div>`;
+    const { who, outer, full } = renderDialogueMarkup(save, ev);
+    const wasPrePopulated = novelShowPrePopulatedKey === key;
+    if (wasPrePopulated) novelShowPrePopulatedKey = null;
     const reduceMotion = typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const speed = h.skip.active || reduceMotion ? 0 : h.settings.textSpeed;
+    const speed = h.skip.active || reduceMotion || wasPrePopulated ? 0 : h.settings.textSpeed;
     if (speed > 0 && !alreadyDone) {
       lastPainted = { key, full, done: false };
       startTypewriter(box, full, ev.text, who, outer, speed, () => {
@@ -2059,7 +2071,10 @@ export function setSkipping(active: boolean): void {
       }
       return;
     }
-    if (!skipBlocked(true, curHooks.settings.skipRead, currentWasRead)) cutVoice();
+    if (!skipBlocked(true, curHooks.settings.skipRead, currentWasRead)) {
+      cutVoice();
+      stopAllNonLoopVoiceChannels();
+    }
     // Ctrl pressed while a voiced line is still on the loading plate:
     // repaint immediately with the gate bypassed, then let skip run.
     if (voiceGate) {
@@ -2093,7 +2108,10 @@ export function stepForward(h: ReaderHooks): void {
   if (voiceGateBlocking(h)) return;
   if (sceneColourBlocksAdvance(sceneVfxPlayback?.colour, h.skip.active)) return;
   if (h.skip.active) settleSceneColourForSkip();
-  if (h.skip.active) cutVoice();
+  if (h.skip.active) {
+    cutVoice();
+    stopAllNonLoopVoiceChannels();
+  }
   lastPainted = null;
   const recordEnding = (id: string, verb = "Ending recorded") => {
     if (router.replay !== 0 || !id || save.endings.includes(id)) return;
@@ -2638,8 +2656,8 @@ function applyReaderModes(
   reader.classList.toggle("novel-mode", modes.novel);
   reader.classList.toggle("ero-mode", modes.ero);
   reader.classList.toggle("demo-mode", currentDemoMode);
-  reader.classList.toggle("novel-hidden", modes.novel && !!modes.novelHidden);
   reader.style.setProperty("--novel-fade-ms", animateNovelFade && modes.novelHideMs ? `${modes.novelHideMs}ms` : "0ms");
+  reader.classList.toggle("novel-hidden", modes.novel && !!modes.novelHidden);
 }
 
 function paintPresentation(
@@ -2679,7 +2697,7 @@ function paintPresentation(
   const chName = chapterOfScript(script);
   if (!recs || !ev || ev.t === "movie") {
     // A film owns the frame; no weather state is painted behind it.
-    mountWeather(reader, null, { gradual: false, chapter: chName });
+    mountWeather(reader, null, { gradual: false, force: true, chapter: chName });
     continuousShakeKey = null;
     clearShake();
     return;
@@ -2687,7 +2705,9 @@ function paintPresentation(
   const from = newScene ? -1 : prev ? prev.ev : -1;
   const nextWeather = resolveWeather(recs, event, ranges);
   const gradualStop = !nextWeather && forward && hasWeatherStop(recs, from, event, ranges);
-  mountWeather(reader, nextWeather, { gradual: gradualStop, chapter: chName });
+  const isSeek = !prev || (!forward && !sameLine);
+  const bakReset = !nextWeather && !gradualStop && forward && hasWeatherBackdropReset(recs, from, event, ranges);
+  mountWeather(reader, nextWeather, { gradual: gradualStop, force: isSeek, bakReset, chapter: chName });
   const activeContShake = resolveActiveShake(recs, event, ranges);
   if (forward) {
     const shake = resolveShakeCue(recs, from, event, ranges);
@@ -2823,8 +2843,12 @@ function paintPresentationPhase(
     }
   }
   if (phaseRecs.some((r) => r.weather !== undefined || r.weatherStop || r.layer === "bak")) {
-    mountWeather(reader, resolveWeather(recsUpTo as BnrData["recs"][string], event, ranges), {
-      gradual: phaseRecs.some((r) => !!r.weatherStop),
+    const nextPhaseWeather = resolveWeather(recsUpTo as BnrData["recs"][string], event, ranges);
+    const hasStop = phaseRecs.some((r) => !!r.weatherStop);
+    const hasBakReset = !hasStop && phaseRecs.some((r) => r.layer === "bak");
+    mountWeather(reader, nextPhaseWeather, {
+      gradual: hasStop,
+      bakReset: hasBakReset,
       chapter: chapterOfScript(script),
     });
   }
@@ -3117,7 +3141,7 @@ function finishLayerReveal(
       next.style.opacity = "0";
       if (active && active !== next) {
         active.style.opacity = "1";
-        active.style.zIndex = "0";
+        active.style.zIndex = kind === "bg" ? "0" : "2";
         if (kind === "ov") active.dataset.retiring = "1";
         else active.dataset.active = "";
       }
@@ -4334,10 +4358,11 @@ function stopOrdinarySe(): void {
 }
 
 function playSeUrl(url: string, volume: number, captionId?: number): void {
-  const level = Math.max(0, Math.min(1, volume));
+  seMixLevel = Math.max(0, Math.min(1, volume));
   const generation = seGeneration;
   const start = (src: string) => {
     if (generation !== seGeneration) return;
+    const level = seMixLevel;
     const audio = document.getElementById("se") as HTMLAudioElement | null;
     if (!audio) return;
     if (!audio.paused) {
@@ -4346,8 +4371,10 @@ function playSeUrl(url: string, volume: number, captionId?: number): void {
       const extra = new Audio(src);
       extra.volume = level;
       extraSe.add(extra);
-      extra.onended = () => extraSe.delete(extra);
-      extra.play().catch(() => extraSe.delete(extra));
+      const dropExtra = () => extraSe.delete(extra);
+      extra.onended = dropExtra;
+      extra.onerror = dropExtra;
+      extra.play().catch(dropExtra);
       return;
     }
     audio.volume = level;
@@ -4369,6 +4396,7 @@ function playSeUrl(url: string, volume: number, captionId?: number): void {
 }
 
 function fireSe(save: SaveData, seVol = 0.765): void {
+  seMixLevel = Math.max(0, Math.min(1, seVol));
   const script = save.position.script;
   const ev = save.position.event;
   const cur = seCursor;
@@ -4682,9 +4710,12 @@ function playExternalVoiceCue(
     if (cues) showCaption(a, cues);
     else clearCaptionForAudio(a);
     // Defer packed loop playback when suspended/under a movie so async fetches
-    // never leak audio over Title/Extras/overlays; drop non-looping cues cleanly.
-    if (audioSuspended || moviePlaying()) {
-      if (cue.loop && ch > 0) {
+    // never leak audio over Title/Extras/overlays; drop non-looping cues cleanly
+    // when Skip became active while the `.vpk` slice was still resolving (M-E).
+    const skipSuppress = !cue.loop && !!curHooks?.skip.active &&
+      !skipBlocked(true, curHooks.settings.skipRead, currentWasRead);
+    if (audioSuspended || moviePlaying() || skipSuppress) {
+      if (cue.loop && ch > 0 && !skipSuppress) {
         if (fadeMs > 0) setAudioGain(a, endGain, () => voiceMixLevel);
         a.dataset.wasPlaying = "1";
       } else {
@@ -5198,6 +5229,7 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?
 
 function cancelActiveTransition(): void {
   if (!activeTransition) return;
+  novelShowPrePopulatedKey = null;
   if (activeTransition.timer !== null) {
     clearTimeout(activeTransition.timer);
     activeTransition.timer = null;
@@ -5205,6 +5237,15 @@ function cancelActiveTransition(): void {
   activeTransition.waitCleanup?.();
   activeTransition.waitCleanup = null;
   activeTransition = null;
+}
+
+function phaseNovelHideAction(phase: TransitionPhase | undefined): "hide" | "show" | null {
+  if (!phase) return null;
+  let action: "hide" | "show" | null = null;
+  for (const r of phase.recs) {
+    if (r.novelHide !== undefined) action = r.novelHide.hide ? "hide" : "show";
+  }
+  return action;
 }
 
 function startTransitionLoopCue(cue: AmbCue, chName: string): void {
@@ -5459,11 +5500,14 @@ function startActiveTransition(
   const box = el.querySelector("#textbox") as HTMLElement;
   const ch = el.querySelector("#choices") as HTMLElement;
   const hint = el.querySelector("#hint") as HTMLElement;
+  const initialNovelAction = phaseNovelHideAction(phases[0]);
   shell.classList.toggle("text-hidden", textHidden);
   plate.classList.remove("prompt-only", "movie-host");
-  plate.classList.add("transition-hidden");
   box.classList.remove("prompt-only");
-  box.innerHTML = "";
+  if (!initialNovelAction) {
+    plate.classList.add("transition-hidden");
+    box.innerHTML = "";
+  }
   ch.innerHTML = "";
   hint.style.display = "";
   hint.classList.add("loading");
@@ -5488,9 +5532,32 @@ function runTransitionPhase(tr: ActiveTransition): void {
     voiceMixLevel = Math.max(0, Math.min(1, voiceVol));
     const shell = el.querySelector(".reader") as HTMLElement;
     const stage = el.querySelector("#stage") as HTMLElement;
+    const plate = el.querySelector("#textplate") as HTMLElement;
+    const box = el.querySelector("#textbox") as HTMLElement;
     const hint = el.querySelector("#hint") as HTMLElement;
     const chName = chapterOfScript(tr.script);
     const recsUpTo = tr.fullRecs.slice(0, phase.cutoffIndex + 1);
+
+    // M-D: During NB/NBR phases, preserve existing prose (hide) or populate
+    // destination prose (show) and clear `.transition-hidden` so `.novel-hidden`
+    // fades real text over `--novel-fade-ms` instead of an empty plate.
+    const novelAction = phaseNovelHideAction(phase);
+    const destKey = `${tr.script}:${tr.ev}`;
+    if (novelAction === "hide") {
+      plate.classList.remove("transition-hidden");
+    } else if (novelAction === "show") {
+      const destEv = scenarioLookup?.(tr.script)?.events[tr.ev];
+      if (destEv && (destEv.t === "say" || destEv.t === "narrate")) {
+        const { full } = renderDialogueMarkup(save, destEv);
+        box.innerHTML = full;
+        resetBoxScroll(box);
+        novelShowPrePopulatedKey = destKey;
+      }
+      plate.classList.remove("transition-hidden");
+    } else if (novelShowPrePopulatedKey !== destKey) {
+      plate.classList.add("transition-hidden");
+      box.innerHTML = "";
+    }
 
     // Apply this phase's chroma, effct, colour & camera incrementally.
     sceneVfxPlayback = applySceneVfxPhase(
@@ -5831,6 +5898,7 @@ function settleActiveTransition(fromSkip = false): void {
   cancelAllLayerEffects();
   stopSceneCameraTimer();
   stopSettledTransitionAudio(tr, remaining);
+  if (fromSkip) stopAllNonLoopVoiceChannels();
   settleRemainingSceneVfx(tr);
   transitionCursor = { script: tr.script, ev: tr.ev };
   transitionCompletedFor = { script: tr.script, ev: tr.ev };
@@ -6198,6 +6266,7 @@ export function applySeVolume(vol: number): void {
   seMixLevel = level;
   const se = document.getElementById("se") as HTMLAudioElement | null;
   if (se) se.volume = level;
+  for (const a of extraSe) a.volume = level;
   for (const a of [...ambEls.values(), ...oneShotEls.values()]) {
     const base = Number(a.dataset.vol ?? 1);
     a.volume = Math.max(0, Math.min(1, (Number.isFinite(base) ? base : 1) * level));
@@ -6411,6 +6480,11 @@ function retryBlockedVoice(): boolean {
     }
   });
   return true;
+}
+
+/** Stop active/pending channel-0 line voice cleanly (incl. VW(0) waiters). */
+export function stopLineVoice(): void {
+  cutVoice();
 }
 
 function cutVoice(): void {

@@ -674,6 +674,46 @@ export function openMovie(reader: HTMLElement, opts: MovieOptions): void {
   showHud(s);
 }
 
+let overlayHost: HTMLElement | null = null;
+
+/** Whether an Extras/fullscreen overlay movie host is currently mounted. */
+export function hasOverlayMovie(): boolean {
+  return overlayHost !== null;
+}
+
+/** Tear down the active overlay movie host (or a specific superseded host instance). */
+export function closeOverlayMovie(target?: HTMLElement | null): void {
+  if (target && target !== overlayHost) {
+    target.remove();
+    return;
+  }
+  stopMovie();
+  overlayHost?.remove();
+  overlayHost = null;
+}
+
+/** Open an Extras/standalone movie in its own body overlay, tearing down any
+ * prior active overlay movie before installing the replacement. */
+export function openOverlayMovie(opts: Omit<MovieOptions, "hooks"> & { className?: string }): HTMLElement {
+  closeOverlayMovie();
+  const overlay = document.createElement("div");
+  overlay.className = opts.className ?? "extras-movie-overlay";
+  document.body.appendChild(overlay);
+  overlayHost = overlay;
+  openMovie(overlay, {
+    ...opts,
+    hooks: {
+      onFinish() {
+        closeOverlayMovie(overlay);
+      },
+      onClose() {
+        closeOverlayMovie(overlay);
+      },
+    },
+  });
+  return overlay;
+}
+
 // ---- Lookahead preload --------------------------------------------------
 
 const warmed = new Set<string>();

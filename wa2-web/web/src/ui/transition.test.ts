@@ -41,6 +41,7 @@ vi.mock("./movie", () => ({
 }));
 
 import {
+  applySeVolume,
   applyVoiceVolume,
   isAmbChannelActive,
   isVoiceChannelActive,
@@ -59,6 +60,7 @@ import {
   setVoiceLookup,
   setVoiceVolLookup,
   stepForward,
+  stopLineVoice,
   stopSceneAudio,
   suspendAudio,
   type ReaderHooks,
@@ -605,6 +607,7 @@ interface ReaderTestEnv {
   root: FakeElement;
   body: FakeElement;
   bgmAudio: FakeElement;
+  seAudio: FakeElement;
   voiceAudio: FakeElement;
   createdAudios: FakeElement[];
   createdImages: FakeElement[];
@@ -643,6 +646,7 @@ async function setupReaderEnv(opts: {
 
   const body = new FakeElement("body");
   const bgmAudio = new FakeElement("audio", "bgm");
+  const seAudio = new FakeElement("audio", "se");
   const voiceAudio = new FakeElement("audio", "voice");
   const createdAudios: FakeElement[] = [];
   const createdImages: FakeElement[] = [];
@@ -667,6 +671,7 @@ async function setupReaderEnv(opts: {
     fullscreenElement: null,
     getElementById: (id: string) => {
       if (id === "bgm") return bgmAudio;
+      if (id === "se") return seAudio;
       if (id === "voice") return voiceAudio;
       return root.querySelector(`#${id}`);
     },
@@ -800,6 +805,7 @@ async function setupReaderEnv(opts: {
     root,
     body,
     bgmAudio,
+    seAudio,
     voiceAudio,
     createdAudios,
     createdImages,
@@ -2458,5 +2464,388 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     env.render();
     expect(removeSpy).not.toHaveBeenCalled();
     expect(stage.classList.contains("stage-shaking")).toBe(true);
+  });
+
+  it("silences overlapping transient SE and packed SE resolved after applySeVolume(0) (M-A)", async () => {
+    let resolvePackedSe!: (res: Response) => void;
+    const packedSePromise = new Promise<Response>((r) => { resolvePackedSe = r; });
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1050",
+        tokens: 2,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Two overlapping direct SEs" },
+          { t: "narrate", text: "Packed SE resolved after muting in Settings" },
+        ],
+      }],
+      bnr: {
+        "1050": [
+          { ev: 0, se: [8163, 8164], conf: "high" },
+          { ev: 1, se: [8165], conf: "high" },
+        ],
+      },
+      manifest: {
+        sfx: {
+          "SE_8163.wav": "sfx/SE_8163.ogg",
+          "SE_8164.wav": "sfx/SE_8164.ogg",
+          "SE_8165.wav": "sfx/se.vpk#0-8:wav",
+        },
+      },
+      settings: { seVol: 1 },
+      fetchImpl: () => packedSePromise,
+    });
+    const extraAudios: FakeElement[] = [];
+    vi.stubGlobal("Audio", class MockAudio extends FakeElement {
+      constructor(src?: string) {
+        super("audio");
+        if (src) this.src = src;
+        extraAudios.push(this);
+      }
+    });
+    activeCleanup = env.cleanup;
+
+    // Ev 0: first SE plays on #se, overlapping second SE plays on transient extraSe.
+    env.render();
+    expect(env.seAudio.src).toBe("assets/sfx/SE_8163.ogg");
+    expect(env.seAudio.volume).toBe(1);
+    expect(extraAudios.length).toBe(1);
+    expect(extraAudios[0]!.src).toBe("assets/sfx/SE_8164.ogg");
+    expect(extraAudios[0]!.volume).toBe(1);
+
+    // Dragging Master/SE to 0 silences BOTH #se and overlapping transient elements.
+    applySeVolume(0);
+    expect(env.seAudio.volume).toBe(0);
+    expect(extraAudios[0]!.volume).toBe(0);
+    applySeVolume(0.5);
+    expect(extraAudios[0]!.volume).toBe(0.5);
+
+    // Finish ev 0 SEs and step to ev 1 (packed .vpk SE starts loading with seVol=1).
+    env.seAudio.paused = true;
+    extraAudios[0]!.onended?.();
+    env.hooks.settings.seVol = 1;
+    stepForward(env.hooks);
+    // Player visits Settings while packed .vpk fetch is still in flight and drops Master to 0.
+    applySeVolume(0);
+    resolvePackedSe({ ok: true, status: 206, arrayBuffer: async () => new Uint8Array(8).buffer } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(env.seAudio.volume).toBe(0);
+  });
+
+  it("keeps gradual ResetWeather particle retirement alive across same-line and ordinary renders until clear/movie (M-C)", async () => {
+    const clearCalls: number[] = [];
+    const drawCalls: number[] = [];
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1051",
+        tokens: 4,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Snow starts" },
+          { t: "narrate", text: "ResetWeather begins gradual stop" },
+          { t: "narrate", text: "Ordinary line after stop" },
+          { t: "narrate", text: "Backdrop clear stops lingering particles" },
+        ],
+      }],
+      bnr: {
+        "1051": [
+          { ev: 0, weather: { mode: 3, sx: 0, sy: 60, count: 20, index: 0, flag2: 0 }, conf: "high" },
+          { ev: 1, weatherStop: true, conf: "high" },
+          { ev: 3, layer: "bak", clear: true, conf: "high" },
+        ],
+      },
+      canvasContextFactory: () => ({
+        setTransform: () => undefined,
+        clearRect: () => { clearCalls.push(1); },
+        fillRect: () => undefined,
+        save: () => undefined,
+        restore: () => undefined,
+        translate: () => undefined,
+        rotate: () => undefined,
+        beginPath: () => undefined,
+        arc: () => { drawCalls.push(1); },
+        fill: () => undefined,
+        moveTo: () => undefined,
+        lineTo: () => undefined,
+        stroke: () => undefined,
+      }),
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    const weatherCanvas = env.root.querySelector("canvas.weather-layer")!;
+    expect(weatherCanvas.hidden).toBe(false);
+    const drawsAtStart = drawCalls.length;
+    expect(drawsAtStart).toBeGreaterThan(0);
+
+    // Ev 1: gradual ResetWeather begins stopping -> canvas stays visible and steps particles.
+    stepForward(env.hooks);
+    expect(weatherCanvas.hidden).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(drawCalls.length).toBeGreaterThan(drawsAtStart);
+
+    // Same-line re-render (`gradual: false`) must NOT kill stopping particles.
+    const drawsBeforeSameLine = drawCalls.length;
+    env.render();
+    expect(weatherCanvas.hidden).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(drawCalls.length).toBeGreaterThan(drawsBeforeSameLine);
+
+    // Ordinary next line (`gradual: false`) must ALSO let stopping particles keep falling.
+    const drawsBeforeEv2 = drawCalls.length;
+    stepForward(env.hooks);
+    expect(weatherCanvas.hidden).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(drawCalls.length).toBeGreaterThan(drawsBeforeEv2);
+
+    // Explicit immediate backdrop clear (`layer: "bak"` without ResetWeather) discards remaining particles.
+    stepForward(env.hooks);
+    expect(weatherCanvas.hidden).toBe(true);
+    expect(clearCalls.length).toBeGreaterThan(0);
+  });
+
+  it("preserves NB fade-out prose and pre-populates NBR fade-in prose over --novel-fade-ms (M-D)", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1052",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Novel page one" },
+          { t: "narrate", text: "Novel page two" },
+          { t: "narrate", text: "Novel page three after NBR" },
+        ],
+      }],
+      bnr: {
+        "1052": [
+          { ev: 0, novel: true, conf: "high" },
+          { ev: 1, novelHide: { hide: true, frames: 30, wait: true }, conf: "high" },
+          { ev: 1, layer: "bak", clear: true, fadeMs: 300, conf: "high" },
+          { ev: 1, wait: 30, conf: "high" },
+          { ev: 2, novelHide: { hide: false, frames: 30, wait: true }, conf: "high" },
+        ],
+      },
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    const shell = env.root.querySelector(".reader")!;
+    const plate = env.root.querySelector("#textplate")!;
+    const box = env.root.querySelector("#textbox")!;
+    expect(shell.classList.contains("novel-mode")).toBe(true);
+    expect(box.innerHTML).toContain("Novel page one");
+
+    // Step to Ev 1: Phase 0 is blocking NB(30, wait=true) -> Phase 1 is bak clear.
+    // Phase 0 must preserve "Novel page one" and NOT apply transition-hidden while fading out.
+    stepForward(env.hooks);
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(box.innerHTML).toContain("Novel page one");
+    expect(shell.classList.contains("novel-hidden")).toBe(true);
+    expect(shell.style.getPropertyValue("--novel-fade-ms")).toBe("500ms");
+
+    // Once NB phase finishes and Phase 1 (bak clear, 300ms) + Phase 2 (Wait 30, 500ms) begin, the textbox clears/hides.
+    vi.advanceTimersByTime(510);
+    expect(plate.classList.contains("transition-hidden")).toBe(true);
+    expect(box.innerHTML).toBe("");
+    vi.advanceTimersByTime(850);
+    expect(env.save.position.event).toBe(1);
+
+    // Step to Ev 2: blocking NBR(30, wait=true) must pre-populate "Novel page three"
+    // immediately so lifting `.novel-hidden` fades real prose in rather than waiting.
+    stepForward(env.hooks);
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(box.innerHTML).toContain("Novel page three after NBR");
+    expect(shell.classList.contains("novel-hidden")).toBe(false);
+    expect(shell.style.getPropertyValue("--novel-fade-ms")).toBe("500ms");
+
+    vi.advanceTimersByTime(510);
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(box.innerHTML).toContain("Novel page three after NBR");
+  });
+
+  it("stops active and resolving non-looping external VX cues when Skip starts while keeping loops (M-E)", async () => {
+    let resolvePackedCh1!: (res: Response) => void;
+    const packedCh1Promise = new Promise<Response>((r) => { resolvePackedCh1 = r; });
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1053",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Intro before VX" },
+          { t: "narrate", text: "External speech + loop active" },
+          { t: "narrate", text: "Next line" },
+        ],
+      }],
+      bnr: {
+        "1053": [
+          { ev: 1, vx: { ch: 1, sp: 1, key: "vx_oneshot", vol: 200, loop: false }, conf: "high" },
+          { ev: 1, vx: { ch: 2, sp: 1, key: "vx_loop", vol: 180, loop: true }, conf: "high" },
+        ],
+      },
+      manifest: {
+        voices: {
+          vx_oneshot: "vpk/vx1.vpk#0-8:ogg",
+          vx_loop: "voice/vx_loop.ogg",
+        },
+      },
+      settings: { voiceVol: 1 },
+      fetchImpl: () => packedCh1Promise,
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    stepForward(env.hooks);
+    const ch2 = env.createdAudios.find((a) => a.dataset.cur === "assets/voice/vx_loop.ogg")!;
+    expect(ch2.paused).toBe(false);
+    expect(isVoiceChannelActive(1)).toBe(true);
+    expect(isVoiceChannelActive(2)).toBe(true);
+
+    // Player presses Ctrl while ch1's packed non-looping VX is still in flight:
+    // ch1 must be invalidated immediately, while looping ch2 keeps playing!
+    setSkipping(true);
+    expect(ch2.paused).toBe(false);
+    expect(isVoiceChannelActive(1)).toBe(false);
+    expect(isVoiceChannelActive(2)).toBe(true);
+
+    resolvePackedCh1({ ok: true, status: 206, arrayBuffer: async () => new Uint8Array(8).buffer } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(env.createdAudios.some((a) => a.dataset.cur === "assets/vpk/vx1.vpk#0-8:ogg")).toBe(false);
+    expect(ch2.paused).toBe(false);
+    setSkipping(false);
+  });
+
+  it("clears ch-0 active tracking via stopLineVoice() when backlog preview interrupts speech (M-F)", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1054",
+        tokens: 2,
+        warnings: [],
+        events: [
+          { t: "say", speaker: "Kazusa", text: "Spoken before visiting backlog" },
+          { t: "narrate", text: "Line with VW(0)" },
+        ],
+      }],
+      bnr: {
+        "1054": [
+          { ev: 1, vw: { ch: 0, interruptible: true }, conf: "high" },
+        ],
+      },
+      manifest: {
+        voices: { "1054_0000_00": "voice/1054_0000.ogg" },
+      },
+      voiceLookup: (_s, ev) => (ev === 0 ? "1054_0000_00" : null),
+      settings: { voiceVol: 1 },
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    expect(isVoiceChannelActive(0)).toBe(true);
+    expect(env.voiceAudio.paused).toBe(false);
+
+    // Backlog voice preview calls stopLineVoice() (main.ts pauseLineVoice()):
+    stopLineVoice();
+    expect(env.voiceAudio.paused).toBe(true);
+    expect(env.voiceAudio.dataset.cur).toBeUndefined();
+    expect(isVoiceChannelActive(0)).toBe(false);
+
+    // Returning to the already-completed line does not restart ch 0, and VW(0)
+    // must advance cleanly instead of hanging on the paused element.
+    env.render();
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(1);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(false);
+  });
+
+  it("keeps the outgoing CG overlay at z-index 2 above the backdrop during masked wipes (M-G)", async () => {
+    const fakeMasks = new Map<string, boolean>([["assets/mask/f0002.png", true]]);
+    const OrigImage = globalThis.Image;
+    class MockImage {
+      complete = false;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      crossOrigin: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = "";
+      get src() { return this._src; }
+      set src(v: string) {
+        this._src = v;
+        if (fakeMasks.has(v)) {
+          this.complete = true;
+          this.naturalWidth = 640;
+          this.naturalHeight = 360;
+        }
+      }
+    }
+    vi.stubGlobal("Image", MockImage);
+    vi.stubGlobal("ImageData", class FakeImageData {
+      width: number;
+      height: number;
+      data: Uint8ClampedArray;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+        this.data = new Uint8ClampedArray(w * h * 4);
+      }
+    });
+
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1055",
+        tokens: 2,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Bg + CG0" },
+          { t: "narrate", text: "Masked CG0 -> CG1 over backdrop" },
+        ],
+      }],
+      bnr: {
+        "1055": [
+          { ev: 0, layer: "bak", stems: ["000100"], conf: "high" },
+          { ev: 0, layer: "grp", stems: ["100100"], conf: "high" },
+          { ev: 1, layer: "grp", stems: ["100200"], fadeMs: 300, effect: 130, maskMode: 0, conf: "high" },
+        ],
+      },
+      manifest: {
+        images: {
+          "b000100.tga": "bg/b000100.png",
+          "v100100.tga": "cg/v100100.png",
+          "v100200.tga": "cg/v100200.png",
+          "f0002.bmp": "mask/f0002.png",
+        },
+      },
+      canvasContextFactory: () => ({
+        setTransform: () => undefined,
+        clearRect: () => undefined,
+        drawImage: () => undefined,
+        getImageData: () => ({ data: new Uint8ClampedArray(640 * 360 * 4).fill(128) }),
+        createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: () => undefined,
+      }),
+    });
+    activeCleanup = () => {
+      vi.stubGlobal("Image", OrigImage);
+      env.cleanup();
+    };
+
+    env.render();
+    const bg0 = env.createdImages.find((im) => im.src === "assets/bg/b000100.png")!;
+    const cg0 = env.createdImages.find((im) => im.src === "assets/cg/v100100.png")!;
+    bg0.complete = true; bg0.naturalWidth = 1280; bg0.naturalHeight = 720; bg0.onload?.();
+    cg0.complete = true; cg0.naturalWidth = 1280; cg0.naturalHeight = 720; cg0.onload?.();
+    expect(bg0.style.zIndex).toBe("1");
+
+    stepForward(env.hooks);
+    const cg1 = env.createdImages.find((im) => im.src === "assets/cg/v100200.png")!;
+    cg1.complete = true; cg1.naturalWidth = 1280; cg1.naturalHeight = 720; cg1.onload?.();
+
+    const wipeCanvas = env.root.querySelector("#stage > canvas.stage-wipe-canvas")!;
+    expect(wipeCanvas.style.zIndex).toBe("3");
+    expect(cg0.dataset.retiring).toBe("1");
+    expect(cg0.style.opacity).toBe("1");
+    expect(cg0.style.zIndex).toBe("2");
   });
 });

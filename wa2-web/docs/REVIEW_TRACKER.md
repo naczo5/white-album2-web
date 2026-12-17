@@ -97,6 +97,7 @@ Columns:
 | BG-6 | Color Grading | high | `(4,171)` `SetChromaMode` decoded in `decode_bnr.py`, rendered via `scene-vfx.ts`, and sequenced in-phase in `transition.ts` + `reader.ts` (PR #4 + PR #5). | yes | yes | yes |
 | BG-7 | Color Grading | medium | `(4,172)` `SetEffctMode` (`465` corpus hits) decoded in `decode_bnr.py` and applied per layer (`0=both, 1=bak, 2=char, ""=clear`). Fixed for #6. | yes | yes | yes |
 | BG-8 | Backdrops / Docs | low | `arg10 == 0` async wait flag (`bgAsync`) is now decoded and honored (PR #5); remaining low-risk items: linear `_update_tod` scan (0 stems diverge today) and 9-arg `_extract_img_args` heuristic fragility. | yes | partial | yes |
+| MOD-2 | NovelMode / UI | medium | Special Novels (`5000..5004`, `5100..5104`, `LF3`) emit 249 pre-message `(4,233)` `NB` calls and `0` `(4,234)` `NBR` calls in `script.pak`; `WA2.exe` (`0x403e7f`, `0x4104b1..0x41055b`) re-shows message text `0x443` when `SetMessage` opens (fading only black backing `0x41d`), whereas `resolveModes()` + `effects.css:131-138` leave `.novel-hidden` (`opacity: 0`) across subsequent lines. Tracked in [#14](https://github.com/naczo5/white-album2-web/issues/14). | yes | no | yes |
 
 ## RTG-1 / RTG-2 verification log (2026-12-14)
 

@@ -48,8 +48,8 @@ import { renderFlowchart, sceneLabel } from "./ui/flowchart";
 import { playPreviewAudio, previewPlayingUrl, renderExtras, stopPreviewAudio, type MovieSlot } from "./ui/gallery";
 import { renderGuide, type GuideData } from "./ui/guide";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture } from "./engine/wheel";
-import { applyBgmVolume, applySeVolume, applyVoiceVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, setVoiceVolLookup, skipLatches, stopSceneAudio, suspendAudio, toggleText } from "./ui/reader";
-import { openMovie, setMovieVolume, stopMovie } from "./ui/movie";
+import { applyBgmVolume, applySeVolume, applyVoiceVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, setVoiceVolLookup, skipLatches, stopLineVoice, stopSceneAudio, suspendAudio, toggleText } from "./ui/reader";
+import { closeOverlayMovie, hasOverlayMovie, openOverlayMovie, setMovieVolume, stopMovie } from "./ui/movie";
 import { applyProfileToRun, exportFullBackupAction, handleJsonImportFile, renderSaves, type BackupRestoredInfo } from "./ui/saves";
 import "./style.css";
 
@@ -158,33 +158,15 @@ function syncAudioGains(): void {
   setMovieVolume(bgmEff);
 }
 
-let extrasMovieOverlay: HTMLElement | null = null;
-function closeExtrasMovie(): void {
-  extrasMovieOverlay?.remove();
-  extrasMovieOverlay = null;
-}
 function openExtrasMovie(mv: MovieSlot): void {
-  closeExtrasMovie();
-  const overlay = document.createElement("div");
-  overlay.className = "extras-movie-overlay";
-  document.body.appendChild(overlay);
-  extrasMovieOverlay = overlay;
   const q = settings.movieQuality;
   const url = movieUrl(mv.id, q);
-  openMovie(overlay, {
+  openOverlayMovie({
     id: mv.id,
     url,
     subtitleUrl: url ? subtitleUrl(mv.id, q) : null,
     volume: effectiveChannelGain(settings.allVol, settings.bgmVol),
     canSkip: true,
-    hooks: {
-      onFinish() {
-        closeExtrasMovie();
-      },
-      onClose() {
-        closeExtrasMovie();
-      },
-    },
   });
 }
 
@@ -986,9 +968,9 @@ function go(next: Screen): void {
   // Suspend before closing the film, which can restore the scene's BGM.
   if (exitingReplay) stopSceneAudio();
   else if (next !== screen && (next === "title" || next === "extras")) suspendAudio();
-  if (leavingRead || extrasMovieOverlay) {
+  if (leavingRead || hasOverlayMovie()) {
     stopMovie();
-    closeExtrasMovie();
+    closeOverlayMovie();
   }
   if (next === "read" && screen !== "read") resumeAudio();
   screen = next;
@@ -1770,14 +1752,10 @@ function logVoiceUrl(at: { script: string; event: number }): string | null {
   return voiceUrl(at.script, ev.tok, chapterOfScript(at.script));
 }
 
-/** Stop the reader's line voice without leaving a stale `dataset.cur` that
- * would make the next render think it is still playing; the backlog preview
- * must not overlap it. */
+/** Stop the reader's line voice (WaitVoice waiters, packed fetches, and audio
+ * element) cleanly so backlog preview never leaves a stale VW(0) waiter. */
 function pauseLineVoice(): void {
-  const audio = document.getElementById("voice") as HTMLAudioElement | null;
-  if (!audio) return;
-  audio.pause();
-  delete audio.dataset.cur;
+  stopLineVoice();
 }
 
 function syncLogVoiceButtons(): void {

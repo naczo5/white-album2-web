@@ -215,6 +215,27 @@ export function hasWeatherStop(
   return false;
 }
 
+/** Whether a backdrop cut `(4,146)`/`(4,148)` crossed `(from, to]` after any `ResetWeather`. */
+export function hasWeatherBackdropReset(
+  recs: readonly WeatherRec[] | null | undefined,
+  from: number,
+  to: number,
+  executedRanges?: readonly [number, number][],
+): boolean {
+  if (!recs?.length || to <= from) return false;
+  let lastReset = -1;
+  let lastBak = -1;
+  for (let i = 0; i < recs.length; i++) {
+    const r = recs[i]!;
+    if (r.conf !== "high" || r.ev <= from || r.ev > to) continue;
+    if (!inExecutedRanges(executedRanges, r.ev, to)) continue;
+    const ord = r.ev * 10_000 + i;
+    if (r.weatherStop) lastReset = Math.max(lastReset, ord);
+    else if (r.layer === "bak") lastBak = Math.max(lastBak, ord);
+  }
+  return lastBak > lastReset;
+}
+
 /** Latest calendar stamp at/before the event. The reader only shows a stamp
  * when this record is *new* (forward step / skip), never on a re-render or a
  * loaded save, so the badge behaves like the transient engine popup. */
@@ -516,14 +537,21 @@ class WeatherLayer {
     });
   }
 
-  setState(next: WeatherState | null, opts?: { gradual?: boolean; chapter?: string }): void {
+  setState(next: WeatherState | null, opts?: { gradual?: boolean; force?: boolean; bakReset?: boolean; chapter?: string }): void {
     const chapter = opts?.chapter ?? this.chapter;
     this.chapter = chapter;
-    if (!next && opts?.gradual && (this.state || this.stopping) && !this.reduced && this.particles.length > 0 && this.state?.mode !== 0) {
-      // Forward ResetWeather (4,175): retire active particles naturally off-screen.
+    const forcedClear = !!opts?.force || (!!opts?.bakReset && (this.renderState?.index ?? 0) === 0);
+    const activeBefore = this.state ?? (this.stopping ? this.renderState : null);
+    const keepRetiring = !next && !forcedClear && (this.stopping || (!!opts?.gradual && !!this.state));
+    if (keepRetiring && !this.reduced && this.particles.length > 0 && activeBefore?.mode !== 0) {
+      // Forward ResetWeather (4,175): retire active particles naturally off-screen
+      // and preserve that retirement across subsequent null-state renders until
+      // particles drain, a seek/movie, or an explicit backdrop clear occurs.
       this.stopping = true;
-      this.renderState = { ...(this.state ?? this.renderState!) };
-      this.state = null;
+      if (this.state) {
+        this.renderState = { ...this.state };
+        this.state = null;
+      }
       this.sync();
       return;
     }
@@ -806,7 +834,7 @@ let weatherLive = false;
 export function mountWeather(
   reader: HTMLElement,
   state: WeatherState | null,
-  opts?: { gradual?: boolean; chapter?: string },
+  opts?: { gradual?: boolean; force?: boolean; bakReset?: boolean; chapter?: string },
 ): void {
   if (typeof document === "undefined") return;
   if (activeWeather && (activeWeather.reader !== reader || !activeWeather.canvas.isConnected)) {
