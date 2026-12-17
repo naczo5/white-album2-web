@@ -345,28 +345,18 @@ function remapAltNativePositions(
     const sid = p.script ?? defaultScript;
     const srcSc = altScripts.get(sid);
     const dstSc = targetScripts.get(sid);
-    if (!srcSc || !dstSc || dstSc.events.length === 0) continue;
-    if (srcSc.events.length === dstSc.events.length && p.event < dstSc.events.length) {
-      out.push(p);
+    if (!srcSc || !dstSc || srcSc.events.length !== dstSc.events.length || p.event >= dstSc.events.length) {
       continue;
     }
-    const maxDst = dstSc.events.length - 1;
-    const ratio = srcSc.events.length > 1 ? p.event / (srcSc.events.length - 1) : 0;
-    const mappedEvent = Math.max(0, Math.min(maxDst, Math.round(ratio * maxDst)));
-    out.push({
-      ...p,
-      script: sid,
-      event: mappedEvent,
-      confidence: "fuzzy",
-      anchor: "fuzzy",
-    });
+    out.push(p);
   }
   return out;
 }
 
 /** Resolve a native `.sav` against the active translation first, then fall back
  * across any alternate pack translations so cross-translation imports work
- * without forcing the player to switch translations first. */
+ * without forcing the player to switch translations first. An exact or choice
+ * match always wins over a fuzzy overlap match in the wrong translation. */
 export async function findNativeCandidatesAcrossTranslations(
   router: Pick<Router, "scripts">,
   native: NativeSave,
@@ -374,10 +364,12 @@ export async function findNativeCandidatesAcrossTranslations(
   altTranslations?: AlternateTranslationSource[],
 ): Promise<{ positions: NativePosition[]; matchedTranslation?: string }> {
   const direct = nativeCandidates(router, native, nativePos);
-  if (direct.length > 0 || !altTranslations?.length) {
+  const directExact = direct.some((p) => p.confidence === "exact" || p.confidence === "choice");
+  if (directExact || !altTranslations?.length) {
     return { positions: direct };
   }
   const candidateIds = [...new Set([...nativeRouteVariants(router.scripts, native), native.script])];
+  let altFallback: { positions: NativePosition[]; matchedTranslation?: string } | null = null;
   for (const source of altTranslations) {
     const loaded = await Promise.all(
       candidateIds.map(async (id) => [id, await source.loadScript(id)] as const),
@@ -390,11 +382,17 @@ export async function findNativeCandidatesAcrossTranslations(
     const hits = nativeCandidates({ scripts: altScripts }, native, nativePos);
     if (hits.length === 0) continue;
     const mapped = remapAltNativePositions(hits, altScripts, router.scripts, native.script);
-    if (mapped.length > 0) {
-      return { positions: mapped, matchedTranslation: source.label || source.id };
+    if (mapped.length === 0) continue;
+    const label = source.label || source.id;
+    if (mapped.some((p) => p.confidence === "exact" || p.confidence === "choice")) {
+      return { positions: mapped, matchedTranslation: label };
+    }
+    if (!altFallback) {
+      altFallback = { positions: mapped, matchedTranslation: label };
     }
   }
-  return { positions: [] };
+  if (direct.length > 0) return { positions: direct };
+  return altFallback ?? { positions: [] };
 }
 
 const CHAPTER_LABEL: Record<string, string> = {
@@ -606,15 +604,33 @@ export interface NativeImportFileLike {
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
+/** Serialize native-import batches so rapid selections cannot snapshot stale
+ * `native.imports` before a pending network translation lookup writes back. */
+let nativeImportQueue: Promise<unknown> = Promise.resolve();
+let nativeImportBusy = false;
+
 /** Import a batch of native PC `.sav` / `Sys.sav` files, matching against the
  * active translation first and falling back across alternate pack translations. */
-export async function importNativeSaveFiles(
+export function importNativeSaveFiles(
   files: readonly NativeImportFileLike[],
   h: Pick<
     SaveHooks,
     "router" | "save" | "sysSlots" | "flow" | "profile" | "nativePos" | "loadNativePos" | "altTranslations" | "onProfileChange" | "notify"
   >,
   storage: Storage | null = getBrowserStorage(),
+): Promise<SysProfile | null> {
+  const run = nativeImportQueue.then(() => runNativeSaveImportBatch(files, h, storage));
+  nativeImportQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function runNativeSaveImportBatch(
+  files: readonly NativeImportFileLike[],
+  h: Pick<
+    SaveHooks,
+    "router" | "save" | "sysSlots" | "flow" | "profile" | "nativePos" | "loadNativePos" | "altTranslations" | "onProfileChange" | "notify"
+  >,
+  storage: Storage | null,
 ): Promise<SysProfile | null> {
   const imported = readNativeImportsFromStorage(storage);
   let profile = h.profile ?? readProfile(storage);
@@ -1042,13 +1058,21 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   });
 
   const nativeImp = el.querySelector("[data-native-imp]") as HTMLInputElement | null;
-  el.querySelector("[data-native-trigger]")?.addEventListener("click", () => nativeImp?.click());
+  const nativeTrigger = el.querySelector("[data-native-trigger]") as HTMLButtonElement | null;
+  if (nativeTrigger) nativeTrigger.disabled = nativeImportBusy;
+  nativeTrigger?.addEventListener("click", () => { if (!nativeImportBusy) nativeImp?.click(); });
   nativeImp?.addEventListener("change", async () => {
     const files = [...(nativeImp.files ?? [])];
     nativeImp.value = "";
-    if (files.length === 0) return;
-    profile = await importNativeSaveFiles(files, { ...h, profile }, storage);
-    renderSaves(el, { ...h, profile });
+    if (files.length === 0 || nativeImportBusy) return;
+    nativeImportBusy = true;
+    if (nativeTrigger) nativeTrigger.disabled = true;
+    try {
+      profile = await importNativeSaveFiles(files, { ...h, profile }, storage);
+    } finally {
+      nativeImportBusy = false;
+      renderSaves(el, { ...h, profile });
+    }
   });
 
   el.querySelector("[data-profile-remove]")?.addEventListener("click", () => {

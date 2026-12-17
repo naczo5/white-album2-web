@@ -3129,7 +3129,10 @@ function finishLayerReveal(
     return;
   }
 
-  if (maskSpec && maskUrl && typeof Image !== "undefined" && typeof window !== "undefined") {
+  const noCorsMaskNeeded =
+    hasNoCorsOrigin(next.currentSrc || next.src || next.dataset.cur) ||
+    hasNoCorsOrigin(maskUrl);
+  if (maskSpec && maskUrl && !noCorsMaskNeeded && typeof Image !== "undefined" && typeof window !== "undefined") {
     cancelLayerEffect(kind);
     const maskImg = new Image();
     let cancelled = false;
@@ -3259,7 +3262,7 @@ function finishLayerReveal(
       cancelled = true;
       fallbackCrossfade();
     };
-    maskImg.crossOrigin = "anonymous";
+    applyImageCorsPolicy(maskImg, maskUrl);
     maskImg.src = maskUrl;
     if (maskImg.complete && maskImg.naturalWidth > 0) startMaskLoop();
     return;
@@ -3268,14 +3271,44 @@ function finishLayerReveal(
   fallbackCrossfade();
 }
 
-function isCrossOriginAssetUrl(url: string | null | undefined): boolean {
-  if (!url || !/^https?:\/\//i.test(url)) return false;
-  if (typeof window === "undefined" || !window.location?.origin) return true;
+/** Cross-origin origins whose images failed CORS once during this session; subsequent
+ * image paints to those origins skip `crossOrigin="anonymous"` so each image loads
+ * in a single request instead of failing CORS before retrying. */
+const noCorsImageOrigins = new Set<string>();
+
+export function clearImageCorsCache(): void {
+  noCorsImageOrigins.clear();
+}
+
+function crossOriginAssetOrigin(url: string | null | undefined): string | null {
+  if (!url || !/^https?:\/\//i.test(url)) return null;
   try {
-    return new URL(url, window.location.href).origin !== window.location.origin;
+    const parsed = typeof window !== "undefined" && window.location?.href
+      ? new URL(url, window.location.href)
+      : new URL(url);
+    if (typeof window !== "undefined" && window.location?.origin && parsed.origin === window.location.origin) {
+      return null;
+    }
+    return parsed.origin;
   } catch {
-    return true;
+    return null;
   }
+}
+
+function hasNoCorsOrigin(url: string | null | undefined): boolean {
+  const origin = crossOriginAssetOrigin(url);
+  return origin !== null && noCorsImageOrigins.has(origin);
+}
+
+function applyImageCorsPolicy(img: HTMLImageElement, url: string): string | null {
+  const origin = crossOriginAssetOrigin(url);
+  if (origin && noCorsImageOrigins.has(origin)) {
+    img.crossOrigin = null;
+    if (typeof img.removeAttribute === "function") img.removeAttribute("crossorigin");
+    return origin;
+  }
+  img.crossOrigin = "anonymous";
+  return origin;
 }
 
 function paintBackdrop(
@@ -3371,11 +3404,14 @@ function paintBackdrop(
     notifiedReady = true;
     onReady?.();
   };
+  let corsOrigin: string | null = null;
+  let corsRetried = false;
   const reveal = () => {
     if (revealed) return;
     revealed = true;
     next!.onload = null;
     next!.onerror = null;
+    if (corsRetried && corsOrigin) noCorsImageOrigins.add(corsOrigin);
     if (next!.dataset.cur !== st.url) {
       notifyReady();
       return;
@@ -3396,10 +3432,9 @@ function paintBackdrop(
     reapplyStageCameraAfterReveal(stage);
   };
   next.onload = reveal;
-  let corsRetried = false;
   next.onerror = () => {
     if (revealed) return;
-    if (!corsRetried && next!.crossOrigin === "anonymous" && isCrossOriginAssetUrl(st.url)) {
+    if (!corsRetried && next!.crossOrigin === "anonymous" && corsOrigin) {
       corsRetried = true;
       next!.crossOrigin = null;
       if (typeof next!.removeAttribute === "function") next!.removeAttribute("crossorigin");
@@ -3420,7 +3455,7 @@ function paintBackdrop(
     next!.remove();
     notifyReady();
   };
-  next.crossOrigin = "anonymous";
+  corsOrigin = applyImageCorsPolicy(next, st.url);
   if (next.getAttribute("src") !== st.url) next.src = st.url;
   if (next.complete && next.naturalWidth > 0) {
     // Memory-cache hit: reveal in the same frame, and cancel any delayed
@@ -3837,11 +3872,14 @@ function paintOverlay(
     if (cbs) for (const cb of cbs) cb();
   };
   const chName = chapterOfScript(save.position.script);
+  let corsOrigin: string | null = null;
+  let corsRetried = false;
   const reveal = () => {
     if (revealed) return;
     revealed = true;
     img.onload = null;
     img.onerror = null;
+    if (corsRetried && corsOrigin) noCorsImageOrigins.add(corsOrigin);
     delete img.dataset.pending;
     if (!img.isConnected || img.dataset.cur !== url || img.dataset.retiring === "1") {
       notifyReady();
@@ -3862,10 +3900,9 @@ function paintOverlay(
     reapplyStageCameraAfterReveal(stage);
   };
   img.onload = reveal;
-  let corsRetried = false;
   img.onerror = () => {
     if (revealed) return;
-    if (!corsRetried && img.crossOrigin === "anonymous" && isCrossOriginAssetUrl(url)) {
+    if (!corsRetried && img.crossOrigin === "anonymous" && corsOrigin) {
       corsRetried = true;
       img.crossOrigin = null;
       if (typeof img.removeAttribute === "function") img.removeAttribute("crossorigin");
@@ -3883,7 +3920,7 @@ function paintOverlay(
     notifyReady();
   };
   stage.appendChild(img);
-  img.crossOrigin = "anonymous";
+  corsOrigin = applyImageCorsPolicy(img, url);
   img.src = url;
   if (img.complete && img.naturalWidth > 0) reveal();
   return url;
@@ -5367,6 +5404,7 @@ function updateAmbient(save: SaveData, seVol = 0.765, movieNext = false, events?
 // ---- Inter-event transition sequencer ------------------------------------
 
 function cancelActiveTransition(): void {
+  settledBakResetPending = false;
   if (!activeTransition) return;
   novelShowPrePopulatedKey = null;
   if (activeTransition.timer !== null) {
@@ -5979,7 +6017,9 @@ function runTransitionPhase(tr: ActiveTransition): void {
     }
 
     const effectiveWaitMs = phase.novelHideOnly && !phaseNovelEnabled ? 0 : phase.waitMs;
-    const readableClickLocked = !!phase.waitReadable && hooks.settings.skipRead && !loadRead().has(destKey);
+    const waitReadKey = `${tr.script}:${phase.waitReadableEvent ?? tr.ev}`;
+    const readableClickLocked =
+      !!phase.waitReadable && hooks.router.replay === 0 && !loadRead().has(waitReadKey);
     const startPhaseDelay = () => {
       if (activeTransition !== tr) return;
       if (effectiveWaitMs > 0) {
@@ -6587,6 +6627,7 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
       voiceStopping.delete(0);
       audio.dataset.cur = url;
       audio.loop = false;
+      delete audio.dataset.loop;
       const onFinish = () => {
         if (extVoiceActive.get(0) === chSeq) {
           extVoiceActive.delete(0);

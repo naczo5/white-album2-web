@@ -114,7 +114,7 @@
   transition: opacity var(--novel-backing-fade-ms, 0ms) linear;
 }
 
-.reader.novel-mode .textbox::after {
+.reader.novel-mode .textbox:not(.prompt-only)::after {
   display: block;
   content: "";
   position: absolute;
@@ -139,7 +139,7 @@
 }
 
 .reader.novel-mode.novel-backing-hidden .textbox::before,
-.reader.novel-mode.novel-backing-hidden .textbox::after {
+.reader.novel-mode.novel-backing-hidden .textbox:not(.prompt-only)::after {
   opacity: 0;
 }
 

@@ -323,7 +323,7 @@ export function loadTranslationScenario(
   translation = "",
   scriptId: string,
 ): Promise<Scenario | null> {
-  if (!scriptId || scriptId.includes("/") || scriptId.includes("..")) {
+  if (!/^[A-Za-z0-9_-]+$/.test(scriptId)) {
     return Promise.resolve(null);
   }
   const prefix = base ? `${base.replace(/\/+$/, "")}/` : "";
@@ -337,9 +337,13 @@ export function loadTranslationScenario(
     const url = translation
       ? `${prefix}data/translations/${translation}/scripts/${scriptId}.json`
       : `${prefix}data/scripts/${scriptId}.json`;
-    pending = tryFetch<Scenario>(url).then((sc) =>
-      sc && typeof sc.script === "string" && Array.isArray(sc.events) ? sc : null,
-    );
+    pending = tryFetch<Scenario>(url).then((sc) => {
+      const valid = sc && typeof sc.script === "string" && Array.isArray(sc.events) ? sc : null;
+      if (!valid && translationScenarioCache.get(cacheKey) === pending) {
+        translationScenarioCache.delete(cacheKey);
+      }
+      return valid;
+    });
     translationScenarioCache.set(cacheKey, pending);
   }
   return pending;

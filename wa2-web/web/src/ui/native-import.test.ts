@@ -127,7 +127,7 @@ describe("native route candidates", () => {
       { event: 1, script: "1007", confidence: "exact", ambiguous: false, matches: 1 },
     ]);
 
-    // If an alternate translation's script length diverges, remap into bounds as fuzzy.
+    // M4: Divergent event counts must be refused instead of guessing an index.
     const longAlt: Scenario = {
       script: "1007",
       tokens: 5,
@@ -146,12 +146,75 @@ describe("native route candidates", () => {
       null,
       [{ id: "alt", loadScript: async () => longAlt }],
     );
-    expect(misaligned.positions[0]).toMatchObject({
-      script: "1007",
-      event: 2,
-      confidence: "fuzzy",
-      anchor: "fuzzy",
-    });
+    expect(misaligned).toEqual({ positions: [] });
+
+    // H1: An exact alt match must override a spurious fuzzy overlap in the active translation.
+    const fuzzyRouter = new Router(
+      [{
+        script: "1002",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Opening silence." },
+          { t: "narrate", text: "Kitahara-kun went home early without saying anything today." },
+          { t: "narrate", text: "Another unrelated MAO sentence." },
+        ],
+      }],
+      emptyFlow, emptyLinks, emptyTerms,
+    );
+    const tdExact1002: Scenario = {
+      script: "1002",
+      tokens: 3,
+      warnings: [],
+      events: [
+        { t: "narrate", text: "Todokanai first line." },
+        { t: "narrate", text: "Todokanai second line." },
+        { t: "say", speaker: "Setsuna", text: "Kitahara-kun went home." },
+      ],
+    };
+    const h1Save = { ...native("030", "Kitahara-kun went home."), script: "1002" };
+    const h1Res = await findNativeCandidatesAcrossTranslations(fuzzyRouter, h1Save, null, [
+      {
+        id: "todokanai",
+        label: "TodokanaiTL",
+        loadScript: async (sid) => (sid === "1002" ? tdExact1002 : null),
+      },
+    ]);
+    expect(h1Res.matchedTranslation).toBe("TodokanaiTL");
+    expect(h1Res.positions).toEqual([
+      { event: 2, script: "1002", confidence: "exact", ambiguous: false, matches: 1 },
+    ]);
+
+    // When alt has no exact/choice match either, the active translation's fuzzy fallback is kept.
+    const h1Fallback = await findNativeCandidatesAcrossTranslations(fuzzyRouter, h1Save, null, [
+      { id: "alt", loadScript: async () => ({ ...tdExact1002, events: tdExact1002.events.map(() => ({ t: "narrate" as const, text: "Unmatched alt text." })) }) },
+    ]);
+    expect(h1Fallback.matchedTranslation).toBeUndefined();
+    expect(h1Fallback.positions[0]).toMatchObject({ event: 1, confidence: "fuzzy" });
+
+    // Route variant resolved via alternate translation.
+    const variantRouter = new Router(
+      [scenario("1008", "MAO base", 1), scenario("1008_030", "MAO variant", 2)],
+      emptyFlow, emptyLinks, emptyTerms,
+    );
+    const tdVariant: Scenario = {
+      script: "1008_030",
+      tokens: 2,
+      warnings: [],
+      events: [
+        { t: "narrate", text: "Todokanai var 0." },
+        { t: "narrate", text: "Todokanai var target line." },
+      ],
+    };
+    const varHit = await findNativeCandidatesAcrossTranslations(
+      variantRouter,
+      { ...native("030", "Todokanai var target line."), script: "1008" },
+      null,
+      [{ id: "todokanai", label: "TodokanaiTL", loadScript: async (sid) => (sid === "1008_030" ? tdVariant : null) }],
+    );
+    expect(varHit.positions).toEqual([
+      { event: 1, script: "1008_030", confidence: "exact", ambiguous: false, matches: 1 },
+    ]);
   });
 
   it("imports a binary PC .sav from another translation end-to-end via importNativeSaveFiles", async () => {
@@ -218,6 +281,49 @@ describe("native route candidates", () => {
     expect(imported[0]?.native?.anchor).toBe("exact");
     expect(notes[0]).toContain("Imported 1 native save option");
     expect(notes[0]).toContain("matched via TodokanaiTL");
+
+    // Concurrent import batches must serialize without dropping earlier results,
+    // and unmatched alt scans must report the standard skip message.
+    const makeSav = (line: string) => {
+      const b = new Uint8Array(NATIVE_SAVE_SIZE);
+      const d = new DataView(b.buffer);
+      d.setUint32(0, 2, true);
+      b.set(enc.encode("1.00"), 0x134d4);
+      d.setUint32(0x134d8, 4, true);
+      d.setUint32(0x134dc, 12 + 5 * 53648, true);
+      b.set(enc.encode("2003"), 0x203d8);
+      b.set(enc.encode("030"), 0x203d8 + 5);
+      b.set(enc.encode(line), 0x112c2);
+      return b.buffer;
+    };
+    let resolveSlow!: (s: Scenario | null) => void;
+    const slowAlt = new Promise<Scenario | null>((r) => { resolveSlow = r; });
+    const missNotes: string[] = [];
+    const batch1 = importNativeSaveFiles(
+      [{ name: "miss.sav", size: NATIVE_SAVE_SIZE, arrayBuffer: async () => makeSav("No matching text anywhere") }],
+      {
+        router: activeRouter,
+        save: newSave("Run", { script: "2003", event: 0 }),
+        flow: emptyFlow,
+        altTranslations: [{ id: "todokanai", loadScript: async () => slowAlt }],
+        notify: (m) => missNotes.push(m),
+      },
+      storage,
+    );
+    const batch2 = importNativeSaveFiles(
+      [{ name: "save_02.sav", size: NATIVE_SAVE_SIZE, arrayBuffer: async () => makeSav("MAO line 0.") }],
+      {
+        router: activeRouter,
+        save: newSave("Run", { script: "2003", event: 0 }),
+        flow: emptyFlow,
+        notify: (m) => notes.push(m),
+      },
+      storage,
+    );
+    resolveSlow(tdScenario);
+    await Promise.all([batch1, batch2]);
+    expect(missNotes[0]).toBe("No native saves matched this build (1 skipped).");
+    expect(readNativeImportsFromStorage(storage)).toHaveLength(2);
   });
 });
 

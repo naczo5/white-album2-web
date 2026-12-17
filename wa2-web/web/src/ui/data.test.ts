@@ -183,14 +183,40 @@ describe("loadGameData external pack", () => {
     expect(await loadTranslationScenario("https://pack.tx", "", "1001")).toEqual(maoScenario);
     expect(calls.length).toBe(callsBefore);
 
-    // Invalid script names fail closed without fetching.
-    expect(await loadTranslationScenario("https://pack.tx", "todokanai", "../bad")).toBeNull();
+    // Invalid script names (slashes, traversal, backslashes, query/hash) fail closed without fetching.
+    for (const bad of ["../bad", "a\\b", "1001?x=1", "1001#h", "1001%2f1002"]) {
+      expect(await loadTranslationScenario("https://pack.tx", "todokanai", bad)).toBeNull();
+    }
     expect(calls.length).toBe(callsBefore);
 
     // Fetching an overlay scenario caches across repeated imports.
     expect(await loadTranslationScenario("https://pack.tx", "todokanai", "1001")).toEqual(tdScenario);
     expect(await loadTranslationScenario("https://pack.tx", "todokanai", "1001")).toEqual(tdScenario);
     expect(calls.length).toBe(callsBefore + 1);
+  });
+
+  it("evicts transient failures in loadTranslationScenario and loads loose-pack defaults", async () => {
+    const loose1002 = { ...SCENARIO, script: "1002", events: [{ t: "narrate" as const, text: "Loose MAO 1002" }] };
+    let failNext = true;
+    let fetches = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      fetches++;
+      if (url === "https://loose.tx/data/scripts/1002.json") {
+        if (failNext) {
+          failNext = false;
+          return new Response("gateway timeout", { status: 504 });
+        }
+        return new Response(JSON.stringify(loose1002), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }));
+
+    expect(await loadTranslationScenario("https://loose.tx", "", "1002")).toBeNull();
+    // Transient failure must not poison the session cache: retry succeeds.
+    expect(await loadTranslationScenario("https://loose.tx", "", "1002")).toEqual(loose1002);
+    expect(fetches).toBe(2);
+    expect(await loadTranslationScenario("https://loose.tx", "", "1002")).toEqual(loose1002);
+    expect(fetches).toBe(2);
   });
 
   it("fetches cfg.json when omitted from bundle", async () => {

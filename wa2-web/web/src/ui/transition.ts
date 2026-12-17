@@ -38,6 +38,8 @@ export interface TransitionPhase {
   waitUninterruptible?: boolean;
   /** Whether a `(4,236)` Wait2 barrier gates click-skip on line read state (`arg3 == 1`). */
   waitReadable?: boolean;
+  /** Event index carrying the `(4,236)` Wait2 record (whose read state governs click-skip). */
+  waitReadableEvent?: number;
   /** True when the phase wait exists only for `NB`/`NBR` (`novelHide.wait`) and requires `novelMode`. */
   novelHideOnly?: boolean;
   /** Optional ambient/SE channel to wait on (`(4,168)` SEW) before advancing. */
@@ -196,6 +198,7 @@ export function planTransitionPhases(
       waitVoiceCh?: number;
       waitVoiceUninterruptible?: boolean;
       waitReadable?: boolean;
+      waitReadableEvent?: number;
       novelHideOnly?: boolean;
       waitsForImage?: boolean;
       waitsForColour?: boolean;
@@ -219,6 +222,7 @@ export function planTransitionPhases(
       waitMs,
       ...(opts?.waitUninterruptible ? { waitUninterruptible: true } : {}),
       ...(opts?.waitReadable ? { waitReadable: true } : {}),
+      ...(opts?.waitReadableEvent !== undefined ? { waitReadableEvent: opts.waitReadableEvent } : {}),
       ...(opts?.novelHideOnly ? { novelHideOnly: true } : {}),
       ...(waitAmbCh !== undefined ? { waitAmbCh } : {}),
       ...(opts?.waitAmbUninterruptible ? { waitAmbUninterruptible: true } : {}),
@@ -241,11 +245,13 @@ export function planTransitionPhases(
     curCutoff = Math.max(curCutoff, recordIndex);
 
     if (rec.wait !== undefined) {
+      const waitReadableEvent = rec.waitReadable ? rec.ev : undefined;
       if (rec.waitRelative) {
         if (rec.wait > 0) {
           flush(Math.min(MAX_WAIT_MS, Math.round(rec.wait)), {
             waitUninterruptible: !!rec.waitUninterruptible,
             waitReadable: !!rec.waitReadable,
+            waitReadableEvent,
           });
           continue;
         }
@@ -256,6 +262,7 @@ export function planTransitionPhases(
           flush(ms, {
             waitUninterruptible: !!rec.waitUninterruptible,
             waitReadable: !!rec.waitReadable,
+            waitReadableEvent,
           });
           continue;
         }

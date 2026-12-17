@@ -43,6 +43,7 @@ vi.mock("./movie", () => ({
 import {
   applySeVolume,
   applyVoiceVolume,
+  clearImageCorsCache,
   ingestReadKeys,
   isAmbChannelActive,
   isVoiceChannelActive,
@@ -795,6 +796,7 @@ async function setupReaderEnv(opts: {
     setVoiceVolLookup(null);
     setLuts({});
     clearAudioPackCache();
+    clearImageCorsCache();
     globalThis.fetch = origFetch;
     URL.createObjectURL = origCreateObj;
     URL.revokeObjectURL = origRevokeObj;
@@ -3223,10 +3225,11 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
           { t: "narrate", text: "Line 1: NB outside novel skipped immediately + Enter novel mode" },
           { t: "narrate", text: "Line 2: Multi-phase pan/wait -> NB preserves Line 1 prose + ch0 VX" },
           { t: "narrate", text: "Line 3: Settled bak clears index-0 weather" },
-          { t: "narrate", text: "Line 4: Unread waitReadable under skipRead" },
+          { t: "narrate", text: "Line 4: Unread waitReadable under default skipRead=false" },
           { t: "narrate", text: "Line 5: Read waitReadable clicks open immediately" },
-          { t: "narrate", text: "Line 6: DemoMode ticks=5 (~83ms)" },
-          { t: "narrate", text: "Line 7: K barrier auto-completes in DemoMode" },
+          { t: "narrate", text: "Line 6: Line voice clears stale dataset.loop" },
+          { t: "narrate", text: "Line 7: DemoMode ticks=5 (~83ms)" },
+          { t: "narrate", text: "Line 8: K barrier auto-completes in DemoMode" },
         ],
       }],
       bnr: {
@@ -3247,25 +3250,32 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
           { ev: 3, novel: false, conf: "high" },
           { ev: 3, wait: 30, conf: "high" },
           { ev: 3, layer: "bak", stems: ["000200"], fadeMs: 0, conf: "high" },
-          // Ev 4 & 5: Wait2 waitReadable
+          // Ev 4 & 5: Wait2 waitReadable + second CDN backdrop (skips failed CORS preflight via noCorsImageOrigins)
+          { ev: 4, layer: "bak", stems: ["000300"], fadeMs: 0, conf: "high" },
           { ev: 4, wait: 600, waitReadable: true, conf: "high" },
           { ev: 5, wait: 600, waitReadable: true, conf: "high" },
-          // Ev 6 & 7: DemoMode ticks=5 and K under DemoMode
-          { ev: 6, demoMode: { mode: 1, ticks: 5 }, conf: "high" },
-          { ev: 7, waitKey: true, conf: "high" },
+          // Ev 6: Normal dialogue line clears stale ch-0 dataset.loop, plus broken cross-origin retry still removes failed node & calls onReady
+          { ev: 6, layer: "bak", stems: ["000400"], fadeMs: 0, conf: "high" },
+          // Ev 7 & 8: DemoMode ticks=5 and K under DemoMode
+          { ev: 7, demoMode: { mode: 1, ticks: 5 }, conf: "high" },
+          { ev: 8, waitKey: true, conf: "high" },
         ],
       },
       manifest: {
         images: {
           "b000100.tga": "https://cdn.example.com/bg/b000100.png",
           "b000200.tga": "bg/b000200.png",
+          "b000300.tga": "https://cdn.example.com/bg/b000300.png",
+          "b000400.tga": "https://bad.example.com/bg/b000400.png",
           "v100100.tga": "https://cdn.example.com/cg/v100100.png",
         },
         voices: {
+          "2001_0006": "voice/2001_0006.ogg",
           "2001_8000": "voice/2001_8000.ogg",
         },
       },
-      settings: { skipRead: true, voiceVol: 1 },
+      voiceLookup: (_script, ev) => (ev === 6 ? "2001_0006" : null),
+      settings: { skipRead: false, voiceVol: 1 },
       canvasContextFactory: () => ({
         setTransform: () => undefined,
         clearRect: () => undefined,
@@ -3342,8 +3352,12 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     expect(env.save.position.event).toBe(3);
     expect(weatherCanvas.hidden).toBe(true);
 
-    // Ev 4: Unread Wait2(waitReadable) ignores click under skipRead=true, settles on timer/Ctrl.
+    // Ev 4: Second CDN image on same no-CORS origin skips crossOrigin="anonymous" cleanly;
+    // unread Wait2(waitReadable) still locks single click even with skipRead=false.
     stepForward(env.hooks);
+    const bg3 = env.createdImages.find((im) => im.src === "https://cdn.example.com/bg/b000300.png")!;
+    expect(bg3.crossOrigin).toBeNull();
+    bg3.complete = true; bg3.naturalWidth = 1280; bg3.naturalHeight = 720; bg3.onload?.();
     env.root.dispatch("click", { target: env.root.querySelector("#stage") });
     expect(plate.classList.contains("transition-hidden")).toBe(true);
     expect(env.root.querySelector("#hint")!.textContent).toContain("Ctrl to skip");
@@ -3358,15 +3372,69 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     env.root.dispatch("click", { target: env.root.querySelector("#stage") });
     expect(env.save.position.event).toBe(5);
 
-    // Ev 6 & 7: DemoMode ticks=5 advances in ~83ms (well before 1800ms), then K auto-advances in ~83ms too!
+    // Ev 6: Retried cross-origin image that ALSO 404s is removed, and playVoice clears stale dataset.loop.
     stepForward(env.hooks);
+    const bg4 = env.createdImages.find((im) => im.src === "https://bad.example.com/bg/b000400.png")!;
+    expect(bg4.crossOrigin).toBe("anonymous");
+    bg4.onerror?.();
+    expect(bg4.crossOrigin).toBeNull();
+    bg4.onerror?.();
+    expect(bg4.isConnected).toBe(false);
     expect(env.save.position.event).toBe(6);
-    vi.advanceTimersByTime(100);
+    expect(env.voiceAudio.dataset.cur).toBe("assets/voice/2001_0006.ogg");
+    expect(env.voiceAudio.dataset.loop).toBeUndefined();
+    setSkipping(true);
+    expect(env.voiceAudio.paused).toBe(true);
+    setSkipping(false);
+
+    // Ev 7 & 8: DemoMode ticks=5 advances in ~83ms (well before 1800ms), then K auto-advances in ~83ms too!
+    stepForward(env.hooks);
     expect(env.save.position.event).toBe(7);
+    vi.advanceTimersByTime(100);
+    expect(env.save.position.event).toBe(8);
     expect(plate.classList.contains("transition-hidden")).toBe(true);
     expect(env.root.querySelector("#hint")!.textContent).toContain("Click, Enter or Space");
     vi.advanceTimersByTime(100);
     expect(plate.classList.contains("transition-hidden")).toBe(false);
-    expect(box.innerHTML).toContain("Line 7:");
+    expect(box.innerHTML).toContain("Line 8:");
+  });
+
+  it("keys waitReadable on the phase's own event and unlocks click in Scene Replay", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "2002",
+        tokens: 4,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Line 0" },
+          { t: "layer", layer: "0" },
+          { t: "narrate", text: "Line 2: destination after Wait2" },
+          { t: "narrate", text: "Line 3: unread in normal, clickable in replay" },
+        ],
+      }],
+      bnr: {
+        "2002": [
+          { ev: 1, wait: 600, waitReadable: true, conf: "high" },
+          { ev: 3, wait: 600, waitReadable: true, conf: "high" },
+        ],
+      },
+      settings: { skipRead: false },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+
+    // Wait2 lives on ev 1 (already read), destination is unread ev 2: click settles immediately.
+    ingestReadKeys(["2002:1"]);
+    stepForward(env.hooks);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+    env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+    expect(env.save.position.event).toBe(2);
+
+    // Unread ev 3 in Scene Replay (router.replay !== 0) is also clickable immediately.
+    env.hooks.router.setReplay(1);
+    stepForward(env.hooks);
+    expect(env.root.querySelector("#textplate")!.classList.contains("transition-hidden")).toBe(true);
+    env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+    expect(env.save.position.event).toBe(3);
   });
 });
