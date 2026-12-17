@@ -37,6 +37,7 @@ import {
   activeTranslationId,
   loadGameData,
   loadNativePos,
+  loadTranslationScenario,
   loadTranslations,
   overlayTranslationId,
   resolvePackBase,
@@ -1253,6 +1254,16 @@ function render(): void {
         if (np) data.nativePos = np;
         return np;
       },
+      altTranslations: data.demo
+        ? undefined
+        : translations
+            .map((t) => ({ t, ov: overlayTranslationId(translations, t.id) }))
+            .filter(({ ov }) => ov !== data.translation)
+            .map(({ t, ov }) => ({
+              id: t.id,
+              label: t.name ?? t.id,
+              loadScript: (sid: string) => loadTranslationScenario(packBase, ov, sid),
+            })),
       dev: settings.dev,
       onBackupRestored: handleBackupRestored,
       onProfileChange: (p) => {

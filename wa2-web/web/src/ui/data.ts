@@ -310,13 +310,52 @@ export function loadNativePos(base = ""): Promise<NativePosData | null> {
   return pending;
 }
 
+/** Cached pack-default scenarios from `bundle.json`, keyed by URL prefix so
+ * cross-translation native save import can inspect them without re-fetching. */
+const bundleBaseScenariosCache = new Map<string, Map<string, Scenario>>();
+const translationScenarioCache = new Map<string, Promise<Scenario | null>>();
+
+/** Lazy loader for one scenario JSON in a specific translation overlay (`""` =
+ * pack default). Used only when a native PC `.sav` fails to match the currently
+ * selected translation so cross-translation saves still resolve cleanly. */
+export function loadTranslationScenario(
+  base = "",
+  translation = "",
+  scriptId: string,
+): Promise<Scenario | null> {
+  if (!scriptId || scriptId.includes("/") || scriptId.includes("..")) {
+    return Promise.resolve(null);
+  }
+  const prefix = base ? `${base.replace(/\/+$/, "")}/` : "";
+  if (!translation) {
+    const bundled = bundleBaseScenariosCache.get(prefix)?.get(scriptId);
+    if (bundled) return Promise.resolve(bundled);
+  }
+  const cacheKey = `${prefix}\0${translation}\0${scriptId}`;
+  let pending = translationScenarioCache.get(cacheKey);
+  if (!pending) {
+    const url = translation
+      ? `${prefix}data/translations/${translation}/scripts/${scriptId}.json`
+      : `${prefix}data/scripts/${scriptId}.json`;
+    pending = tryFetch<Scenario>(url).then((sc) =>
+      sc && typeof sc.script === "string" && Array.isArray(sc.events) ? sc : null,
+    );
+    translationScenarioCache.set(cacheKey, pending);
+  }
+  return pending;
+}
+
 export async function loadGameData(base = "", translation = ""): Promise<GameData> {
   const prefix = base ? `${base.replace(/\/+$/, "")}/` : "";
+  for (const key of translationScenarioCache.keys()) {
+    if (key.startsWith(`${prefix}\0`)) translationScenarioCache.delete(key);
+  }
   const bundle = await tryFetch<BundlePayload>(`${prefix}data/bundle.json`);
   if (bundle && Array.isArray(bundle.scenarios) && bundle.flow && Array.isArray(bundle.flow.nodes)) {
     const baseScenarios = bundle.scenarios.filter((sc) =>
       sc && typeof sc.script === "string" && Array.isArray(sc.events)
     );
+    bundleBaseScenariosCache.set(prefix, new Map(baseScenarios.map((sc) => [sc.script, sc] as const)));
     let scenarios = baseScenarios;
     let flow = sanitizeFlow(bundle.flow);
     let speakers = bundle.speakers ?? null;
@@ -376,6 +415,7 @@ export async function loadGameData(base = "", translation = ""): Promise<GameDat
   // Loose per-file layout. With a translation selected, scripts + flow +
   // speakers come from the translation dir; everything else is shared. A
   // missing/broken alt set falls back to the pack default (and is flagged).
+  bundleBaseScenariosCache.delete(prefix);
   const loadLoose = async (
     scriptPrefix: string,
     flowUrl: string,

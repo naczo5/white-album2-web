@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Router } from "../engine/router";
 import type { FlowData, LinksData, NativePosData, SaveData, Scenario, SysSlotsTable, TerminalsData } from "../engine/types";
-import type { NativeSave } from "../engine/native-save";
-import { readProfile, setSaveNamespace, writeProfile } from "../engine/save";
+import { NATIVE_SAVE_SIZE, type NativeSave } from "../engine/native-save";
+import { newSave, readNativeImportsFromStorage, readProfile, setSaveNamespace, writeProfile } from "../engine/save";
 import { SYS_SIZE } from "../engine/sys-save";
-import { nativeCandidates, importSysSave } from "./saves";
+import {
+  findNativeCandidatesAcrossTranslations,
+  importNativeSaveFiles,
+  nativeCandidates,
+  importSysSave,
+} from "./saves";
 
 const emptyFlow: FlowData = { version: 1, nodes: [] };
 const emptyLinks: LinksData = { version: 1, links: [] };
@@ -83,6 +88,136 @@ describe("native route candidates", () => {
     expect(out[0]?.anchor).toBe("exact");
     // Without anchors the old text order is untouched.
     expect(nativeCandidates(router, save).map((p) => p.event)).toEqual([0, 1, 2]);
+  });
+
+  it("resolves native saves across alternate pack translations regardless of active selection", async () => {
+    const router = new Router(
+      [{
+        script: "1007",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "MAO opening line." },
+          { t: "say", speaker: "Setsuna", text: "MAO middle line." },
+          { t: "narrate", text: "MAO closing line." },
+        ],
+      }],
+      emptyFlow, emptyLinks, emptyTerms,
+    );
+    const tdScenario: Scenario = {
+      script: "1007",
+      tokens: 3,
+      warnings: [],
+      events: [
+        { t: "narrate", text: "Todokanai opening line." },
+        { t: "say", speaker: "Setsuna", text: "Todokanai human line." },
+        { t: "narrate", text: "Todokanai closing line." },
+      ],
+    };
+    const tdSave = native("2", "Todokanai human line.");
+    const res = await findNativeCandidatesAcrossTranslations(router, tdSave, null, [
+      {
+        id: "todokanai",
+        label: "TodokanaiTL",
+        loadScript: async (sid) => (sid === "1007" ? tdScenario : null),
+      },
+    ]);
+    expect(res.matchedTranslation).toBe("TodokanaiTL");
+    expect(res.positions).toEqual([
+      { event: 1, script: "1007", confidence: "exact", ambiguous: false, matches: 1 },
+    ]);
+
+    // If an alternate translation's script length diverges, remap into bounds as fuzzy.
+    const longAlt: Scenario = {
+      script: "1007",
+      tokens: 5,
+      warnings: [],
+      events: [
+        { t: "narrate", text: "Alt 0" },
+        { t: "narrate", text: "Alt 1" },
+        { t: "narrate", text: "Alt 2" },
+        { t: "narrate", text: "Todokanai extra tail." },
+        { t: "narrate", text: "Alt 4" },
+      ],
+    };
+    const misaligned = await findNativeCandidatesAcrossTranslations(
+      router,
+      native("2", "Todokanai extra tail."),
+      null,
+      [{ id: "alt", loadScript: async () => longAlt }],
+    );
+    expect(misaligned.positions[0]).toMatchObject({
+      script: "1007",
+      event: 2,
+      confidence: "fuzzy",
+      anchor: "fuzzy",
+    });
+  });
+
+  it("imports a binary PC .sav from another translation end-to-end via importNativeSaveFiles", async () => {
+    const enc = new TextEncoder();
+    const buf = new Uint8Array(NATIVE_SAVE_SIZE);
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(0, 2, true);
+    buf.set(enc.encode("1.00"), 0x134d4);
+    dv.setUint32(0x134d8, 4, true);
+    dv.setUint32(0x134dc, 12 + 5 * 53648, true);
+    buf.set(enc.encode("2003"), 0x203d8);
+    buf.set(enc.encode("030"), 0x203d8 + 5);
+    buf.set(enc.encode("Todokanai line in CC"), 0x112c2);
+    dv.setUint32(0x1c18c, 350, true);
+
+    const activeRouter = new Router(
+      [{
+        script: "2003",
+        tokens: 2,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "MAO line 0." },
+          { t: "narrate", text: "MAO line 1." },
+        ],
+      }],
+      emptyFlow, emptyLinks, emptyTerms,
+    );
+    const tdScenario: Scenario = {
+      script: "2003",
+      tokens: 2,
+      warnings: [],
+      events: [
+        { t: "narrate", text: "Todokanai intro." },
+        { t: "narrate", text: "Todokanai line in CC." },
+      ],
+    };
+    const nativePos: NativePosData = {
+      version: 1,
+      anchors: { "2003": [[100, 0], [300, 1]] },
+    };
+    const { storage } = memoryStorage();
+    const notes: string[] = [];
+    await importNativeSaveFiles(
+      [{ name: "save_01.sav", size: buf.byteLength, arrayBuffer: async () => buf.buffer }],
+      {
+        router: activeRouter,
+        save: newSave("Run", { script: "2003", event: 0 }),
+        flow: emptyFlow,
+        loadNativePos: async () => nativePos,
+        altTranslations: [
+          {
+            id: "todokanai",
+            label: "TodokanaiTL",
+            loadScript: async (sid) => (sid === "2003" ? tdScenario : null),
+          },
+        ],
+        notify: (m) => notes.push(m),
+      },
+      storage,
+    );
+    const imported = readNativeImportsFromStorage(storage);
+    expect(imported).toHaveLength(1);
+    expect(imported[0]?.position).toEqual({ script: "2003", event: 1 });
+    expect(imported[0]?.native?.anchor).toBe("exact");
+    expect(notes[0]).toContain("Imported 1 native save option");
+    expect(notes[0]).toContain("matched via TodokanaiTL");
   });
 });
 

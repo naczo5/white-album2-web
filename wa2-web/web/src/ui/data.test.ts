@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadGameData, loadNativePos, resolvePackBase } from "./data";
+import { loadGameData, loadNativePos, loadTranslationScenario, resolvePackBase } from "./data";
 
 const SCENARIO = {
   script: "1001",
@@ -147,6 +147,50 @@ describe("loadGameData external pack", () => {
     expect(await loadNativePos("https://pack.example/wa2/")).toEqual(anchors);
     expect(await loadNativePos("https://pack.example/wa2")).toEqual(anchors);
     expect(calls).toEqual(["https://pack.example/wa2/data/native-pos.json"]);
+  });
+
+  it("loads single alternate translation scripts lazily and reuses cached bundled base scripts", async () => {
+    const maoScenario = { ...SCENARIO, events: [{ t: "narrate" as const, text: "MAO line" }] };
+    const tdScenario = { ...SCENARIO, events: [{ t: "narrate" as const, text: "Todokanai line" }] };
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(url);
+      if (url === "https://pack.tx/data/bundle.json") {
+        return new Response(JSON.stringify({
+          version: 1,
+          scenarios: [maoScenario],
+          flow: FLOW,
+        }), { status: 200 });
+      }
+      if (url === "https://pack.tx/data/translations/todokanai/scripts/index.json") {
+        return new Response(JSON.stringify(["1001"]), { status: 200 });
+      }
+      if (url === "https://pack.tx/data/translations/todokanai/flow.json") {
+        return new Response(JSON.stringify(FLOW), { status: 200 });
+      }
+      if (url === "https://pack.tx/data/translations/todokanai/scripts/1001.json") {
+        return new Response(JSON.stringify(tdScenario), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }));
+
+    const data = await loadGameData("https://pack.tx", "todokanai");
+    expect(data.translation).toBe("todokanai");
+    expect(data.scenarios[0]).toEqual(tdScenario);
+    const callsBefore = calls.length;
+
+    // Pack default ("") comes from the cached bundle without any extra network fetch.
+    expect(await loadTranslationScenario("https://pack.tx", "", "1001")).toEqual(maoScenario);
+    expect(calls.length).toBe(callsBefore);
+
+    // Invalid script names fail closed without fetching.
+    expect(await loadTranslationScenario("https://pack.tx", "todokanai", "../bad")).toBeNull();
+    expect(calls.length).toBe(callsBefore);
+
+    // Fetching an overlay scenario caches across repeated imports.
+    expect(await loadTranslationScenario("https://pack.tx", "todokanai", "1001")).toEqual(tdScenario);
+    expect(await loadTranslationScenario("https://pack.tx", "todokanai", "1001")).toEqual(tdScenario);
+    expect(calls.length).toBe(callsBefore + 1);
   });
 
   it("fetches cfg.json when omitted from bundle", async () => {
