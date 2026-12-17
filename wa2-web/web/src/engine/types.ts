@@ -210,6 +210,7 @@ export interface BnrRec {
   effct?: { file: string; selector: number };
   /** Explicit SetTimeMode (4,170) time-of-day lighting (0..3). */
   tod?: number;
+  /** Experimental camera hint (`conf: "hypothesis"` only; does not drive playback). */
   cam?: { zoom: number; dur: number };
   fadeMs?: number;
   /** Backdrop transition effect (11..14 zoom, 16..19 slide, >=128 mask wipe). */
@@ -226,7 +227,7 @@ export interface BnrRec {
   /** Dynamic camera pause/stop StopSZR (4,214). */
   bgCamStop?: { paused: boolean; frames: number };
   /** Extended multi-channel voice ops VX(139)/VW(140)/VS(141)/VXV(235). */
-  vx?: { ch: number; sp: number; key: string; vol: number; loop: boolean; explicit?: boolean };
+  vx?: { ch: number; sp: number; key: string; vol: number; loop: boolean };
   vw?: { ch: number; interruptible: boolean };
   vs?: { ch: number; fadeMs?: number };
   vxv?: { ch: number; vol: number; fadeMs?: number };

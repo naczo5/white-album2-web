@@ -739,6 +739,8 @@ def test_decode_shake_150_all_proven_types_231_and_151_stop():
         "type": 9, "strength": 5, "frames": 30,
         "direction": 2, "speed": 32, "scope": 0x200, "wait": True,
     }
+    recs_nowait = _decode_syn(pushes(9, 5, 30, 2, 32, 0) + [4, 231])
+    assert [r for r in recs_nowait if "shake" in r][0]["shake"]["wait"] is False
     assert _decode_syn([4, 151]) == [{"ev": 0, "shakeStop": True, "conf": "high"}]
 
     # Unimplemented types or scopes stay gated.
@@ -1237,15 +1239,18 @@ def test_decode_effct_camera_mask_anime_voice_and_modes(monkeypatch):
         {"ev": 20, "waitKey": True, "conf": "high"},
     ]
 
-    # INAS .ani parser round-trip
+    # INAS .ani parser round-trip + zero-area piece / clip header validation
     header = b"INAS" + b"\x00" * 12 + b"\x01\x00\x00\x00" + struct.pack("<IIII", 60, 1, 1, 1)
-    frame_hdr = b"\x01\x80\x80\x80" + b"\x00" * 16 + struct.pack("<I", 1)
-    piece = b"\x01\x80\x80\x80" + b"\x00" + b"\x00" * 19 + struct.pack("<hhhhhh", 0, 0, 32, 16, 4, 8) + b"\x00" * 4
+    frame_hdr = b"\x01\x80\x80\x80" + b"\x00" * 16 + struct.pack("<I", 2)
+    piece_valid = b"\x01\x80\x80\x80" + b"\x00" + b"\x00" * 19 + struct.pack("<hhhhhh", 0, 0, 32, 16, 4, 8) + b"\x00" * 4
+    piece_zero = b"\x01\x80\x80\x80" + b"\x00" + b"\x00" * 19 + struct.pack("<hhhhhh", 0, 0, 0, 0, 0, 0) + b"\x00" * 4
     clip = struct.pack("<II", 1, 1) + struct.pack("<HHHH", 1, 0, 0, 5) + struct.pack("<HHHH", 0, 0, 0, 0)
-    ani = convert_inas_ani(header + frame_hdr + piece + clip + b"rain.tga\x00", "rain.ani")
+    ani = convert_inas_ani(header + frame_hdr + piece_valid + piece_zero + clip + b"rain.tga\x00", "rain.ani")
     assert ani == {
         "rate": 60,
         "textures": ["rain.tga"],
-        "frames": [[[0, 0, 0, 32, 16, 4, 8]]],
+        "frames": [[[0, 0, 0, 32, 16, 4, 8], [0, 0, 0, 0, 0, 0, 0]]],
         "clips": [[[1, 0, 5], [0, 0, 0]]],
     }
+    bad_clip = struct.pack("<II", 2, 1) + struct.pack("<HHHH", 1, 0, 0, 5) + struct.pack("<HHHH", 0, 0, 0, 0)
+    assert convert_inas_ani(header + frame_hdr + piece_valid + piece_zero + bad_clip + b"rain.tga\x00", "bad.ani") is None

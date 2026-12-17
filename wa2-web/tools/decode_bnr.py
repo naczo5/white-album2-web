@@ -651,8 +651,6 @@ def presentation_records(
                     "ch": ch, "sp": sp, "key": f"{pfx}_{line:04d}",
                     "vol": max(0, min(255, vol)), "loop": loop != 0,
                 }
-                if chp != -1:
-                    vx["explicit"] = True
                 out.append({"ev": ev, "vx": vx, "conf": "high"})
     if calls in ([140], [165, 140], [166, 140]) and len(vals) >= 2:
         vw_ch, vw_int = vals[-2:]
@@ -770,8 +768,7 @@ def presentation_records(
             }
             if scope:
                 shk2["scope"] = scope
-            if wait != 0:
-                shk2["wait"] = True
+            shk2["wait"] = wait != 0
             out.append({"ev": ev, "shake": shk2, "conf": "high"})
 
     if any(o == 4 and a == 203 for o, a in ops):

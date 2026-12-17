@@ -34,8 +34,12 @@ export interface TransitionPhase {
   /** Fixed delay (ms) after executing `recs` (and after image load when
    * `waitsForImage` is set) before advancing to the next phase. */
   waitMs: number;
-  /** Whether a `(4,194)` Wait barrier in this phase was marked uninterruptible (`arg2 != 0`). */
+  /** Whether a `(4,194)`/`(4,236)` Wait barrier in this phase was marked uninterruptible (`arg2 != 0`). */
   waitUninterruptible?: boolean;
+  /** Whether a `(4,236)` Wait2 barrier gates click-skip on line read state (`arg3 == 1`). */
+  waitReadable?: boolean;
+  /** True when the phase wait exists only for `NB`/`NBR` (`novelHide.wait`) and requires `novelMode`. */
+  novelHideOnly?: boolean;
   /** Optional ambient/SE channel to wait on (`(4,168)` SEW) before advancing. */
   waitAmbCh?: number;
   /** Whether the bytecode flagged this SE wait as uninterruptible. */
@@ -191,6 +195,8 @@ export function planTransitionPhases(
       waitAmbUninterruptible?: boolean;
       waitVoiceCh?: number;
       waitVoiceUninterruptible?: boolean;
+      waitReadable?: boolean;
+      novelHideOnly?: boolean;
       waitsForImage?: boolean;
       waitsForColour?: boolean;
       waitsForCamera?: boolean;
@@ -212,6 +218,8 @@ export function planTransitionPhases(
       recs: curRecs,
       waitMs,
       ...(opts?.waitUninterruptible ? { waitUninterruptible: true } : {}),
+      ...(opts?.waitReadable ? { waitReadable: true } : {}),
+      ...(opts?.novelHideOnly ? { novelHideOnly: true } : {}),
       ...(waitAmbCh !== undefined ? { waitAmbCh } : {}),
       ...(opts?.waitAmbUninterruptible ? { waitAmbUninterruptible: true } : {}),
       ...(startsWaitedAmb ? { startsWaitedAmb: true } : {}),
@@ -233,11 +241,24 @@ export function planTransitionPhases(
     curCutoff = Math.max(curCutoff, recordIndex);
 
     if (rec.wait !== undefined) {
-      const waitFrames = rec.wait === -1 ? 15 : rec.wait === -2 ? 30 : rec.wait;
-      if (waitFrames > 0) {
-        const ms = Math.min(MAX_WAIT_MS, Math.round(waitFrames * TRANSITION_FRAME_MS));
-        flush(ms, { waitUninterruptible: !!rec.waitUninterruptible });
-        continue;
+      if (rec.waitRelative) {
+        if (rec.wait > 0) {
+          flush(Math.min(MAX_WAIT_MS, Math.round(rec.wait)), {
+            waitUninterruptible: !!rec.waitUninterruptible,
+            waitReadable: !!rec.waitReadable,
+          });
+          continue;
+        }
+      } else {
+        const waitFrames = rec.wait === -1 ? 15 : rec.wait === -2 ? 30 : rec.wait;
+        if (waitFrames > 0) {
+          const ms = Math.min(MAX_WAIT_MS, Math.round(waitFrames * TRANSITION_FRAME_MS));
+          flush(ms, {
+            waitUninterruptible: !!rec.waitUninterruptible,
+            waitReadable: !!rec.waitReadable,
+          });
+          continue;
+        }
       }
     }
 
@@ -271,12 +292,13 @@ export function planTransitionPhases(
       const f = colourFrames(rec.novelHide.frames);
       const ms = f > 0 ? Math.min(MAX_WAIT_MS, Math.round(f * TRANSITION_FRAME_MS)) : 0;
       if (ms > 0) {
-        flush(ms);
+        flush(ms, { novelHideOnly: true });
         continue;
       }
     }
 
-    if (rec.shake?.wait && rec.shake.frames !== 0) {
+    if (rec.shake && rec.shake.frames !== 0 &&
+        (rec.shake.wait === true || (rec.shake.wait !== false && hasFollowUpAfter(i)))) {
       const f = colourFrames(rec.shake.frames);
       const ms = f > 0 ? Math.min(MAX_WAIT_MS, Math.round(f * TRANSITION_FRAME_MS)) : 0;
       if (ms > 0) {

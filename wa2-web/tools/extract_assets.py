@@ -94,12 +94,14 @@ def convert_inas_ani(payload: bytes, name: str) -> dict | None:
             tex = payload[pos + 4]
             sx, sy, w, h, x, y = struct.unpack_from("<hhhhhh", payload, pos + 24)
             pos += 40
-            if tex < n_tex and sx >= 0 and sy >= 0 and w > 0 and h > 0:
+            if tex < n_tex and sx >= 0 and sy >= 0 and w >= 0 and h >= 0:
                 pieces.append([tex, sx, sy, w, h, x, y])
         frames.append(pieces)
     clips: list[list[list[int]]] = []
     for _ in range(n_clips):
         if pos + 8 > len(payload):
+            return None
+        if payload[pos] != 1:
             return None
         cnt = struct.unpack_from("<I", payload, pos + 4)[0]
         pos += 8

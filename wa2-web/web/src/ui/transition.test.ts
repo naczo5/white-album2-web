@@ -3187,4 +3187,186 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     expect(bg1.style.opacity).toBe("1");
     expect(bg1.dataset.active).toBe("1");
   });
+
+  it("retries cross-origin backdrop/CG loads once without CORS, keeps multi-phase NB prose, clears weather on settled bak cut, and handles F1/F2/F4/F5/F6", async () => {
+    // 1. Planner checks: (4,150) blocks when followed, (4,231) wait=false does not, Wait2 waitRelative uses ms + waitReadable.
+    const shakeSlice = collectTransitionSlice([
+      { ev: 1, shake: { type: 9, strength: 32, frames: 30, direction: 2 }, conf: "high" },
+      { ev: 1, ambWait: 0, conf: "high" },
+      { ev: 1, shake: { type: 9, strength: 5, frames: 30, wait: false }, conf: "high" },
+      { ev: 1, wait: 250, waitRelative: true, waitReadable: true, conf: "high" },
+      { ev: 1, novelHide: { hide: true, frames: 30, wait: true }, conf: "high" },
+    ], 0, 1);
+    expect(planTransitionPhases(shakeSlice).map((p) => ({
+      ms: p.waitMs,
+      waitAmb: p.waitAmbCh,
+      readable: !!p.waitReadable,
+      novelHideOnly: !!p.novelHideOnly,
+    }))).toEqual([
+      { ms: 500, waitAmb: undefined, readable: false, novelHideOnly: false },
+      { ms: 0, waitAmb: 0, readable: false, novelHideOnly: false },
+      { ms: 250, waitAmb: undefined, readable: true, novelHideOnly: false },
+      { ms: 500, waitAmb: undefined, readable: false, novelHideOnly: true },
+    ]);
+
+    // 2. Non-novel NB wait=true completes in 0ms; multi-phase wait -> NB preserves prose until NB finishes;
+    // Wait2 waitReadable + skipRead blocks single click when unread, settles once read; DemoMode ticks & K auto-advance;
+    // cross-origin image load retries without CORS instead of dropping backdrop/CG; settled bak clears index-0 weather;
+    // ch-0 external VX (both one-shot & loop) stops on Skip / does not restart on same-line render.
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "2001",
+        tokens: 8,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Line 0: start outside novel + non-CORS CDN art" },
+          { t: "narrate", text: "Line 1: NB outside novel skipped immediately + Enter novel mode" },
+          { t: "narrate", text: "Line 2: Multi-phase pan/wait -> NB preserves Line 1 prose + ch0 VX" },
+          { t: "narrate", text: "Line 3: Settled bak clears index-0 weather" },
+          { t: "narrate", text: "Line 4: Unread waitReadable under skipRead" },
+          { t: "narrate", text: "Line 5: Read waitReadable clicks open immediately" },
+          { t: "narrate", text: "Line 6: DemoMode ticks=5 (~83ms)" },
+          { t: "narrate", text: "Line 7: K barrier auto-completes in DemoMode" },
+        ],
+      }],
+      bnr: {
+        "2001": [
+          { ev: 0, layer: "bak", stems: ["000100"], conf: "high" },
+          { ev: 0, layer: "grp", stems: ["100100"], conf: "high" },
+          { ev: 0, weather: { mode: 3, sx: 0, sy: 60, count: 15, index: 0, flag2: 0 }, conf: "high" },
+          // Ev 1: NB outside novel (wait should be 0ms), then turns NovelMode on.
+          { ev: 1, novelHide: { hide: true, frames: 30, wait: true }, conf: "high" },
+          { ev: 1, novel: true, conf: "high" },
+          // Ev 2: non-phase-0 NB (Wait 300ms -> NB 300ms -> bak clear 300ms), plus ch-0 external VX loop.
+          { ev: 2, wait: 18, conf: "high" },
+          { ev: 2, novelHide: { hide: true, frames: 18, wait: true }, conf: "high" },
+          { ev: 2, layer: "bak", clear: true, fadeMs: 300, conf: "high" },
+          { ev: 2, vx: { ch: 0, sp: 1, key: "2001_8000", vol: 200, loop: true }, conf: "high" },
+          // Ev 3: Wait(30) then bak -> click settle mid-Wait must clear weather via settledBakResetPending.
+          { ev: 3, vs: { ch: 0, fadeMs: 0 }, conf: "high" },
+          { ev: 3, novel: false, conf: "high" },
+          { ev: 3, wait: 30, conf: "high" },
+          { ev: 3, layer: "bak", stems: ["000200"], fadeMs: 0, conf: "high" },
+          // Ev 4 & 5: Wait2 waitReadable
+          { ev: 4, wait: 600, waitReadable: true, conf: "high" },
+          { ev: 5, wait: 600, waitReadable: true, conf: "high" },
+          // Ev 6 & 7: DemoMode ticks=5 and K under DemoMode
+          { ev: 6, demoMode: { mode: 1, ticks: 5 }, conf: "high" },
+          { ev: 7, waitKey: true, conf: "high" },
+        ],
+      },
+      manifest: {
+        images: {
+          "b000100.tga": "https://cdn.example.com/bg/b000100.png",
+          "b000200.tga": "bg/b000200.png",
+          "v100100.tga": "https://cdn.example.com/cg/v100100.png",
+        },
+        voices: {
+          "2001_8000": "voice/2001_8000.ogg",
+        },
+      },
+      settings: { skipRead: true, voiceVol: 1 },
+      canvasContextFactory: () => ({
+        setTransform: () => undefined,
+        clearRect: () => undefined,
+        fillRect: () => undefined,
+        save: () => undefined,
+        restore: () => undefined,
+        translate: () => undefined,
+        rotate: () => undefined,
+        beginPath: () => undefined,
+        arc: () => undefined,
+        fill: () => undefined,
+        moveTo: () => undefined,
+        lineTo: () => undefined,
+        stroke: () => undefined,
+      }),
+    });
+    activeCleanup = env.cleanup;
+
+    // Ev 0: Cross-origin images start with crossOrigin="anonymous", fail CORS once, retry without CORS and load!
+    env.render();
+    const bg0 = env.createdImages.find((im) => im.src === "https://cdn.example.com/bg/b000100.png")!;
+    const ov0 = env.createdImages.find((im) => im.src === "https://cdn.example.com/cg/v100100.png")!;
+    expect(bg0.crossOrigin).toBe("anonymous");
+    expect(ov0.crossOrigin).toBe("anonymous");
+    bg0.onerror?.();
+    ov0.onerror?.();
+    expect(bg0.isConnected).toBe(true);
+    expect(ov0.isConnected).toBe(true);
+    expect(bg0.crossOrigin).toBeNull();
+    expect(ov0.crossOrigin).toBeNull();
+    bg0.complete = true; bg0.naturalWidth = 1280; bg0.naturalHeight = 720; bg0.onload?.();
+    ov0.complete = true; ov0.naturalWidth = 1280; ov0.naturalHeight = 720; ov0.onload?.();
+
+    const weatherCanvas = env.root.querySelector("canvas.weather-layer")!;
+    expect(weatherCanvas.hidden).toBe(false);
+
+    // Ev 1: NB outside NovelMode has effectiveWaitMs=0, so stepForward lands directly on ev 1.
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(1);
+    const box = env.root.querySelector("#textbox")!;
+    const plate = env.root.querySelector("#textplate")!;
+    const shell = env.root.querySelector(".reader")!;
+    expect(box.innerHTML).toContain("Line 1:");
+
+    // Ev 2: Phase 0 is Wait(300ms), Phase 1 is NB(300ms). Line 1 prose stays visible during Phase 0 AND fades in Phase 1!
+    stepForward(env.hooks);
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(box.innerHTML).toContain("Line 1:");
+    vi.advanceTimersByTime(310);
+    expect(shell.classList.contains("novel-hidden")).toBe(true);
+    expect(box.innerHTML).toContain("Line 1:");
+    vi.advanceTimersByTime(310);
+    expect(plate.classList.contains("transition-hidden")).toBe(true);
+    vi.advanceTimersByTime(320);
+    expect(env.save.position.event).toBe(2);
+    expect(shell.classList.contains("novel-hidden")).toBe(false);
+    expect(box.innerHTML).toContain("Line 2:");
+
+    // ch-0 external VX loop is active on #voice and must NOT restart on same-line render.
+    expect(env.voiceAudio.dataset.cur).toBe("assets/voice/2001_8000.ogg");
+    expect(env.voiceAudio.loop).toBe(true);
+    const playCallsBefore = (env.voiceAudio.play as ReturnType<typeof vi.fn>).mock.calls.length;
+    env.render();
+    expect((env.voiceAudio.play as ReturnType<typeof vi.fn>).mock.calls.length).toBe(playCallsBefore);
+    suspendAudio();
+    expect(env.voiceAudio.paused).toBe(true);
+    expect(env.voiceAudio.dataset.wasPlaying).toBe("1");
+    resumeAudio();
+    expect(env.voiceAudio.paused).toBe(false);
+
+    // Ev 3: Wait(30) before unrun bak phase; click settle must trigger settledBakResetPending and clear weather.
+    stepForward(env.hooks);
+    env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+    expect(env.save.position.event).toBe(3);
+    expect(weatherCanvas.hidden).toBe(true);
+
+    // Ev 4: Unread Wait2(waitReadable) ignores click under skipRead=true, settles on timer/Ctrl.
+    stepForward(env.hooks);
+    env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+    expect(plate.classList.contains("transition-hidden")).toBe(true);
+    expect(env.root.querySelector("#hint")!.textContent).toContain("Ctrl to skip");
+    setSkipping(true);
+    setSkipping(false);
+    expect(env.save.position.event).toBe(4);
+
+    // Ev 5: Pre-marked read Wait2(waitReadable) DOES allow click settlement immediately.
+    ingestReadKeys(["2001:5"]);
+    stepForward(env.hooks);
+    expect(plate.classList.contains("transition-hidden")).toBe(true);
+    env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+    expect(env.save.position.event).toBe(5);
+
+    // Ev 6 & 7: DemoMode ticks=5 advances in ~83ms (well before 1800ms), then K auto-advances in ~83ms too!
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(6);
+    vi.advanceTimersByTime(100);
+    expect(env.save.position.event).toBe(7);
+    expect(plate.classList.contains("transition-hidden")).toBe(true);
+    expect(env.root.querySelector("#hint")!.textContent).toContain("Click, Enter or Space");
+    vi.advanceTimersByTime(100);
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(box.innerHTML).toContain("Line 7:");
+  });
 });

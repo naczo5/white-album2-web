@@ -103,34 +103,44 @@
   height: auto;
   min-height: 0;
   max-height: min(78%, 44rem);
-  background:
-    linear-gradient(180deg, rgb(3 20 26 / 0.78), rgb(1 10 14 / 0.84));
+  background: transparent;
   --tb-border: rgb(160 250 245 / 0.18);
-  box-shadow: 0 18px 50px rgb(0 0 0 / 0.35);
+  box-shadow: none;
+  isolation: isolate;
   pointer-events: auto;
-  transition:
-    background var(--novel-backing-fade-ms, 0ms) linear,
-    box-shadow var(--novel-backing-fade-ms, 0ms) linear;
 }
 
 .reader.novel-mode .textbox::before {
   transition: opacity var(--novel-backing-fade-ms, 0ms) linear;
 }
 
+.reader.novel-mode .textbox::after {
+  display: block;
+  content: "";
+  position: absolute;
+  inset: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: auto;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgb(3 20 26 / 0.78), rgb(1 10 14 / 0.84));
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.35);
+  transition: opacity var(--novel-backing-fade-ms, 0ms) linear;
+}
+
 .reader.novel-mode.novel-backing-hidden .textbox {
-  background: transparent;
-  box-shadow: none;
   text-shadow:
     0 1px 3px rgb(0 0 0 / 0.95),
     0 0 12px rgb(0 0 0 / 0.75);
 }
 
-.reader.novel-mode.novel-backing-hidden .textbox::before {
+.reader.novel-mode.novel-backing-hidden .textbox::before,
+.reader.novel-mode.novel-backing-hidden .textbox::after {
   opacity: 0;
-}
-
-.reader.novel-mode .textbox::after {
-  display: none;
 }
 
 /* The stage behind the novel page must still take advance clicks, but the

@@ -117,6 +117,7 @@ export function pauseReader(): void {
     cancelActiveTransition();
     stopSettledTransitionAudio(tr, remaining);
     settleRemainingSceneVfx(tr);
+    settledBakResetPending = settledBakResetPending || hasRemainingBakWeatherReset(remaining);
     transitionCursor = { script: tr.script, ev: tr.ev };
     transitionCompletedFor = { script: tr.script, ev: tr.ev };
     ambCursor = { script: tr.script, ev: tr.ev };
@@ -193,8 +194,12 @@ interface ActiveTransition {
    * so `paintBgm` fires on phase 0 instead of waiting until the end. */
   legacyBgm: boolean;
   legacyBgmApplied: boolean;
+  /** Index of the first `NB` (`novelHide: hide`) phase, if any, so prior phases
+   * preserve the outgoing prose up to and throughout the fade-out. */
+  firstHidePhaseIdx: number;
 }
 let activeTransition: ActiveTransition | null = null;
+let settledBakResetPending = false;
 let sceneVfxPlayback: SceneVfxPlayback | null = null;
 let sceneColourTimer: number | null = null;
 let sceneColourStage: HTMLElement | null = null;
@@ -213,12 +218,14 @@ let sceneVfxDefs: {
 /** Latest high-confidence EroMode & DemoMode state. */
 let currentEro = false;
 let currentDemoMode = false;
+let currentDemoTicks = 0;
 let continuousShakeKey: string | null = null;
 
 /** Forget the painted line (new game, save load, screen jump): the next
  * render must type the line even if the position string repeats. */
 export function resetPaintState(): void {
   cancelActiveTransition();
+  settledBakResetPending = false;
   transitionCursor = null;
   transitionCompletedFor = null;
   stopSceneColourTimer();
@@ -226,6 +233,7 @@ export function resetPaintState(): void {
   cancelAllLayerEffects();
   sceneVfxPlayback = null;
   currentDemoMode = false;
+  currentDemoTicks = 0;
   lastPainted = null;
   textHidden = false;
   novelShowPrePopulatedKey = null;
@@ -1147,9 +1155,10 @@ function voiceUrlFor(script: string, index: number, ev: ScenarioEvent): string |
   const mapped = voiceLookup?.(script, index);
   const ref = resolveVoiceRef(mapped, ev.tok);
   if (ref === null) return null;
+  const chapter = chapterOfScript(script);
   return typeof ref === "string"
-    ? voiceUrlByKey(ref)
-    : voiceUrl(script, ref, chapterOfScript(script));
+    ? voiceUrlByKey(ref, chapter)
+    : voiceUrl(script, ref, chapter);
 }
 
 /** Caption key for the line's voice clip: the exact manifest voice key
@@ -2024,14 +2033,15 @@ export function skipSuppressesVoice(active: boolean, skipRead: boolean, wasRead:
 function scheduleAuto(h: ReaderHooks): void {
   clearAuto();
   if (!readerLive || textHidden || activeTransition) return;
+  const isDemoAuto = !h.skip.active && h.settings.autoDelay <= 0 && currentDemoMode;
   const delay = h.skip.active
     ? 120
     : h.settings.autoDelay > 0
       ? h.settings.autoDelay
-      : currentDemoMode
-        ? 1800
+      : isDemoAuto
+        ? Math.max(SCENE_FRAME_MS, Math.round((Math.max(0, currentDemoTicks) * 1000) / 60))
         : 0;
-  if (delay <= 0) return;
+  if (!isDemoAuto && delay <= 0) return;
   const ev = h.router.at(h.save.position);
   if (!ev || ev.t === "choice") return; // never auto-pick
   // A playing film advances on its own `ended` (its own duration), and a
@@ -2607,12 +2617,13 @@ export function resolveModes(
   recs: BnrData["recs"][string] | null | undefined,
   event: number,
   ranges?: readonly [number, number][],
-): { novel: boolean; ero: boolean; novelHidden?: boolean; novelHideMs?: number; demo?: boolean } {
+): { novel: boolean; ero: boolean; novelHidden?: boolean; novelHideMs?: number; demo?: boolean; demoTicks?: number } {
   let novel = false;
   let ero = false;
   let novelHidden = false;
   let novelHideMs = 0;
   let demo = false;
+  let demoTicks = 0;
   // Persistent state at/before the line. When a seek provides executed
   // ranges, ignore setters in untaken branches; an empty ranges list (demo/
   // legacy packs) falls back to replaying every record.
@@ -2630,13 +2641,16 @@ export function resolveModes(
       novelHideMs = Math.round((frames * 1000) / 60);
     }
     if (r.ero !== undefined) ero = r.ero;
-    if (r.demoMode !== undefined) demo = r.demoMode.mode !== 0;
+    if (r.demoMode !== undefined) {
+      demo = r.demoMode.mode !== 0;
+      demoTicks = r.demoMode.ticks;
+    }
   }
   return {
     novel,
     ero,
     ...(novelHidden ? { novelHidden: true, novelHideMs } : novelHideMs > 0 ? { novelHideMs } : {}),
-    ...(demo ? { demo: true } : {}),
+    ...(demo ? { demo: true, demoTicks } : {}),
   };
 }
 
@@ -2663,6 +2677,7 @@ function applyReaderModes(
 ): void {
   currentEro = modes.ero;
   currentDemoMode = !!modes.demo;
+  currentDemoTicks = modes.demoTicks ?? 0;
   reader.classList.toggle("novel-mode", modes.novel);
   reader.classList.toggle("ero-mode", modes.ero);
   reader.classList.toggle("demo-mode", currentDemoMode);
@@ -2715,16 +2730,20 @@ function paintPresentation(
   const chName = chapterOfScript(script);
   if (!recs || !ev || ev.t === "movie") {
     // A film owns the frame; no weather state is painted behind it.
+    settledBakResetPending = false;
     mountWeather(reader, null, { gradual: false, force: true, chapter: chName });
     continuousShakeKey = null;
     clearShake();
     return;
   }
+  const settledBakReset = settledBakResetPending;
+  settledBakResetPending = false;
   const from = newScene ? -1 : prev ? prev.ev : -1;
   const nextWeather = resolveWeather(recs, event, ranges);
   const gradualStop = !nextWeather && forward && hasWeatherStop(recs, from, event, ranges);
   const isSeek = !prev || (!forward && !sameLine);
-  const bakReset = !nextWeather && !gradualStop && forward && hasWeatherBackdropReset(recs, from, event, ranges);
+  const bakReset = !nextWeather && !gradualStop &&
+    ((forward && hasWeatherBackdropReset(recs, from, event, ranges)) || settledBakReset);
   mountWeather(reader, nextWeather, { gradual: gradualStop, force: isSeek, bakReset, chapter: chName });
   const activeContShake = resolveActiveShake(recs, event, ranges);
   if (forward) {
@@ -2839,7 +2858,7 @@ function paintPresentationPhase(
   save: SaveData,
   recsUpTo: readonly BnrRec[],
   phaseRecs: readonly BnrRec[],
-): void {
+): boolean {
   const script = save.position.script;
   const event = save.position.event;
   const ranges = activeExecutedRanges(save);
@@ -2879,6 +2898,7 @@ function paintPresentationPhase(
       applyShake(reader, r.shake);
     }
   }
+  return modes.novel;
 }
 
 type LayerKind = "bg" | "ov";
@@ -3248,6 +3268,16 @@ function finishLayerReveal(
   fallbackCrossfade();
 }
 
+function isCrossOriginAssetUrl(url: string | null | undefined): boolean {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  if (typeof window === "undefined" || !window.location?.origin) return true;
+  try {
+    return new URL(url, window.location.href).origin !== window.location.origin;
+  } catch {
+    return true;
+  }
+}
+
 function paintBackdrop(
   stage: HTMLElement,
   st: StageImageState,
@@ -3366,8 +3396,19 @@ function paintBackdrop(
     reapplyStageCameraAfterReveal(stage);
   };
   next.onload = reveal;
+  let corsRetried = false;
   next.onerror = () => {
     if (revealed) return;
+    if (!corsRetried && next!.crossOrigin === "anonymous" && isCrossOriginAssetUrl(st.url)) {
+      corsRetried = true;
+      next!.crossOrigin = null;
+      if (typeof next!.removeAttribute === "function") next!.removeAttribute("crossorigin");
+      if (next!.dataset.cur === st.url) {
+        next!.src = st.url;
+        if (next!.complete && next!.naturalWidth > 0) reveal();
+      }
+      return;
+    }
     revealed = true;
     next!.onload = null;
     next!.onerror = null;
@@ -3821,8 +3862,19 @@ function paintOverlay(
     reapplyStageCameraAfterReveal(stage);
   };
   img.onload = reveal;
+  let corsRetried = false;
   img.onerror = () => {
     if (revealed) return;
+    if (!corsRetried && img.crossOrigin === "anonymous" && isCrossOriginAssetUrl(url)) {
+      corsRetried = true;
+      img.crossOrigin = null;
+      if (typeof img.removeAttribute === "function") img.removeAttribute("crossorigin");
+      if (img.isConnected && img.dataset.cur === url && img.dataset.retiring !== "1") {
+        img.src = url;
+        if (img.complete && img.naturalWidth > 0) reveal();
+      }
+      return;
+    }
     revealed = true;
     img.onload = null;
     img.onerror = null;
@@ -4588,6 +4640,7 @@ let voiceMixLevel = 0.765;
 const extVoiceEls = new Map<number, HTMLAudioElement>();
 const extVoiceSeq = new Map<number, number>();
 const extVoiceActive = new Map<number, number>();
+const extVoiceOwned = new Set<number>();
 const extVoiceWaiters = new Map<number, Set<() => void>>();
 const voiceStopping = new Set<number>();
 const pendingVoiceGains = new Map<
@@ -4643,6 +4696,7 @@ function stopVoiceChannel(ch: number): void {
     ++voicePlaySeq;
     blockedVoice = null;
   }
+  extVoiceOwned.delete(ch);
   const a = voiceElementForChannel(ch, false);
   if (a) {
     a.onended = null;
@@ -4697,20 +4751,25 @@ function setVoiceChannelGain(ch: number, vol: number, fadeMs = 0): void {
 }
 
 function stopAllNonLoopVoiceChannels(): void {
-  for (let ch = 1; ch <= 3; ch++) {
-    const a = extVoiceEls.get(ch);
+  for (let ch = 0; ch <= 3; ch++) {
+    if (ch === 0 && !extVoiceOwned.has(0) && !pendingVoiceGains.has(0)) continue;
+    const a = voiceElementForChannel(ch, false);
     const p = pendingVoiceGains.get(ch);
     if (p ? !p.loop : a?.dataset.loop !== "1") stopVoiceChannel(ch);
   }
 }
 
 function stopAllExternalVoices(): void {
-  for (let ch = 1; ch <= 3; ch++) stopVoiceChannel(ch);
+  for (let ch = 0; ch <= 3; ch++) {
+    if (ch === 0 && !extVoiceOwned.has(0) && !pendingVoiceGains.has(0)) continue;
+    stopVoiceChannel(ch);
+  }
 }
 
 function playExternalVoiceCue(
   cue: NonNullable<BnrRec["vx"]>,
   skipping: boolean,
+  chapter?: string,
 ): void {
   const ch = cue.ch;
   if (ch < 0 || ch > 3) return;
@@ -4719,7 +4778,7 @@ function playExternalVoiceCue(
     stopVoiceChannel(ch);
     return;
   }
-  const url = voiceUrlByKey(cue.key);
+  const url = voiceUrlByKey(cue.key, chapter);
   if (!url) {
     stopVoiceChannel(ch);
     return;
@@ -4727,11 +4786,13 @@ function playExternalVoiceCue(
   stopVoiceChannel(ch);
   const seq = nextAudioSequence(extVoiceSeq, ch);
   extVoiceActive.set(ch, seq);
+  extVoiceOwned.add(ch);
   const targetGain = clamp01(cue.vol / 255);
   pendingVoiceGains.set(ch, { from: targetGain, target: targetGain, fadeMs: 0, loop: cue.loop, url });
   const finish = () => {
     if (extVoiceActive.get(ch) === seq) {
       extVoiceActive.delete(ch);
+      extVoiceOwned.delete(ch);
       voiceStopping.delete(ch);
       const a = voiceElementForChannel(ch, false);
       if (a) {
@@ -4860,15 +4921,17 @@ function updateExternalVoices(
       .filter(({ r }) => r.conf === "high" && r.ev > fromEv && r.ev <= ev && cueInExecutedRanges(ranges, r.ev, ev))
       .sort((a, b) => a.r.ev - b.r.ev || a.i - b.i);
     for (const { r } of crossed) {
-      if (r.vx && !r.vx.loop) playExternalVoiceCue(r.vx, skipping);
+      if (r.vx && !r.vx.loop) playExternalVoiceCue(r.vx, skipping, chapterOfScript(script));
       else if (r.vs) fadeStopVoiceChannel(r.vs.ch, r.vs.fadeMs ?? 0);
       else if (r.vxv) setVoiceChannelGain(r.vxv.ch, r.vxv.vol, r.vxv.fadeMs ?? 0);
     }
     vxCursor = { script, ev };
   }
   const loops = resolveActiveVoiceLoops(effectRecs, ev, ranges);
-  for (const ch of [...extVoiceEls.keys(), ...pendingVoiceGains.keys()]) {
-    const a = extVoiceEls.get(ch);
+  const activeVoiceChs = new Set<number>([...extVoiceEls.keys(), ...pendingVoiceGains.keys()]);
+  if (extVoiceOwned.has(0)) activeVoiceChs.add(0);
+  for (const ch of activeVoiceChs) {
+    const a = voiceElementForChannel(ch, false);
     const p = pendingVoiceGains.get(ch);
     if ((a?.dataset.loop === "1" || p?.loop) && !loops.has(ch)) {
       if (!rewound && (voiceStopping.has(ch) || a?.dataset.stopAfterFade === "1") && a && audioRampTargets(a, 0)) {
@@ -4877,10 +4940,11 @@ function updateExternalVoices(
       stopVoiceChannel(ch);
     }
   }
+  const chName = chapterOfScript(script);
   for (const [ch, cue] of loops) {
-    const url = voiceUrlByKey(cue.key);
+    const url = voiceUrlByKey(cue.key, chName);
     if (!url) continue;
-    const cur = extVoiceEls.get(ch)?.dataset.cur;
+    const cur = voiceElementForChannel(ch, false)?.dataset.cur;
     const pending = pendingVoiceGains.get(ch);
     const desiredGain = clamp01(cue.vol / 255);
     if (pending) {
@@ -4906,7 +4970,7 @@ function updateExternalVoices(
       }
       continue;
     }
-    playExternalVoiceCue(cue, false);
+    playExternalVoiceCue(cue, false, chName);
   }
 }
 
@@ -5111,6 +5175,7 @@ export function resetAudioCursors(): void {
   oneShotActive.clear();
   ambWaiters.clear();
   extVoiceActive.clear();
+  extVoiceOwned.clear();
   extVoiceWaiters.clear();
   voiceStopping.clear();
   pendingVoiceGains.clear();
@@ -5454,6 +5519,17 @@ function applyInlineBgmCue(
   }
 }
 
+function hasRemainingBakWeatherReset(phases: readonly TransitionPhase[]): boolean {
+  let reset = false;
+  for (const p of phases) {
+    for (const r of p.recs) {
+      if (r.weather !== undefined || r.weatherStop) reset = false;
+      else if (r.layer === "bak") reset = true;
+    }
+  }
+  return reset;
+}
+
 function seedPreparedAmb(
   recs: readonly BnrRec[],
   upToEv: number,
@@ -5569,6 +5645,7 @@ function startActiveTransition(
   ambScript = pos.script;
   const ranges = activeExecutedRanges(save);
   const legacyBgm = !fullRecs.some((r) => r.conf === "high" && r.bgm !== undefined);
+  const firstHidePhaseIdx = phases.findIndex((p) => phaseNovelHideAction(p) === "hide");
   const tr: ActiveTransition = {
     script: pos.script,
     ev: pos.event,
@@ -5585,6 +5662,7 @@ function startActiveTransition(
     hadInlineBgm: false,
     legacyBgm,
     legacyBgmApplied: false,
+    firstHidePhaseIdx,
   };
   activeTransition = tr;
   const shell = el.querySelector(".reader") as HTMLElement;
@@ -5596,7 +5674,7 @@ function startActiveTransition(
   shell.classList.toggle("text-hidden", textHidden);
   plate.classList.remove("prompt-only", "movie-host");
   box.classList.remove("prompt-only");
-  if (!initialNovelAction) {
+  if (!initialNovelAction && firstHidePhaseIdx < 0) {
     plate.classList.add("transition-hidden");
     box.innerHTML = "";
   }
@@ -5629,13 +5707,15 @@ function runTransitionPhase(tr: ActiveTransition): void {
     const hint = el.querySelector("#hint") as HTMLElement;
     const chName = chapterOfScript(tr.script);
     const recsUpTo = tr.fullRecs.slice(0, phase.cutoffIndex + 1);
+    advanceHandler = () => settleActiveTransition(false);
 
-    // M-D: During NB/NBR phases, preserve existing prose (hide) or populate
-    // destination prose (show) and clear `.transition-hidden` so `.novel-hidden`
-    // fades real text over `--novel-fade-ms` instead of an empty plate.
+    // M-D & M2: During NB/NBR (and any pre-NB wait/camera phases leading up to it),
+    // preserve existing prose (hide) or populate destination prose (show) and clear
+    // `.transition-hidden` so `.novel-hidden` fades real text over `--novel-fade-ms`.
     const novelAction = phaseNovelHideAction(phase);
     const destKey = `${tr.script}:${tr.ev}`;
-    if (novelAction === "hide") {
+    const keepBeforeFirstNb = tr.firstHidePhaseIdx >= 0 && idx < tr.firstHidePhaseIdx;
+    if (novelAction === "hide" || keepBeforeFirstNb) {
       plate.classList.remove("transition-hidden");
     } else if (novelAction === "show") {
       const destEv = scenarioLookup?.(tr.script)?.events[tr.ev];
@@ -5684,7 +5764,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
       false,
       phase.waitsForImage && !imageReady ? markImageReady : undefined,
     );
-    paintPresentationPhase(shell, save, recsUpTo, phase.recs);
+    const phaseNovelEnabled = paintPresentationPhase(shell, save, recsUpTo, phase.recs);
 
     // Legacy v1/v2 packs without inline `bgm` cues still apply `bgm.json`
     // immediately on phase 0 instead of delaying until the final render.
@@ -5702,7 +5782,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
       }
       if (r.vx && !audioSuspended && !moviePlaying()) {
         if (!r.vx.loop) tr.startedVoiceOneShots.add(r.vx.ch);
-        playExternalVoiceCue(r.vx, skippingNow);
+        playExternalVoiceCue(r.vx, skippingNow, chName);
       } else if (r.vs) {
         fadeStopVoiceChannel(r.vs.ch, r.vs.fadeMs ?? 0);
       } else if (r.vxv) {
@@ -5843,12 +5923,27 @@ function runTransitionPhase(tr: ActiveTransition): void {
         advanced = true;
         tr.waitCleanup?.();
         tr.waitCleanup = null;
+        if (tr.timer !== null) {
+          clearTimeout(tr.timer);
+          tr.timer = null;
+        }
         advanceHandler = () => settleActiveTransition(false);
         runTransitionPhase(tr);
       };
       advanceHandler = stepKey;
+      let autoKeyTimer: number | null = null;
+      const autoKeyDelay = hooks.settings.autoDelay > 0
+        ? hooks.settings.autoDelay
+        : currentDemoMode
+          ? Math.max(SCENE_FRAME_MS, Math.round((Math.max(0, currentDemoTicks) * 1000) / 60))
+          : 0;
+      if (autoKeyDelay > 0) {
+        autoKeyTimer = window.setTimeout(stepKey, autoKeyDelay);
+        tr.timer = autoKeyTimer;
+      }
       tr.waitCleanup = () => {
         advanced = true;
+        if (autoKeyTimer !== null) clearTimeout(autoKeyTimer);
       };
       return;
     }
@@ -5883,14 +5978,19 @@ function runTransitionPhase(tr: ActiveTransition): void {
       return;
     }
 
+    const effectiveWaitMs = phase.novelHideOnly && !phaseNovelEnabled ? 0 : phase.waitMs;
+    const readableClickLocked = !!phase.waitReadable && hooks.settings.skipRead && !loadRead().has(destKey);
     const startPhaseDelay = () => {
       if (activeTransition !== tr) return;
-      if (phase.waitMs > 0) {
-        hint.textContent = "Scene transition… (click or Skip to continue)";
+      if (effectiveWaitMs > 0) {
+        advanceHandler = readableClickLocked ? null : () => settleActiveTransition(false);
+        hint.textContent = readableClickLocked
+          ? "Scene transition… (Ctrl to skip)"
+          : "Scene transition… (click or Skip to continue)";
         tr.timer = window.setTimeout(() => {
           tr.timer = null;
           if (activeTransition === tr) runTransitionPhase(tr);
-        }, phase.waitMs);
+        }, effectiveWaitMs);
       } else {
         runTransitionPhase(tr);
       }
@@ -5920,7 +6020,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
       return;
     }
 
-    if (phase.waitMs > 0) {
+    if (effectiveWaitMs > 0) {
       startPhaseDelay();
       return;
     }
@@ -5992,6 +6092,7 @@ function settleActiveTransition(fromSkip = false): void {
   stopSettledTransitionAudio(tr, remaining);
   if (fromSkip) stopAllNonLoopVoiceChannels();
   settleRemainingSceneVfx(tr);
+  settledBakResetPending = settledBakResetPending || hasRemainingBakWeatherReset(tr.phases.slice(tr.phaseIndex));
   transitionCursor = { script: tr.script, ev: tr.ev };
   transitionCompletedFor = { script: tr.script, ev: tr.ev };
   ambCursor = { script: tr.script, ev: tr.ev };
@@ -6388,10 +6489,12 @@ export function suspendAudio(): void {
   bgm?.pause();
   if (bgmOutgoing && !bgmOutgoing.paused) bgmOutgoing.dataset.wasPlaying = "1";
   bgmOutgoing?.pause();
-  cutVoice();
+  const ch0OwnedLoop = extVoiceOwned.has(0) && voiceElementForChannel(0, false)?.dataset.loop === "1";
+  if (!ch0OwnedLoop) cutVoice();
   stopAllNonLoopVoiceChannels();
-  for (let ch = 1; ch <= 3; ch++) {
-    const a = extVoiceEls.get(ch);
+  for (let ch = 0; ch <= 3; ch++) {
+    if (ch === 0 && !ch0OwnedLoop) continue;
+    const a = voiceElementForChannel(ch, false);
     if (a && a.dataset.loop === "1" && !a.paused) {
       a.dataset.wasPlaying = "1";
       a.pause();
@@ -6431,8 +6534,10 @@ export function resumeAudio(): void {
       if (a.src) a.play().catch(() => undefined);
     }
   }
-  for (const a of extVoiceEls.values()) {
-    if (a.dataset.wasPlaying) {
+  for (let ch = 0; ch <= 3; ch++) {
+    if (ch === 0 && !extVoiceOwned.has(0)) continue;
+    const a = voiceElementForChannel(ch, false);
+    if (a?.dataset.wasPlaying) {
       delete a.dataset.wasPlaying;
       if (a.src) a.play().catch(() => undefined);
     }
@@ -6478,6 +6583,7 @@ function playVoice(save: SaveData, ev: ScenarioEvent, vol: number): void {
       const seq = ++voicePlaySeq;
       const chSeq = nextAudioSequence(extVoiceSeq, 0);
       extVoiceActive.set(0, chSeq);
+      extVoiceOwned.delete(0);
       voiceStopping.delete(0);
       audio.dataset.cur = url;
       audio.loop = false;

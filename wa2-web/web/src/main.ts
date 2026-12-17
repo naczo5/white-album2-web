@@ -1741,7 +1741,7 @@ function logVoiceUrl(at: { script: string; event: number }): string | null {
   if (table) {
     const mapped = table[String(at.event)];
     if (mapped === undefined) return null;
-    if (typeof mapped === "string") return voiceUrlByKey(mapped);
+    if (typeof mapped === "string") return voiceUrlByKey(mapped, chapterOfScript(at.script));
     if (typeof mapped === "number") {
       return voiceUrl(at.script, mapped, chapterOfScript(at.script));
     }

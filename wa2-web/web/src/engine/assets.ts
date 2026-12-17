@@ -247,7 +247,7 @@ export function voiceUrlByKey(key: string, chapter?: string): string | null {
   if (direct) return direct;
   if (!key.startsWith("ic/") && !key.startsWith("IC/")) {
     const ic = lookup(manifest?.voice, `ic/${key}`);
-    if (ic && (chapter === "intro" || direct === null)) return ic;
+    if (ic && (chapter === "intro" || chapter === undefined)) return ic;
   }
   return null;
 }
