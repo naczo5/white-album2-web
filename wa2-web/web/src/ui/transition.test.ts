@@ -43,6 +43,7 @@ vi.mock("./movie", () => ({
 import {
   applySeVolume,
   applyVoiceVolume,
+  ingestReadKeys,
   isAmbChannelActive,
   isVoiceChannelActive,
   pauseReader,
@@ -1510,14 +1511,17 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     env.root.dispatch("click", { target: env.root.querySelector("#stage") });
     expect(env.root.querySelector("#textbox")!.innerHTML).toContain("After WSZ + K");
 
-    // Step to ev 2: NB hides novel plate and SetDemoMode auto-advances without user autoDelay!
+    // Step to ev 2: NB hides novel backing (while preserving open message visibility)
+    // and SetDemoMode auto-advances without user autoDelay!
     stepForward(env.hooks);
     const shell = env.root.querySelector(".reader")!;
-    expect(shell.classList.contains("novel-hidden")).toBe(true);
+    expect(shell.classList.contains("novel-hidden")).toBe(false);
+    expect(shell.classList.contains("novel-backing-hidden")).toBe(true);
     expect(shell.classList.contains("demo-mode")).toBe(true);
     vi.advanceTimersByTime(1900);
     expect(env.hooks.save.position.event).toBe(3);
     expect(shell.classList.contains("novel-hidden")).toBe(false);
+    expect(shell.classList.contains("novel-backing-hidden")).toBe(false);
 
     // Step to ev 4 movie: selects requested movieQuality=2 (mv012) + allVol * bgmVol volume!
     stepForward(env.hooks);
@@ -2847,5 +2851,340 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     expect(cg0.dataset.retiring).toBe("1");
     expect(cg0.style.opacity).toBe("1");
     expect(cg0.style.zIndex).toBe("2");
+  });
+
+  it("restores message visibility on new lines after pre-message NB without NBR (MOD-2 / #14)", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "5000",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Prologue opening prose" },
+          { t: "narrate", text: "Prologue second page after NB" },
+          { t: "narrate", text: "Prologue third page still readable" },
+        ],
+      }],
+      bnr: {
+        "5000": [
+          { ev: 0, novel: true, conf: "high" },
+          { ev: 0, novelHide: { hide: true, frames: 0, wait: true }, conf: "high" },
+          { ev: 0, layer: "bak", stems: ["106000"], fadeMs: 0, conf: "high" },
+          { ev: 1, novelHide: { hide: true, frames: 30, wait: true }, conf: "high" },
+          { ev: 1, layer: "bak", clear: true, fadeMs: 300, conf: "high" },
+          { ev: 1, layer: "bak", stems: ["101000"], fadeMs: 300, conf: "high" },
+        ],
+      },
+      manifest: {
+        images: {
+          "b106000.tga": "bg/b106000.png",
+          "b101000.tga": "bg/b101000.png",
+        },
+      },
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    const shell = env.root.querySelector(".reader")!;
+    const plate = env.root.querySelector("#textplate")!;
+    const box = env.root.querySelector("#textbox")!;
+    expect(shell.classList.contains("novel-mode")).toBe(true);
+    expect(shell.classList.contains("novel-hidden")).toBe(false);
+    expect(shell.classList.contains("novel-backing-hidden")).toBe(true);
+    expect(box.innerHTML).toContain("Prologue opening prose");
+
+    // Step to ev 1: Phase 0 is NB(30, wait=true) which fades out old prose.
+    stepForward(env.hooks);
+    expect(shell.classList.contains("novel-hidden")).toBe(true);
+    expect(shell.classList.contains("novel-backing-hidden")).toBe(true);
+    expect(shell.style.getPropertyValue("--novel-fade-ms")).toBe("500ms");
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(box.innerHTML).toContain("Prologue opening prose");
+
+    // Phase 1 runs bak clear (300ms) -> Phase 2 mounts bak 101000 (300ms) -> settles on ev 1.
+    vi.advanceTimersByTime(510);
+    expect(plate.classList.contains("transition-hidden")).toBe(true);
+    vi.advanceTimersByTime(310);
+    const nextBg = env.createdImages.find((im) => im.src === "assets/bg/b101000.png")!;
+    expect(nextBg).toBeTruthy();
+    nextBg.complete = true; nextBg.naturalWidth = 1280; nextBg.naturalHeight = 720; nextBg.onload?.();
+    vi.advanceTimersByTime(320);
+
+    // Destination message opens visibly even though zero NBR calls ever occur.
+    expect(env.save.position.event).toBe(1);
+    expect(shell.classList.contains("novel-hidden")).toBe(false);
+    expect(shell.classList.contains("novel-backing-hidden")).toBe(true);
+    expect(shell.style.getPropertyValue("--novel-fade-ms")).toBe("0ms");
+    expect(box.innerHTML).toContain("Prologue second page after NB");
+
+    // Subsequent line with no NBR also stays readable, including after same-line repaint.
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(2);
+    expect(shell.classList.contains("novel-hidden")).toBe(false);
+    expect(shell.classList.contains("novel-backing-hidden")).toBe(true);
+    expect(box.innerHTML).toContain("Prologue third page still readable");
+    env.render();
+    expect(shell.classList.contains("novel-hidden")).toBe(false);
+    expect(shell.classList.contains("novel-backing-hidden")).toBe(true);
+  });
+
+  it("applies settled VXV gain to active and pending loops on transition click/pause settlement without clobbering active fades", async () => {
+    let resolvePackedLoop!: (res: Response) => void;
+    const deferredLoopFetch = new Promise<Response>((r) => { resolvePackedLoop = r; });
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1056",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Loop start" },
+          { t: "narrate", text: "Wait before VXV" },
+          { t: "narrate", text: "Pending packed loop + VXV" },
+          { t: "narrate", text: "Live VXV fade line" },
+        ],
+      }],
+      bnr: {
+        "1056": [
+          { ev: 0, vx: { ch: 1, sp: 1, key: "vx_direct_loop", vol: 204, loop: true }, conf: "high" },
+          { ev: 1, wait: 30, conf: "high" },
+          { ev: 1, vxv: { ch: 1, vol: 51, fadeMs: 500 }, conf: "high" },
+          { ev: 2, vs: { ch: 1, fadeMs: 0 }, conf: "high" },
+          { ev: 2, vx: { ch: 2, sp: 1, key: "vx_packed_loop", vol: 255, loop: true }, conf: "high" },
+          { ev: 2, wait: 30, conf: "high" },
+          { ev: 2, vxv: { ch: 2, vol: 102, fadeMs: 400 }, conf: "high" },
+          { ev: 3, vxv: { ch: 2, vol: 204, fadeMs: 400 }, conf: "high" },
+        ],
+      },
+      manifest: {
+        voices: {
+          vx_direct_loop: "voice/vx_direct_loop.ogg",
+          vx_packed_loop: "voice/v1.vpk#0-16:ogg",
+        },
+      },
+      settings: { voiceVol: 1 },
+      fetchImpl: async (input) => {
+        const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+        if (url === "assets/voice/v1.vpk") return deferredLoopFetch;
+        throw new Error(`Unexpected fetch ${url}`);
+      },
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    const ch1 = env.createdAudios.find((a) => a.dataset.vch === "1")!;
+    expect(ch1.volume).toBeCloseTo(204 / 255, 2);
+
+    // Case 1: click-settle during Wait before a later VXV settles active loop gain cleanly.
+    stepForward(env.hooks);
+    expect(ch1.volume).toBeCloseTo(204 / 255, 2);
+    env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+    expect(env.save.position.event).toBe(1);
+    expect(Number(ch1.dataset.vol)).toBeCloseTo(51 / 255, 2);
+    expect(ch1.volume).toBeCloseTo(51 / 255, 2);
+    expect(ch1.dataset.fadeTarget).toBeUndefined();
+
+    // Case 2: pauseReader() mid-transition while a packed loop is resolving before VXV,
+    // followed by resuming on the line.
+    stepForward(env.hooks);
+    pauseReader();
+    resolvePackedLoop({ ok: true, status: 206, arrayBuffer: async () => new Uint8Array(16).buffer } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    const ch2 = env.createdAudios.find((a) => a.dataset.vch === "2")!;
+    expect(Number(ch2.dataset.vol)).toBeCloseTo(102 / 255, 2);
+    expect(ch2.volume).toBeCloseTo(102 / 255, 2);
+    env.render();
+    expect(Number(ch2.dataset.vol)).toBeCloseTo(102 / 255, 2);
+    expect(ch2.volume).toBeCloseTo(102 / 255, 2);
+
+    // Case 3: live VXV ramp on a forward step is NOT clobbered by same-line repaints.
+    stepForward(env.hooks);
+    expect(ch2.dataset.fadeTarget).toBe(String(204 / 255));
+    env.render();
+    expect(ch2.dataset.fadeTarget).toBe(String(204 / 255));
+    vi.advanceTimersByTime(450);
+    expect(Number(ch2.dataset.vol)).toBeCloseTo(204 / 255, 2);
+  });
+
+  it("keeps non-looping VX audible when read-only Skip halts on the first unread line", async () => {
+    const fetchCalls: string[] = [];
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1057",
+        tokens: 3,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Already read opening line" },
+          { t: "narrate", text: "First unread line with VX" },
+          { t: "narrate", text: "Already read later line with VX" },
+        ],
+      }],
+      bnr: {
+        "1057": [
+          { ev: 1, vx: { ch: 1, sp: 1, key: "vx_unread_oneshot", vol: 200, loop: false }, conf: "high" },
+          { ev: 2, vx: { ch: 1, sp: 1, key: "vx_read_oneshot", vol: 200, loop: false }, conf: "high" },
+        ],
+      },
+      manifest: {
+        voices: {
+          vx_unread_oneshot: "voice/v1.vpk#0-16:ogg",
+          vx_read_oneshot: "voice/vx_read_oneshot.ogg",
+        },
+      },
+      settings: { skipRead: true, voiceVol: 1 },
+      fetchImpl: async (input) => {
+        const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+        fetchCalls.push(url);
+        return { ok: true, status: 206, arrayBuffer: async () => new Uint8Array(16).buffer } as Response;
+      },
+    });
+    activeCleanup = env.cleanup;
+
+    env.render();
+    ingestReadKeys(["1057:2"]);
+    setSkipping(true);
+
+    // Step forward from read ev 0 onto unread ev 1 while read-only Skip is active:
+    // Skip stops here, so non-looping packed VX must NOT be suppressed.
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(1);
+    expect(env.hooks.skip.active).toBe(false);
+    expect(env.hooks.onSkipStop).toHaveBeenCalledTimes(1);
+    expect(fetchCalls).toContain("assets/voice/v1.vpk");
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    const ch1Unread = env.createdAudios.find((a) => a.dataset.vch === "1" && a.dataset.cur === "assets/voice/v1.vpk#0-16:ogg")!;
+    expect(ch1Unread).toBeTruthy();
+    expect(ch1Unread.play).toHaveBeenCalled();
+
+    // Reactivate Skip and step into ALREADY-READ line (ev 2): read-only Skip DOES suppress non-looping VX.
+    env.hooks.skip.active = true;
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(2);
+    const ch1Read = env.createdAudios.find((a) => a.dataset.cur === "assets/voice/vx_read_oneshot.ogg");
+    expect(ch1Read).toBeUndefined();
+    env.hooks.skip.active = false;
+  });
+
+  it("reuses a loading backdrop mask target across same-line repaints without detaching the outgoing backdrop", async () => {
+    interface TrackingMaskImg {
+      src: string;
+      crossOrigin: string | null;
+      complete: boolean;
+      naturalWidth: number;
+      naturalHeight: number;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+    }
+    const maskImgs: TrackingMaskImg[] = [];
+    const OrigImage = globalThis.Image;
+    class TrackingImage implements TrackingMaskImg {
+      src = "";
+      crossOrigin: string | null = null;
+      complete = false;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() { maskImgs.push(this); }
+    }
+    vi.stubGlobal("Image", TrackingImage as unknown as typeof Image);
+    vi.stubGlobal("ImageData", class FakeImageData {
+      width: number;
+      height: number;
+      data: Uint8ClampedArray;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+        this.data = new Uint8ClampedArray(w * h * 4);
+      }
+    });
+
+    let resolveGateVoice!: (res: Response) => void;
+    const gateVoiceFetch = new Promise<Response>((r) => { resolveGateVoice = r; });
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "1058",
+        tokens: 2,
+        warnings: [],
+        events: [
+          { t: "narrate", text: "Backdrop A" },
+          { t: "say", speaker: "Kazusa", text: "Backdrop B wipe + slow voice" },
+        ],
+      }],
+      bnr: {
+        "1058": [
+          { ev: 0, layer: "bak", stems: ["000100"], conf: "high" },
+          { ev: 1, layer: "bak", stems: ["000200"], fadeMs: 300, effect: 130, maskMode: 0, conf: "high" },
+        ],
+      },
+      manifest: {
+        images: {
+          "b000100.tga": "bg/b000100.png",
+          "b000200.tga": "bg/b000200.png",
+          "f0002.bmp": "mask/f0002.png",
+        },
+        voices: {
+          "1058_0001": "voice/vpk_gate.vpk#0-16:ogg",
+        },
+      },
+      settings: { voiceVol: 1 },
+      voiceLookup: (_s, ev) => (ev === 1 ? "1058_0001" : null),
+      fetchImpl: async (input) => {
+        const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+        if (url === "assets/voice/vpk_gate.vpk") return gateVoiceFetch;
+        throw new Error(`Unexpected fetch ${url}`);
+      },
+      canvasContextFactory: () => ({
+        setTransform: () => undefined,
+        clearRect: () => undefined,
+        drawImage: () => undefined,
+        getImageData: () => ({ data: new Uint8ClampedArray(640 * 360 * 4).fill(128) }),
+        createImageData: (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: () => undefined,
+      }),
+    });
+    activeCleanup = () => {
+      vi.stubGlobal("Image", OrigImage);
+      env.cleanup();
+    };
+
+    env.render();
+    const bg0 = env.createdImages.find((im) => im.src === "assets/bg/b000100.png")!;
+    bg0.complete = true; bg0.naturalWidth = 1280; bg0.naturalHeight = 720; bg0.onload?.();
+    expect(bg0.dataset.active).toBe("1");
+
+    // Step to ev 1: bg1 finishes loading and starts mask f0002.png (still pending),
+    // while packed voice 1058_0001 is also loading ("Loading voice…").
+    stepForward(env.hooks);
+    expect(env.root.querySelector("#textplate")!.getAttribute("aria-busy")).toBe("true");
+    const bg1 = env.createdImages.find((im) => im.src === "assets/bg/b000200.png")!;
+    bg1.complete = true; bg1.naturalWidth = 1280; bg1.naturalHeight = 720; bg1.onload?.();
+    expect(maskImgs.length).toBe(1);
+    expect(bg0.isConnected).toBe(true);
+
+    // Packed voice resolves and triggers a same-line repaint BEFORE maskImg.onload fires.
+    resolveGateVoice({ ok: true, status: 206, arrayBuffer: async () => new Uint8Array(16).buffer } as Response);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(env.root.querySelector("#textplate")!.getAttribute("aria-busy")).toBeNull();
+
+    // Same-line repaint must preserve outgoing bg0 and keep bg1 waiting on the single pending mask!
+    expect(maskImgs.length).toBe(1);
+    expect(bg0.isConnected).toBe(true);
+    expect(bg1.isConnected).toBe(true);
+    expect(bg1.style.opacity).toBe("0");
+
+    // Now finish loading the mask image -> wipe canvas mounts over outgoing bg0 and settles cleanly.
+    const mImg = maskImgs[0]!;
+    mImg.complete = true; mImg.naturalWidth = 1280; mImg.naturalHeight = 720; mImg.onload?.();
+    const wipeCanvas = env.root.querySelector("#stage > canvas.stage-wipe-canvas")!;
+    expect(wipeCanvas).toBeTruthy();
+    expect(bg0.isConnected).toBe(true);
+    expect(bg1.dataset.active).toBe("1");
+    vi.advanceTimersByTime(320);
+    expect(bg0.isConnected).toBe(false);
+    expect(bg1.style.opacity).toBe("1");
+    expect(bg1.dataset.active).toBe("1");
   });
 });

@@ -1536,7 +1536,16 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   paintPresentation(shell, save, ev);
   fireSe(save, seVol);
   updateAmbient(save, seVol, movieNext, sc?.events);
-  updateExternalVoices(save, voiceVol, movieNext, sc?.events, h.skip.active);
+  const dialogueEvent = ev?.t === "say" || ev?.t === "narrate";
+  const destSameLine = dialogueEvent && lastPainted?.key === `${pos.script}:${pos.event}`;
+  const destWasRead = dialogueEvent
+    ? (destSameLine ? currentWasRead : isRead(save))
+    : false;
+  const effectiveVoiceSkip = dialogueEvent
+    ? skipSuppressesVoice(h.skip.active, h.settings.skipRead, destWasRead)
+    : h.skip.active;
+  if (dialogueEvent) currentWasRead = destWasRead;
+  updateExternalVoices(save, voiceVol, movieNext, sc?.events, effectiveVoiceSkip);
   // Hide-text state survives a re-render (Auto toggle, settings) but never
   // leaks in from another screen with no visible way to undo it.
   shell.classList.toggle("text-hidden", textHidden);
@@ -2650,14 +2659,23 @@ function applyReaderModes(
   reader: HTMLElement,
   modes: ReturnType<typeof resolveModes>,
   animateNovelFade: boolean,
+  hideNovelPlate: boolean,
 ): void {
   currentEro = modes.ero;
   currentDemoMode = !!modes.demo;
   reader.classList.toggle("novel-mode", modes.novel);
   reader.classList.toggle("ero-mode", modes.ero);
   reader.classList.toggle("demo-mode", currentDemoMode);
-  reader.style.setProperty("--novel-fade-ms", animateNovelFade && modes.novelHideMs ? `${modes.novelHideMs}ms` : "0ms");
-  reader.classList.toggle("novel-hidden", modes.novel && !!modes.novelHidden);
+  const backingFadeMs = animateNovelFade && modes.novelHideMs ? `${modes.novelHideMs}ms` : "0ms";
+  // When opening a settled message (`hideNovelPlate=false`) after NB (`novelHidden=true`),
+  // lift `.novel-hidden` immediately so new prose does not fade in using NB's hide duration.
+  const plateFadeMs = (hideNovelPlate || !modes.novelHidden) && animateNovelFade && modes.novelHideMs
+    ? `${modes.novelHideMs}ms`
+    : "0ms";
+  reader.style.setProperty("--novel-fade-ms", plateFadeMs);
+  reader.style.setProperty("--novel-backing-fade-ms", backingFadeMs);
+  reader.classList.toggle("novel-hidden", modes.novel && hideNovelPlate && !!modes.novelHidden);
+  reader.classList.toggle("novel-backing-hidden", modes.novel && !!modes.novelHidden);
 }
 
 function paintPresentation(
@@ -2675,7 +2693,7 @@ function paintPresentation(
   const sameLine = !!prev && prev.script === script && prev.ev === event;
   const forward = isForwardPresentationStep(prev, script, event);
   const modes = resolveModes(recs, event, ranges);
-  applyReaderModes(reader, modes, forward);
+  applyReaderModes(reader, modes, forward, false);
   const stamp = recs ? resolveCalendar(recs, event, ranges) : null;
   if (stamp) {
     const newRecord = !calendarCursor ||
@@ -2826,7 +2844,7 @@ function paintPresentationPhase(
   const event = save.position.event;
   const ranges = activeExecutedRanges(save);
   const modes = resolveModes(recsUpTo as BnrData["recs"][string], event, ranges);
-  applyReaderModes(reader, modes, true);
+  applyReaderModes(reader, modes, true, true);
   if (phaseRecs.some((r) => r.cal !== undefined)) {
     const stamp = resolveCalendar(recsUpTo as BnrData["recs"][string], event, ranges);
     if (stamp) {
@@ -2865,6 +2883,15 @@ function paintPresentationPhase(
 
 type LayerKind = "bg" | "ov";
 const stageEffectCleanups = new Map<LayerKind, () => void>();
+const stageMaskPendingTargets = new Map<LayerKind, HTMLImageElement>();
+const stageMaskReadyCallbacks = new Map<LayerKind, Set<() => void>>();
+
+function flushMaskReadyCallbacks(kind: LayerKind): void {
+  const cbs = stageMaskReadyCallbacks.get(kind);
+  if (!cbs) return;
+  stageMaskReadyCallbacks.delete(kind);
+  for (const cb of cbs) cb();
+}
 
 function cancelLayerEffect(kind: LayerKind): void {
   const clean = stageEffectCleanups.get(kind);
@@ -2872,6 +2899,8 @@ function cancelLayerEffect(kind: LayerKind): void {
     stageEffectCleanups.delete(kind);
     clean();
   }
+  stageMaskPendingTargets.delete(kind);
+  flushMaskReadyCallbacks(kind);
 }
 
 function cancelAllLayerEffects(): void {
@@ -2986,6 +3015,11 @@ function finishLayerReveal(
   const maskSpec = duration > 0 && effect !== undefined ? decodeMaskEffect(effect, maskMode ?? 0) : null;
   const maskUrl = maskSpec ? imageUrl(maskSpec.maskFile, chapter) : null;
 
+  const notifyLayerReady = () => {
+    notifyReady();
+    flushMaskReadyCallbacks(kind);
+  };
+
   const fallbackCrossfade = () => {
     cancelLayerEffect(kind);
     if (active && active.isConnected && active !== next) {
@@ -3013,7 +3047,7 @@ function finishLayerReveal(
       });
     }
     clearBusy();
-    notifyReady();
+    notifyLayerReady();
   };
 
   if (zoomSlide && effect !== undefined && typeof window !== "undefined") {
@@ -3098,13 +3132,17 @@ function finishLayerReveal(
       next.style.transitionDuration = "0ms";
       void next.offsetWidth;
       next.style.opacity = "1";
+      if (kind === "bg" && next.isConnected) next.dataset.active = "1";
       if (active && active !== next) {
         cancelLayerRemoval(active);
         active.remove();
       }
+      if (stageMaskPendingTargets.get(kind) === next) stageMaskPendingTargets.delete(kind);
       if (stageEffectCleanups.get(kind) === cleanup) stageEffectCleanups.delete(kind);
+      flushMaskReadyCallbacks(kind);
     };
     stageEffectCleanups.set(kind, cleanup);
+    stageMaskPendingTargets.set(kind, next);
     const startMaskLoop = () => {
       if (cancelled || maskStarted) return;
       maskStarted = true;
@@ -3116,6 +3154,7 @@ function finishLayerReveal(
       }
       const buf = readMaskLuminance(maskImg, next, stageImageTransforms.get(next));
       if (!buf) {
+        if (stageMaskPendingTargets.get(kind) === next) stageMaskPendingTargets.delete(kind);
         if (stageEffectCleanups.get(kind) === cleanup) stageEffectCleanups.delete(kind);
         cancelled = true;
         fallbackCrossfade();
@@ -3132,11 +3171,13 @@ function finishLayerReveal(
       const outCtx = wipeCanvas.getContext("2d");
       if (!outCtx || typeof ImageData === "undefined") {
         wipeCanvas.remove();
+        if (stageMaskPendingTargets.get(kind) === next) stageMaskPendingTargets.delete(kind);
         if (stageEffectCleanups.get(kind) === cleanup) stageEffectCleanups.delete(kind);
         cancelled = true;
         fallbackCrossfade();
         return;
       }
+      if (stageMaskPendingTargets.get(kind) === next) stageMaskPendingTargets.delete(kind);
       if (kind === "bg") next.dataset.active = "1";
       next.style.opacity = "0";
       if (active && active !== next) {
@@ -3185,7 +3226,7 @@ function finishLayerReveal(
         else renderProgress(p);
       }, SCENE_FRAME_MS);
       clearBusy();
-      notifyReady();
+      notifyLayerReady();
     };
     maskImg.onload = startMaskLoop;
     maskImg.onerror = () => {
@@ -3193,6 +3234,7 @@ function finishLayerReveal(
       maskStarted = true;
       maskImg.onload = null;
       maskImg.onerror = null;
+      if (stageMaskPendingTargets.get(kind) === next) stageMaskPendingTargets.delete(kind);
       if (stageEffectCleanups.get(kind) === cleanup) stageEffectCleanups.delete(kind);
       cancelled = true;
       fallbackCrossfade();
@@ -3253,6 +3295,21 @@ function paintBackdrop(
     setStageImageTransform(active, st.bgTransform);
     if (active.complete && active.naturalWidth > 0) setStageBusy(stage, false);
     onReady?.();
+    return;
+  }
+  const pendingMask = duration > 0 ? stageMaskPendingTargets.get("bg") : undefined;
+  if (pendingMask && pendingMask.isConnected && pendingMask.dataset.cur === st.url) {
+    pendingMask.dataset.chroma = String(st.backgroundChroma ?? DEFAULT_CHROMA);
+    pendingMask.dataset.cueEv = String(st.cueEv ?? "");
+    setStageImageTransform(pendingMask, st.bgTransform);
+    if (onReady) {
+      let cbs = stageMaskReadyCallbacks.get("bg");
+      if (!cbs) {
+        cbs = new Set();
+        stageMaskReadyCallbacks.set("bg", cbs);
+      }
+      cbs.add(onReady);
+    }
     return;
   }
   cancelLayerEffect("bg");
@@ -4825,11 +4882,28 @@ function updateExternalVoices(
     if (!url) continue;
     const cur = extVoiceEls.get(ch)?.dataset.cur;
     const pending = pendingVoiceGains.get(ch);
+    const desiredGain = clamp01(cue.vol / 255);
     if (pending) {
-      if (pending.url === url) continue;
+      if (pending.url === url) {
+        const matchesRamp = pending.fadeMs > 0 && Math.abs(pending.target - desiredGain) <= 1e-4;
+        const matchesSteady = pending.fadeMs === 0 &&
+          Math.abs(pending.from - desiredGain) <= 1e-4 &&
+          Math.abs(pending.target - desiredGain) <= 1e-4;
+        if (!matchesRamp && !matchesSteady) {
+          setVoiceChannelGain(ch, cue.vol, 0);
+        }
+        continue;
+      }
       // Invalidate stale in-flight packed loop when the desired loop changes (NM3).
       stopVoiceChannel(ch);
     } else if (cur === url) {
+      const a = voiceElementForChannel(ch, false);
+      if (a && !voiceStopping.has(ch) && !audioRampTargets(a, desiredGain)) {
+        const curGain = Number(a.dataset.vol ?? "1");
+        if (a.dataset.fadeTarget !== undefined || Math.abs(curGain - desiredGain) > 1e-4) {
+          setVoiceChannelGain(ch, cue.vol, 0);
+        }
+      }
       continue;
     }
     playExternalVoiceCue(cue, false);
@@ -5444,6 +5518,24 @@ function stopSettledTransitionAudio(
   for (const ch of voicesToStop) stopVoiceChannel(ch);
   for (const ch of tr.startedVoiceOneShots) {
     if (remaining.length > 1) stopVoiceChannel(ch);
+  }
+  const settledVxv = new Map<number, number>();
+  const replacedLoopChs = new Set<number>();
+  for (let idx = 0; idx < remaining.length; idx++) {
+    for (const r of remaining[idx]!.recs) {
+      if (r.vs) {
+        settledVxv.delete(r.vs.ch);
+      } else if (r.vx) {
+        settledVxv.delete(r.vx.ch);
+        if (r.vx.loop && idx > 0) replacedLoopChs.add(r.vx.ch);
+        else replacedLoopChs.delete(r.vx.ch);
+      } else if (r.vxv && !voicesToStop.has(r.vxv.ch) && !replacedLoopChs.has(r.vxv.ch)) {
+        settledVxv.set(r.vxv.ch, r.vxv.vol);
+      }
+    }
+  }
+  for (const [ch, vol] of settledVxv) {
+    setVoiceChannelGain(ch, vol, 0);
   }
 }
 
