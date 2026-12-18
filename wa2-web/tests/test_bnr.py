@@ -1411,9 +1411,8 @@ def test_same_txt_flags_only_byte_identical_splits():
 
 
 def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):
-    # Drive decode_bnr.main() so the guard's call site is covered, not just
-    # the helper: a duplicate split must contribute nothing, a real one must
-    # contribute its records.
+    # Both CLI outputs must skip the duplicate and carry the real split.
+    import build_bgm
     import decode_bnr
     dup_txt = b",B990000.tga,,bak,Kazusa"
     # base carries its own BGM cue; the split carries a second one, so a
@@ -1423,14 +1422,25 @@ def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):
         + stmt([3, 0, 4, 131]))
     split_bnr = lscr_payload(
         stmt(pushes(46, -2, 1, 255) + [4, 158])
-        + stmt([3, 0, 4, 131]))
+        + stmt(pushes(128, 30) + [4, 161])
+        + stmt(pushes(60) + [4, 159])
+        + stmt([3, 2, 4, 131]))
+    label_only = lscr_payload(stmt([3, 0, 4, 131]))
     en = _kcap({
         "3901.bnr": base_bnr, "3901.txt": dup_txt,
         "3901_2.bnr": split_bnr, "3901_2.txt": dup_txt,     # duplicate
         "2504.bnr": base_bnr, "2504.txt": b",base",
         "2504_2.bnr": split_bnr, "2504_2.txt": b",shorter",  # real split
+        "2504_3.bnr": split_bnr, "2504_3.txt": b",standalone",
+        "2505.bnr": label_only, "2505.txt": b",base",
+        "2505_2.bnr": split_bnr, "2505_2.txt": b",shorter",
     })
-    jp = _kcap({"3901.txt": b",One.", "2504.txt": b",One."})
+    jp = _kcap({
+        "3901.txt": b",One.,Two.",
+        "2504.txt": b",One.,Two.",
+        "2504_3.txt": b",One.,Two.",
+        "2505.txt": b",One.,Two.",
+    })
     en_pak = tmp_path / "en.pak"
     en_pak.write_bytes(en)
     jp_pak = tmp_path / "jp.pak"
@@ -1452,6 +1462,28 @@ def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):
     # real split: both the base's and the split's cue reach the base
     tracks = [r["bgm"].get("track") for r in recs["2504"] if "bgm" in r]
     assert sorted(t for t in tracks if t) == [7, 46], recs["2504"]
+
+    bgm_out = tmp_path / "bgm.json"
+    monkeypatch.setattr(sys, "argv",
+                        ["build_bgm.py", str(en_pak), str(bgm_out),
+                         "--jp", str(jp_pak)])
+    build_bgm.main()
+    cues = json.loads(bgm_out.read_text("utf-8"))["cues"]
+    assert cues["3901"] == [{"ev": 0, "track": 7, "fade": -2}]
+    assert cues["2504"] == [
+        {"ev": 0, "track": 7, "fade": -2},
+        {"ev": 1, "track": 46, "fade": -2},
+        {"ev": 1, "vol": 128, "fade": 30, "fadeMs": 500},
+        {"ev": 1, "stop": True, "fade": 60, "fadeMs": 1000},
+    ]
+    assert cues["2504"] == [
+        {"ev": r["ev"], **r["bgm"]} for r in recs["2504"] if "bgm" in r
+    ]
+    assert cues["2504_3"] == cues["2504"][1:]
+    assert cues["2505"] == cues["2504"][1:]
+    assert cues["2505"] == [
+        {"ev": r["ev"], **r["bgm"]} for r in recs["2505"] if "bgm" in r
+    ]
 
 
 @pytest.mark.skipif(
@@ -1493,11 +1525,8 @@ def test_split_windows_are_disjoint_from_base_corpus():
             payload, _ = decode_bnr.load_bnr(en, split)
             extra = decode_bnr.split_records(
                 payload, bnr_anchor.jp_spine_events(txt), base)
-            # `main()` only merges a split when its base decoded to records;
-            # match that criterion or a split whose base is empty would be
-            # counted here while never being merged in a real build.
             base_rows = decode_bnr.decode_script(en, base)
-            if not extra or not base_rows:
+            if not extra:
                 continue
             lo = min(r["ev"] for r in extra)
             hi = max(r["ev"] for r in extra)

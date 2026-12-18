@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BgmData, BnrRec, SaveData, Scenario } from "../engine/types";
+import type { BgmData, BnrData, BnrRec, SaveData, Scenario } from "../engine/types";
 import { clearAudioPackCache, loadManifest } from "../engine/assets";
 import { Router } from "../engine/router";
 import { newSave } from "../engine/save";
@@ -827,6 +829,49 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     activeCleanup?.();
     activeCleanup = null;
   });
+
+  const corpus = process.env.WA2_DATA_DIR;
+  it.runIf(!!corpus).each(["forward", "save load", "skip"] as const)(
+    "plays the split BGM at 2504:731 after %s",
+    async (path) => {
+      const readData = (file: string) => JSON.parse(readFileSync(join(corpus!, file), "utf8"));
+      const scenario: Scenario = readData("scripts/2504.json");
+      const bnr: BnrData = readData("bnr.json");
+      const bgm: BgmData = readData("bgm.json");
+      const env = await setupReaderEnv({
+        scenarios: [scenario],
+        bnr: bnr.recs,
+        bgm: bgm.cues,
+        manifest: { bgm: {
+          "BGM_046_A.ogg": "bgm/BGM_046_A.ogg",
+          "BGM_046_B.ogg": "bgm/BGM_046_B.ogg",
+        } },
+        start: { script: "2504", event: path === "save load" ? 731 : 729 },
+      });
+      activeCleanup = env.cleanup;
+      const intro = "assets/bgm/BGM_046_A.ogg";
+      // Saves made while the split was silent can carry an explicit stop.
+      if (path === "save load") env.save.bgm = null;
+      env.render();
+      if (path !== "save load") {
+        expect(env.bgmAudio.src).toBe("");
+        if (path === "skip") env.hooks.skip.active = true;
+        stepForward(env.hooks);
+        expect(env.save.position.event).toBe(731);
+        expect(env.bgmAudio.src).toBe(intro);
+        env.hooks.skip.active = false;
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+      expect(env.bgmAudio.src).toBe(intro);
+      expect(env.bgmAudio.dataset.loopUrl).toBe("assets/bgm/BGM_046_B.ogg");
+      expect(env.save.bgm?.track).toBe(46);
+      env.render();
+      expect(env.bgmAudio.src).toBe(intro);
+      env.save.position.event = 729;
+      env.render();
+      expect(env.bgmAudio.src).toBe("");
+    },
+  );
 
   it("executes same-phase play + WaitSE (1002:678) including packed .vpk URLs before revealing dialogue", async () => {
     let resolveVpk!: (res: Response) => void;

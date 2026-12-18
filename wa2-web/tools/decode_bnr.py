@@ -56,7 +56,7 @@ import math
 import os
 import struct
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1106,6 +1106,28 @@ def _same_txt(
     return split_txt == base_txt
 
 
+def iter_decoded_splits(
+    src: dict[str, bytes], jp_data: bytes,
+) -> Iterator[tuple[str, str, list[dict]]]:
+    """Yield each split's records on the shared base event timeline."""
+    jp_names = {e.name for e in kcap.read_index(jp_data) if not e.is_folder}
+    for split in sorted(src):
+        base, sep, _suffix = split.rpartition("_")
+        # A standalone JP script owns its own timeline. A byte-identical EN
+        # text copy, such as 3901_2, contributes no new records to its base.
+        if not sep or base not in src or split + ".txt" in jp_names:
+            continue
+        txt = load_txt(jp_data, base)
+        if txt is None or _same_txt(src, base, split):
+            continue
+        payload, _ = load_bnr(src[split], split)
+        events = bnr_anchor.jp_spine_events(txt)
+        if events and bnr_anchor.has_sync(payload):
+            rows = split_records(payload, events, base)
+            if rows:
+                yield split, base, rows
+
+
 def decode_statements(
     payload: bytes,
     anchors: list[int] | None,
@@ -1430,49 +1452,11 @@ def main() -> None:
         rows = decode_script(src[script], script)
         if rows:
             recs[script] = rows
-    # MAO `_N` splits carry the segment timeline (CGs, BGM/SE, waits, mode
-    # toggles) for a few scripts (e.g. 2504_2 -> 2504). Their (3,X) labels
-    # are JP token coordinates, so map them through the base JP spine and
-    # merge the whole record stream; the split is never played on its own
-    # (it has no IR of its own), so anything left out is lost outright.
     if JPGAME is not None:
-        jp_entries = {x.name: x for x in kcap.read_index(JPGAME)
-                      if not x.is_folder}
-        for split in sorted(recs):
-            if "_" not in split:
-                continue
-            # Standalone JP scripts (e.g. 1008_020..1012_030, 3014_2/_3) exist
-            # in script.pak and own their own timelines; only true MAO-only `_N`
-            # splits (absent from JP script.pak) should merge into their base.
-            if (split + ".txt") in jp_entries:
-                continue
-            base = split.rsplit("_", 1)[0]
-            if base not in recs:
-                continue
-            e = jp_entries.get(base + ".txt")
-            if e is None:
-                continue
-            try:
-                txt = JPGAME[e.offset:e.offset + e.length]
-                if e.is_compressed:
-                    orig, lz = lzss.split_datahdr(txt)
-                    txt = lzss.decompress(lz, orig)
-                base_events = bnr_anchor.jp_spine_events(txt)
-                payload, _ = load_bnr(src[split], split)
-            except KeyError:
-                continue
-            # A split whose .txt is byte-identical to its base is a duplicate
-            # copy, not a continuation (3901_2 == 3901): its records are
-            # already in the base stream, and merging would double every
-            # wait on the same events.
-            if _same_txt(src, base, split):
-                continue
-            extra = split_records(payload, base_events, base)
-            if extra:
-                merged = sorted(recs[base] + extra, key=lambda r: r["ev"])
-                recs[base] = dedupe_recs(merged)
-                print(f"bnr: merged {len(extra)} recs "
-                      f"from {split} into {base}")
+        for split, base, extra in iter_decoded_splits(src, JPGAME):
+            merged = sorted(recs.get(base, []) + extra, key=lambda r: r["ev"])
+            recs[base] = dedupe_recs(merged)
+            print(f"bnr: merged {len(extra)} recs from {split} into {base}")
     n_high = sum(1 for v in recs.values() for r in v if r["conf"] == "high")
     n_hyp = sum(1 for v in recs.values() for r in v if r["conf"] != "high")
     flat = [r for v in recs.values() for r in v]

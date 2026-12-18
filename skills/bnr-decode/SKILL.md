@@ -62,3 +62,5 @@ Full table + evidence: `wa2-web/docs/PARSING.md`. Open parity items:
   is disjoint from the base's (verified: zero base records inside it across all
   23 merged splits), so nothing is duplicated. Skip a split whose `.txt` is
   byte-identical to its base (`3901_2`) — that is a copy, not a continuation.
+  `build_bgm.py` uses `iter_decoded_splits` too, projecting high-confidence
+  music cues in statement order for settled renders, seeks, and save loads.

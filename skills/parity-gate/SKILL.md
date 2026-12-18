@@ -100,10 +100,11 @@ that iterates `.bnr` scripts, check:
   `3901.txt` — a copy, not a continuation. `_same_txt` rejects it in both
   builders; merging it doubles every wait on the same events.
 - [ ] **Spot-check a real split segment end to end.** For `2504`, the base stops BGM
-  at ev 727 and the split owns `BGM_046` at ev 730; `bnr.json` must carry that
-  play, and `voicemap.json` must resolve the 731..1044 segment.
-- [ ] Corpus pins: `test_2504_split_merge_scores_the_h_scene_corpus`,
-  `test_2504_split_voice_covers_h_scene_segment_corpus`,
-  `test_split_records_carry_bgm_and_ambience_into_base`.
+  at ev 727 and the split owns `BGM_046` at ev 730. Check the play in both
+  `bnr.json` and `bgm.json`, plus `voicemap.json` for the 731..1044 segment.
+  The fake-clock corpus tests cover forward settlement, Skip, and save loads.
+- [ ] Corpus pins: `test_2504_split_merge_scores_the_split_segment_corpus`,
+  `test_2504_split_voice_covers_split_segment_corpus`, and the reader's
+  `plays the split BGM at 2504:731` cases in `transition.test.ts`.
 - [ ] Decoder/parser changes do not reach live users until `data/bundle.json`
   is rebuilt and uploaded to R2 (`r2-deploy` skill).

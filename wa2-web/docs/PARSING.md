@@ -276,6 +276,13 @@ mode toggles and VFX. 2504's `v204900`/`v205000`/`v205001` CGs land
 at ev 730/886/973; the player's CFG executed-range filter keeps CGs from
 unchosen branches off-stage.
 
+`build_bgm.py` projects the same high-confidence split music records into
+the base script's `bgm.json` cues in statement order. The reader uses that
+lookup after transition settlement and when loading or seeking. For `2504`,
+both timelines place `BGM_046` at ev 730, after the base's stop at ev 727.
+The reader corpus test checks forward playback, Skip, and a fresh load at
+ev 731.
+
 Two invariants, both pinned by tests:
 
 - **The split's segment is disjoint from the base's.** Across all 23 merged
