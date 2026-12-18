@@ -105,6 +105,9 @@ that iterates `.bnr` scripts, check:
   The fake-clock corpus tests cover forward settlement, Skip, and save loads.
 - [ ] Corpus pins: `test_2504_split_merge_scores_the_split_segment_corpus`,
   `test_2504_split_voice_covers_split_segment_corpus`, and the reader's
-  `plays the split BGM at 2504:731` cases in `transition.test.ts`.
+  split cases in `transition.test.ts` for BGM and delayed CG loading
+  (`2504:731`), sprite fade settlement (`3906:773`), ambient volume and stop
+  fades (`2031:1793` and `3904:322–326`), and packed WaitSE completion or
+  cancellation (`1006:1389`).
 - [ ] Decoder/parser changes do not reach live users until `data/bundle.json`
   is rebuilt and uploaded to R2 (`r2-deploy` skill).

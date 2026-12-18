@@ -281,7 +281,10 @@ the base script's `bgm.json` cues in statement order. The reader uses that
 lookup after transition settlement and when loading or seeking. For `2504`,
 both timelines place `BGM_046` at ev 730, after the base's stop at ev 727.
 The reader corpus test checks forward playback, Skip, and a fresh load at
-ev 731.
+ev 731, plus the image-load and error paths before the fade and wait. Other
+reader corpus cases check the mid-fade click at `3906:773`, ambient volume
+and stop fades at `2031:1793` and `3904:322–326`, and packed WaitSE completion
+or cancellation at `1006:1389`.
 
 Two invariants, both pinned by tests:
 

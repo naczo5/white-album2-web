@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BgmData, BnrData, BnrRec, SaveData, Scenario } from "../engine/types";
 import { clearAudioPackCache, loadManifest } from "../engine/assets";
 import { Router } from "../engine/router";
-import { newSave } from "../engine/save";
+import { newSave, readQuicksave, writeQuicksave } from "../engine/save";
 
 const openedMovies: {
   id: string;
@@ -54,6 +54,7 @@ import {
   renderReader,
   resetAudioCursors,
   resetPaintState,
+  resetSkip,
   resumeAudio,
   setBgmLookup,
   setBnrLookup,
@@ -336,6 +337,11 @@ class FakeStyle {
     this.props.delete(k);
     delete this[k];
   }
+  clone(): FakeStyle {
+    const clone = Object.assign(new FakeStyle(), this);
+    clone.props = new Map(this.props);
+    return clone;
+  }
 }
 
 class FakeElement {
@@ -423,6 +429,17 @@ class FakeElement {
   removeAttribute(k: string): void {
     this.attrs.delete(k);
     if (k === "src") this._src = "";
+    if (k.startsWith("data-")) {
+      const prop = k.slice(5).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+      delete this.dataset[prop];
+    }
+  }
+  cloneNode(): FakeElement {
+    const clone = new FakeElement(this.tagName, this.id, this.className);
+    clone.attrs = new Map(this.attrs);
+    clone.dataset = { ...this.dataset };
+    clone.style = this.style.clone();
+    return clone;
   }
   appendChild(child: FakeElement): FakeElement {
     child.remove();
@@ -512,7 +529,7 @@ class FakeElement {
 
   querySelectorAll(selector: string): FakeElement[] {
     const out: FakeElement[] = [];
-    for (const rawPart of selector.split(",")) {
+    for (const rawPart of selector.split(/,(?![^()]*\))/)) {
       const part = rawPart.trim();
       if (part.startsWith(":scope >")) {
         const sub = part.slice(":scope >".length).trim();
@@ -578,10 +595,12 @@ function buildReaderRoot(): FakeElement {
   const skipBtn = new FakeElement("button"); skipBtn.setAttribute("data-act", "skip");
   const hideBtn = new FakeElement("button"); hideBtn.setAttribute("data-act", "hide");
   const fsBtn = new FakeElement("button"); fsBtn.setAttribute("data-act", "fullscreen");
+  const loadBtn = new FakeElement("button"); loadBtn.setAttribute("data-quick", "load");
   btns.appendChild(autoBtn);
   btns.appendChild(skipBtn);
   btns.appendChild(hideBtn);
   btns.appendChild(fsBtn);
+  btns.appendChild(loadBtn);
   top.appendChild(where);
   top.appendChild(btns);
   const bottom = new FakeElement("div", "", "reader-bottom");
@@ -711,6 +730,7 @@ async function setupReaderEnv(opts: {
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
     matchMedia: vi.fn(() => ({ matches: false })),
+    getComputedStyle: (el: FakeElement) => ({ opacity: el.style.opacity || "1" }),
     localStorage: fakeStorage,
   };
 
@@ -831,22 +851,23 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
   });
 
   const corpus = process.env.WA2_DATA_DIR;
+  const readCorpus = <T>(file: string): T => JSON.parse(readFileSync(join(corpus!, file), "utf8"));
+  let corpusBnr: BnrData | undefined;
+  const splitScene = (script: string, event: number) => ({
+    scenarios: [readCorpus<Scenario>(`scripts/${script}.json`)],
+    bnr: (corpusBnr ??= readCorpus<BnrData>("bnr.json")).recs,
+    start: { script, event },
+  });
   it.runIf(!!corpus).each(["forward", "save load", "skip"] as const)(
     "plays the split BGM at 2504:731 after %s",
     async (path) => {
-      const readData = (file: string) => JSON.parse(readFileSync(join(corpus!, file), "utf8"));
-      const scenario: Scenario = readData("scripts/2504.json");
-      const bnr: BnrData = readData("bnr.json");
-      const bgm: BgmData = readData("bgm.json");
       const env = await setupReaderEnv({
-        scenarios: [scenario],
-        bnr: bnr.recs,
-        bgm: bgm.cues,
+        ...splitScene("2504", path === "save load" ? 731 : 729),
+        bgm: readCorpus<BgmData>("bgm.json").cues,
         manifest: { bgm: {
           "BGM_046_A.ogg": "bgm/BGM_046_A.ogg",
           "BGM_046_B.ogg": "bgm/BGM_046_B.ogg",
         } },
-        start: { script: "2504", event: path === "save load" ? 731 : 729 },
       });
       activeCleanup = env.cleanup;
       const intro = "assets/bgm/BGM_046_A.ogg";
@@ -870,6 +891,234 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
       env.save.position.event = 729;
       env.render();
       expect(env.bgmAudio.src).toBe("");
+    },
+  );
+
+  it.runIf(!!corpus).each(["load", "error"] as const)(
+    "holds the split CG fade and wait at 2504:731 until image %s",
+    async (result) => {
+      const env = await setupReaderEnv({
+        ...splitScene("2504", 729),
+        manifest: { images: { "v204900.tga": "cg/v204900.webp" } },
+      });
+      activeCleanup = env.cleanup;
+      env.render();
+      const plate = env.root.querySelector("#textplate")!;
+      stepForward(env.hooks);
+      expect(env.save.position.event).toBe(731);
+      const cg = env.createdImages.find((img) => img.src === "assets/cg/v204900.webp");
+      expect(cg?.onload).toBeTypeOf("function");
+      vi.advanceTimersByTime(2500);
+      expect(plate.classList.contains("transition-hidden")).toBe(true);
+
+      if (result === "load") {
+        cg!.complete = true;
+        cg!.naturalWidth = 1280;
+        cg!.naturalHeight = 720;
+        cg!.onload?.();
+      } else {
+        cg!.onerror?.();
+        expect(cg!.isConnected).toBe(false);
+      }
+      // The 1500 ms fade and 30-tick wait run after image readiness.
+      vi.advanceTimersByTime(1999);
+      expect(plate.classList.contains("transition-hidden")).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(plate.classList.contains("transition-hidden")).toBe(false);
+      expect(env.save.position.event).toBe(731);
+    },
+  );
+
+  it.runIf(!!corpus)("settles split sprite fades and waits on click at 3906:773", async () => {
+    // At ev 772, the split hides slot 19 over 15 ticks, waits 20 ticks,
+    // then changes slot 10 and waits another 120 ticks before dialogue.
+    const env = await setupReaderEnv({
+      ...splitScene("3906", 771),
+      manifest: { images: {
+        "tak026109.tga": "char/tak026109.webp",
+        "tak026107.tga": "char/tak026107.webp",
+        "tom031012.tga": "char/tom031012.webp",
+      } },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+    const stage = env.root.querySelector("#stage")!;
+    const plate = env.root.querySelector("#textplate")!;
+    const sprite = (id: number) => stage.querySelector(`:scope > img.stage-spr[data-id="${id}"]`);
+    expect(sprite(19)?.getAttribute("src")).toBe("assets/char/tom031012.webp");
+    expect(sprite(10)?.getAttribute("src")).toBe("assets/char/tak026109.webp");
+
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(773);
+    const outgoing = stage.querySelector(":scope > img.stage-spr-outgoing");
+    expect(outgoing?.getAttribute("src")).toBe("assets/char/tom031012.webp");
+    expect(outgoing?.style.transition).toBe("opacity 250ms ease");
+    expect(sprite(19)).toBeNull();
+    expect(sprite(10)?.getAttribute("src")).toBe("assets/char/tak026109.webp");
+    vi.advanceTimersByTime(100);
+    expect(plate.classList.contains("transition-hidden")).toBe(true);
+    expect(outgoing?.isConnected).toBe(true);
+
+    env.root.dispatch("click", { target: stage });
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(outgoing?.isConnected).toBe(false);
+    expect(sprite(10)?.getAttribute("src")).toBe("assets/char/tak026107.webp");
+    vi.advanceTimersByTime(2500);
+    expect(env.save.position.event).toBe(773);
+    expect(sprite(19)).toBeNull();
+    expect(sprite(10)?.getAttribute("src")).toBe("assets/char/tak026107.webp");
+
+    env.save.position.event = 771;
+    env.render();
+    expect(sprite(19)?.getAttribute("src")).toBe("assets/char/tom031012.webp");
+    expect(stage.querySelector(":scope > img.stage-spr-outgoing")).toBeNull();
+  });
+
+  it.runIf(!!corpus)("starts, fades out, and restores the split ambient bed at 3904:322–326", async () => {
+    const env = await setupReaderEnv({
+      ...splitScene("3904", 320),
+      manifest: { sfx: { "SE_3002.wav": "sfx/SE_3002.wav" } },
+    });
+    activeCleanup = env.cleanup;
+    const bed = () => env.createdAudios.find((a) => a.src === "assets/sfx/SE_3002.wav");
+    env.render();
+    expect(bed()).toBeUndefined();
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(322);
+    expect(bed()?.loop).toBe(true);
+    expect(bed()?.play).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(500);
+    expect(bed()?.volume).toBeGreaterThan(0);
+    expect(bed()?.volume).toBeLessThan(40 / 255);
+    env.render();
+    expect(bed()?.play).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(3700);
+    expect(bed()?.volume).toBeCloseTo(40 / 255, 3);
+
+    stepForward(env.hooks);
+    stepForward(env.hooks);
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(326);
+    const fading = bed();
+    expect(fading?.dataset.stopAfterFade).toBe("1");
+    vi.advanceTimersByTime(1000);
+    expect(fading?.volume).toBeGreaterThan(0);
+    expect(fading?.volume).toBeLessThan(40 / 255);
+    env.render();
+    vi.advanceTimersByTime(1050);
+    expect(fading?.paused).toBe(true);
+    expect(bed()).toBeUndefined();
+
+    env.save.position.event = 322;
+    env.render();
+    expect(bed()?.volume).toBeCloseTo(40 / 255, 3);
+    env.save.position.event = 320;
+    env.render();
+    vi.advanceTimersByTime(2100);
+    expect(bed()).toBeUndefined();
+  });
+
+  it.runIf(!!corpus)("preserves the split ambient volume ramp on a same-line render at 2031:1793", async () => {
+    const env = await setupReaderEnv({
+      ...splitScene("2031", 1791),
+      manifest: { sfx: { "SE_8429.wav": "sfx/SE_8429.wav" } },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+    const bed = env.createdAudios.find((a) => a.src === "assets/sfx/SE_8429.wav");
+    expect(bed?.volume).toBeCloseTo(70 / 255, 3);
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(1793);
+    vi.advanceTimersByTime(1500);
+    expect(bed!.volume).toBeCloseTo(45 / 255, 2);
+    const midway = bed!.volume;
+    env.render();
+    expect(bed!.volume).toBe(midway);
+    vi.advanceTimersByTime(1550);
+    expect(bed!.volume).toBeCloseTo(20 / 255, 3);
+    expect(bed!.play).toHaveBeenCalledTimes(1);
+  });
+
+  it.runIf(!!corpus).each(["finish", "click", "skip", "menu", "quick load"] as const)(
+    "handles packed split ambience and WaitSE at 1006:1389 on %s",
+    async (action) => {
+      let resolveAudio!: (response: Response) => void;
+      const packed = new Promise<Response>((resolve) => { resolveAudio = resolve; });
+      const fetchImpl = vi.fn(() => packed);
+      const env = await setupReaderEnv({
+        ...splitScene("1006", 1387),
+        manifest: { sfx: { "ic-SE_1001.WAV": "sfx/ic.vpk#0-8:wav" } },
+        fetchImpl,
+      });
+      activeCleanup = env.cleanup;
+      // Exercise the reader's Q.Load control with the real storage round-trip
+      // and the same reader resets used by main's save-load path.
+      if (action === "quick load") {
+        expect(writeQuicksave(localStorage, newSave("loaded", { script: "1006", event: 1391 }))).toBe(true);
+        env.hooks.quickLoad = () => {
+          env.hooks.save = readQuicksave(localStorage)!;
+          resetSkip();
+          resetPaintState();
+          resetAudioCursors();
+          env.render();
+        };
+      }
+
+      env.render();
+      const plate = env.root.querySelector("#textplate")!;
+      const stage = env.root.querySelector("#stage")!;
+      stepForward(env.hooks);
+      expect(env.save.position.event).toBe(1389);
+      await vi.advanceTimersByTimeAsync(1050);
+      expect(plate.classList.contains("transition-hidden")).toBe(true);
+      expect(isAmbChannelActive(0)).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledWith("assets/sfx/ic.vpk", expect.objectContaining({
+        headers: { Range: "bytes=0-7" },
+      }));
+
+      if (action === "finish") {
+        env.hooks.settings.autoDelay = 100;
+        env.render();
+        env.root.querySelector('[data-act="hide"]')!.dispatch("click");
+        env.root.dispatch("click", { target: stage });
+        vi.advanceTimersByTime(150);
+        expect(env.save.position.event).toBe(1389);
+        expect(plate.classList.contains("transition-hidden")).toBe(true);
+      } else if (action === "click") {
+        env.root.dispatch("click", { target: stage });
+      } else if (action === "skip") {
+        setSkipping(true);
+        setSkipping(false);
+      } else if (action === "menu") {
+        pauseReader();
+        setReaderLive(false);
+      } else {
+        env.root.querySelector('[data-quick="load"]')!.dispatch("click");
+      }
+
+      resolveAudio({ status: 206, arrayBuffer: async () => new Uint8Array(8).buffer } as Response);
+      await vi.advanceTimersByTimeAsync(0);
+      if (action === "menu") {
+        expect(isAmbChannelActive(0)).toBe(false);
+        expect(env.createdAudios.some((a) => a.src.startsWith("blob:"))).toBe(false);
+        setReaderLive(true);
+        env.render();
+      }
+      if (action === "finish") {
+        const oneShot = env.createdAudios.find((a) => a.src.startsWith("blob:"));
+        expect(oneShot?.play).toHaveBeenCalledTimes(1);
+        expect(plate.classList.contains("transition-hidden")).toBe(true);
+        oneShot!.onended?.();
+        expect(plate.classList.contains("transition-hidden")).toBe(false);
+        vi.advanceTimersByTime(110);
+        expect(env.save.position.event).toBe(1391);
+      } else {
+        await vi.advanceTimersByTimeAsync(12_100);
+        expect(env.createdAudios.some((a) => a.src.startsWith("blob:"))).toBe(false);
+        expect(plate.classList.contains("transition-hidden")).toBe(false);
+        expect(env.hooks.save.position.event).toBe(action === "quick load" ? 1391 : 1389);
+      }
+      expect(isAmbChannelActive(0)).toBe(false);
     },
   );
 
