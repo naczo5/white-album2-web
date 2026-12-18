@@ -1410,6 +1410,65 @@ def test_same_txt_flags_only_byte_identical_splits():
                      "a", "b") is False
 
 
+@pytest.mark.parametrize("native_tod", [None, 3])
+def test_split_uses_prior_time_mode_and_honors_its_own_override(native_tod):
+    from decode_bnr import iter_decoded_splits
+
+    def base_bnr(tod):
+        return lscr_payload(
+            stmt(pushes(tod) + [4, 170])
+            + stmt([3, 1, 4, 131])
+            + stmt(pushes(1) + [4, 170])  # Same event as the split's first backdrop.
+            + stmt([3, 2, 4, 131])
+        )
+
+    backdrop = stmt(pushes(1, 1033, 0, 30, 0, 0, 0) + [4, 146])
+    en = _kcap({
+        "2504.bnr": base_bnr(2),
+        "2504_2.bnr": lscr_payload(
+            backdrop + stmt([3, 2, 4, 131])
+            + stmt(pushes(0) + [4, 170]) + backdrop + stmt([3, 3, 4, 131])
+        ),
+    })
+    jp_entries = {"2504.txt": b",One.,Two.,Three."}
+    if native_tod is not None:
+        jp_entries["2504.bnr"] = base_bnr(native_tod)
+    [(_, _, rows)] = list(iter_decoded_splits({"2504": en, "2504_2": en}, _kcap(jp_entries)))
+    assert [(r["ev"], r["stems"]) for r in rows if r.get("layer") == "bak"] == [
+        (1, [f"10330{native_tod if native_tod is not None else 2}"]),
+        (2, ["103300"]),
+    ]
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_split_backdrops_match_unsplit_jp_corpus(monkeypatch):
+    from pathlib import Path
+    import decode_bnr
+    import kcap
+
+    jp = Path(SCRIPT_PAK).read_bytes()
+    en = Path(os.environ["WA2_EN_PAK"]).read_bytes()
+    sources = {e.name[:-4]: en for e in kcap.read_index(en)
+               if not e.is_folder and e.name.endswith(".bnr")}
+    monkeypatch.setattr(decode_bnr, "JPGAME", jp)
+    expected = {}
+    checked = 0
+    for split, base, rows in decode_bnr.iter_decoded_splits(sources, jp):
+        backdrops = [r for r in rows if r.get("layer") == "bak" and r.get("stems")]
+        if not backdrops:
+            continue
+        if base not in expected:
+            expected[base] = {(r["ev"], tuple(r["stems"]))
+                              for r in decode_bnr.decode_script(jp, base)
+                              if r.get("layer") == "bak" and r.get("stems")}
+        for r in backdrops:
+            assert (r["ev"], tuple(r["stems"])) in expected[base], (split, r)
+            checked += 1
+    assert checked == 49
+
+
 def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):
     # Both CLI outputs must skip the duplicate and carry the real split.
     import build_bgm

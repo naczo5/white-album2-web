@@ -108,6 +108,8 @@ that iterates `.bnr` scripts, check:
   split cases in `transition.test.ts` for BGM and delayed CG loading
   (`2504:731`), sprite fade settlement (`3906:773`), ambient volume and stop
   fades (`2031:1793` and `3904:322–326`), and packed WaitSE completion or
-  cancellation (`1006:1389`).
+  cancellation (`1006:1389`). Check split backdrop stems against native JP
+  in `test_split_backdrops_match_unsplit_jp_corpus` and seek to `1006:2151`
+  in the reader corpus test.
 - [ ] Decoder/parser changes do not reach live users until `data/bundle.json`
   is rebuilt and uploaded to R2 (`r2-deploy` skill).

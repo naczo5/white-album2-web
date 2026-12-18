@@ -276,6 +276,13 @@ mode toggles and VFX. 2504's `v204900`/`v205000`/`v205001` CGs land
 at ev 730/886/973; the player's CFG executed-range filter keeps CGs from
 unchosen branches off-stage.
 
+The split decoder starts with the latest known `(4,170)` before its first
+anchored event in the unsplit JP bytecode. The EN base supplies that state
+when the JP archive supplies only the text spine. Within a fragment, a local
+`(4,170)` updates the mode for the next backdrop. The corpus check for #17
+found 49 named split backdrops across 23 fragments, all matching the native
+JP stem at the same event. Each already follows a local time-mode command.
+
 `build_bgm.py` projects the same high-confidence split music records into
 the base script's `bgm.json` cues in statement order. The reader uses that
 lookup after transition settlement and when loading or seeking. For `2504`,

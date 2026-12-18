@@ -929,6 +929,32 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     },
   );
 
+  it.runIf(!!corpus)("reconstructs the native time-of-day backdrop when seeking to 1006:2151", async () => {
+    const env = await setupReaderEnv({
+      ...splitScene("1006", 2151),
+      manifest: { images: {
+        "b105400.tga": "bg/b105400.webp",
+        "b105402.tga": "bg/b105402.webp",
+      } },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+    const backdrops = () => env.root.querySelectorAll("#stage > img.stage-bg");
+    const url = "assets/bg/b105402.webp";
+    const loaded = backdrops().find((img) => img.src === url);
+    expect(loaded?.onload).toBeTypeOf("function");
+    expect(backdrops().some((img) => img.src === "assets/bg/b105400.webp")).toBe(false);
+
+    env.save.position.event = 2149;
+    env.render();
+    loaded!.onload?.();
+    expect(backdrops().some((img) => img.src === url)).toBe(false);
+    stepForward(env.hooks);
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(env.save.position.event).toBe(2151);
+    expect(backdrops().some((img) => img.src === url)).toBe(true);
+  });
+
   it.runIf(!!corpus)("settles split sprite fades and waits on click at 3906:773", async () => {
     // At ev 772, the split hides slot 19 over 15 ticks, waits 20 ticks,
     // then changes slot 10 and waits another 120 ticks before dialogue.

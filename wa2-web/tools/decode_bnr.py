@@ -984,6 +984,8 @@ def split_records(
     payload: bytes,
     base_events: list[dict],
     base_script: str | None = None,
+    *,
+    base_payload: bytes | None = None,
 ) -> list[dict]:
     """Records from a MAO `_N` split, anchored onto the base IR.
 
@@ -1019,10 +1021,26 @@ def split_records(
               if any(o == 3 for o, _ in ops)
               and any(o == 4 and a in (131, 144) for o, a in ops)]
     last_label = labels[-1] if labels else -1
+    initial_tod = 0
+    if base_payload is not None and anchors and bnr_anchor.has_sync(base_payload):
+        # A fragment starts with the native scene's time mode. Take only
+        # statements strictly before the first anchored fragment event, since
+        # their relative order within a shared event cannot be inferred.
+        base_anchors = bnr_anchor.anchor_stmts(base_payload, next_ev)
+        for ev, (_idx, _off, pushes, ops, _raw, _fl) in zip(
+            base_anchors, iter_statements(base_payload),
+        ):
+            if ev >= anchors[0]:
+                break
+            if (4, 170) in ops:
+                tod = _update_tod([s32(x) for x in pushes], ops, initial_tod)
+                if 0 <= tod <= 3:
+                    initial_tod = tod
     return decode_statements(
         payload, anchors, len(base_events),
         conf_for=_split_tail_conf(last_label),
         base_script=base_script,
+        initial_tod=initial_tod,
     )
 
 
@@ -1123,7 +1141,13 @@ def iter_decoded_splits(
         payload, _ = load_bnr(src[split], split)
         events = bnr_anchor.jp_spine_events(txt)
         if events and bnr_anchor.has_sync(payload):
-            rows = split_records(payload, events, base)
+            # The unsplit JP stream includes time-mode changes from any
+            # earlier fragments. Some inputs provide only the JP text spine.
+            try:
+                base_payload, _ = load_bnr(jp_data, base)
+            except KeyError:
+                base_payload, _ = load_bnr(src[base], base)
+            rows = split_records(payload, events, base, base_payload=base_payload)
             if rows:
                 yield split, base, rows
 
@@ -1135,6 +1159,8 @@ def decode_statements(
     txt_tokens: list[str] | None = None,
     conf_for: Callable[[int], str] | None = None,
     base_script: str | None = None,
+    *,
+    initial_tod: int = 0,
 ) -> list[dict]:
     """Decode one .bnr statement stream into per-event records.
 
@@ -1151,7 +1177,7 @@ def decode_statements(
     bodies = _stmt_bodies(payload)
     m = n_events
     recs: list[dict] = []
-    tod = 0
+    tod = initial_tod
     last_ev = 0
     # SE plays (opcode (4,164), conf high) mapped by statement index.
     se_by_stmt = {r["stmt"]: r["se"] for r in find_se(payload)}
