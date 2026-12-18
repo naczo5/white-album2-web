@@ -988,6 +988,17 @@ def split_records(
     base_payload: bytes | None = None,
     native_payload: bytes | None = None,
 ) -> list[dict]:
+    """Decode fragment presentation on the base script's event timeline."""
+    return _decode_split(payload, base_events, base_script, base_payload, native_payload)[0]
+
+
+def _decode_split(
+    payload: bytes,
+    base_events: list[dict],
+    base_script: str | None,
+    base_payload: bytes | None,
+    native_payload: bytes | None,
+) -> tuple[list[dict], int | None, list[list[int]]]:
     """Records from a MAO `_N` split, anchored onto the base IR.
 
     The English patch toolchain splits long scripts into
@@ -1020,11 +1031,23 @@ def split_records(
                              (-1, None))
     tail_start = last_label + 1
     proven_end = tail_start
+    proven_resume = None
+    before_call = None
     if native_payload is not None and token is not None and tail_start < len(statements):
-        resume, matched = _match_split_tail(payload, tail_start, token, native_payload, next_ev)
-        if resume is not None and resume > anchors[last_label]:
+        resume, matched, native_gap = _match_split_tail(payload, tail_start, token, native_payload, next_ev)
+        if matched and resume is not None and resume > anchors[last_label]:
             proven_end += matched
+            last_ev = anchors[last_label]
             anchors[tail_start:proven_end] = [resume] * matched
+            proven_resume = resume
+            call_ev = last_ev + 1
+            call = base_events[call_ev]
+            if call_ev < resume and call["t"] == "jump" and call.get("kind") == "bare":
+                # This JP SCall precedes the next display sync. A timed
+                # barrier must finish before the reader enters the callee.
+                call_body = [3, call["tok"], 5, 3, 0, 4, 1]
+                if call_body in native_gap[matched:]:
+                    before_call = call_ev
     initial_tod = 0
     state_payload = native_payload if native_payload is not None else base_payload
     if state_payload is not None and anchors and bnr_anchor.has_sync(state_payload):
@@ -1041,36 +1064,78 @@ def split_records(
                 tod = _update_tod([s32(x) for x in pushes], ops, initial_tod)
                 if 0 <= tod <= 3:
                     initial_tod = tod
-    return decode_statements(
+    rows = decode_statements(
         payload, anchors, len(base_events),
         conf_for=lambda idx: "high" if idx < proven_end else "hypothesis",
         base_script=base_script,
         initial_tod=initial_tod,
     )
+    if before_call is not None:
+        tail_rows = [r for r in rows if r["ev"] == proven_resume and r["conf"] == "high"]
+        waits = [r for r in tail_rows if r.keys() == {"ev", "conf", "wait"} and r["wait"] > 0]
+        # A plain wait can cross the call boundary without pulling along
+        # state changes or other presentation commands.
+        if tail_rows[:len(waits)] == waits and all(r.get("ero") is False for r in tail_rows[len(waits):]):
+            for row in waits:
+                row["ev"] = before_call
+                row["beforeCall"] = True
+            rows.sort(key=lambda r: r["ev"])
+    prefix = _stmt_bodies(payload)[tail_start:proven_end] if proven_resume is not None else []
+    return rows, proven_resume, prefix
 
 
 def _match_split_tail(
     payload: bytes, tail_start: int, token: int, native_payload: bytes, next_ev: list[int],
-) -> tuple[int | None, int]:
+) -> tuple[int | None, int, list[list[int]]]:
     """Match consecutive tail statement bodies to the same native sync gap."""
     native_labels = [(i, tok) for i, _off, _pushes, ops, _raw, _fl in iter_statements(native_payload)
                      if (tok := bnr_anchor.sync_token(ops)) is not None]
     matches = [i for i, (_stmt, tok) in enumerate(native_labels) if tok == token]
     if len(matches) != 1 or matches[0] + 1 >= len(native_labels):
-        return None, 0
+        return None, 0, []
     match = matches[0]
     native_start = native_labels[match][0] + 1
     native_end, resume_token = native_labels[match + 1]
     if not 0 <= resume_token < len(next_ev):
-        return None, 0
+        return None, 0, []
 
+    native_gap = _stmt_bodies(native_payload)[native_start:native_end]
     matched = 0
-    for split_body, native_body in zip(_stmt_bodies(payload)[tail_start:],
-                                       _stmt_bodies(native_payload)[native_start:native_end]):
+    for split_body, native_body in zip(_stmt_bodies(payload)[tail_start:], native_gap):
         if split_body != native_body:
             break
         matched += 1
-    return next_ev[resume_token], matched
+    return next_ev[resume_token], matched, native_gap
+
+
+def _base_split_call_stmts(
+    payload: bytes, txt: bytes, split: str, next_ev: list[int], resume: int,
+    native_prefix: list[list[int]],
+) -> range:
+    """Find the EN prelude to SCall(split, 0) at a proven resume event.
+
+    The web IR visits the fragment directly on the native timeline. An EN
+    call prelude can repeat its ending or add waits before invoking it.
+    Match the native gap's opening statements and the exact call target
+    before omitting the prelude. Post-call commands may repeat waits too.
+    """
+    tokens = txt.split(b",")
+    bodies = _stmt_bodies(payload)
+    anchors = bnr_anchor.anchor_stmts(payload, next_ev)
+    # The patch preserves the native (4,132)/(4,143) dialogue cleanup at
+    # the start of the replaced gap, even when it changes the timing.
+    opening = [[5, 3, 1, 4, 132], [5, 3, 0xffffffff, 5, 3, 0, 4, 143]]
+    if native_prefix[:2] != opening:
+        return range(0)
+    starts = [i for i in range(len(bodies) - 1)
+              if anchors[i] == resume and bodies[i:i + 2] == opening]
+    targets = {i for i, tok in enumerate(tokens) if tok.strip() == split.encode("ascii")}
+    calls = [i for i, body in enumerate(bodies)
+             if anchors[i] == resume and len(body) == 7
+             and body[0] == 3 and body[1] in targets and body[2:] == [5, 3, 0, 4, 1]]
+    if len(starts) == len(calls) == 1 and starts[0] + 2 <= calls[0]:
+        return range(starts[0], calls[0])
+    return range(0)
 
 
 def inline_bgm_records(body: list[int], ev: int) -> list[dict]:
@@ -1138,8 +1203,8 @@ def _same_txt(
 
 def iter_decoded_splits(
     src: dict[str, bytes], jp_data: bytes,
-) -> Iterator[tuple[str, str, list[dict]]]:
-    """Yield each split's records on the shared base event timeline."""
+) -> Iterator[tuple[str, str, list[dict], range]]:
+    """Yield split records and any replaced EN base statement indices."""
     jp_names = {e.name for e in kcap.read_index(jp_data) if not e.is_folder}
     for split in sorted(src):
         base, sep, _suffix = split.rpartition("_")
@@ -1159,11 +1224,15 @@ def iter_decoded_splits(
                 native_payload, _ = load_bnr(jp_data, base)
             except KeyError:
                 native_payload = None
-            base_payload = load_bnr(src[base], base)[0] if native_payload is None else None
-            rows = split_records(payload, events, base, base_payload=base_payload,
-                                 native_payload=native_payload)
+            base_payload, _ = load_bnr(src[base], base)
+            rows, resume, prefix = _decode_split(payload, events, base, base_payload, native_payload)
             if rows:
-                yield split, base, rows
+                replaced = range(0)
+                base_txt = load_txt(src[base], base) if resume is not None else None
+                if resume is not None and base_txt is not None:
+                    replaced = _base_split_call_stmts(
+                        base_payload, base_txt, split, bnr_anchor.next_event_map(events), resume, prefix)
+                yield split, base, rows, replaced
 
 
 def decode_statements(
@@ -1175,6 +1244,7 @@ def decode_statements(
     base_script: str | None = None,
     *,
     initial_tod: int = 0,
+    skip_stmts: set[int] | None = None,
 ) -> list[dict]:
     """Decode one .bnr statement stream into per-event records.
 
@@ -1197,6 +1267,8 @@ def decode_statements(
     stmts = list(iter_statements(payload))
     n = len(stmts)
     for idx, off, pushes, ops, _raw, fl in stmts:
+        if skip_stmts and idx in skip_stmts:
+            continue
         op_set = set(ops)
         if anchors is not None:
             ev = anchors[idx]
@@ -1372,7 +1444,7 @@ def decode_statements(
     return dedupe_recs(recs)
 
 
-def decode_script(data: bytes, script: str) -> list[dict]:
+def decode_script(data: bytes, script: str, *, skip_stmts: set[int] | None = None) -> list[dict]:
     """Decode one script's own `.bnr` into per-event records."""
     payload, _ = load_bnr(data, script)
     # Exact anchors via the JP token spine (bnr_anchor): the stream's
@@ -1412,7 +1484,7 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         except KeyError:
             events = []
     return decode_statements(payload, anchors, len(events), txt_tokens,
-                             base_script=script.split("_")[0])
+                             base_script=script.split("_")[0], skip_stmts=skip_stmts)
 
 
 # Standing-sprite prefix table, proven from WA2.exe .rdata strings
@@ -1469,18 +1541,21 @@ def main() -> None:
             if e.is_folder or not e.name.endswith(".bnr"):
                 continue
             src[e.name[:-4]] = data
+    splits = list(iter_decoded_splits(src, JPGAME)) if JPGAME is not None else []
+    replaced_stmts: dict[str, set[int]] = {}
+    for _, base, _, replaced in splits:
+        replaced_stmts.setdefault(base, set()).update(replaced)
     recs = {}
     for script in sorted(src):
-        rows = decode_script(src[script], script)
+        rows = decode_script(src[script], script, skip_stmts=replaced_stmts.get(script))
         if rows:
             recs[script] = rows
-    if JPGAME is not None:
-        for split, base, extra in iter_decoded_splits(src, JPGAME):
-            # At the resume event, finish the verified tail before running
-            # the base's continuation at the same event.
-            merged = sorted(extra + recs.get(base, []), key=lambda r: r["ev"])
-            recs[base] = dedupe_recs(merged)
-            print(f"bnr: merged {len(extra)} recs from {split} into {base}")
+    for split, base, extra, _ in splits:
+        # At the resume event, finish the verified tail before running
+        # the base's continuation at the same event.
+        merged = sorted(extra + recs.get(base, []), key=lambda r: r["ev"])
+        recs[base] = dedupe_recs(merged)
+        print(f"bnr: merged {len(extra)} recs from {split} into {base}")
     n_high = sum(1 for v in recs.values() for r in v if r["conf"] == "high")
     n_hyp = sum(1 for v in recs.values() for r in v if r["conf"] != "high")
     flat = [r for v in recs.values() for r in v]

@@ -684,6 +684,47 @@ def test_split_tail_recovers_native_anchor_for_matching_prefix():
     ]
 
 
+def test_split_resume_replaces_only_the_base_call_prelude(tmp_path, monkeypatch):
+    import json
+    import build_bgm
+    import decode_bnr
+
+    start = stmt([3, 1, 4, 131])
+    resume = stmt([3, 2, 4, 131])
+    cleanup = stmt(pushes(1) + [4, 132]) + stmt(pushes(-1, 0) + [4, 143])
+    wait = stmt(pushes(180, 0, 0) + [4, 194])
+    stop = stmt(pushes(150) + [4, 159])
+    play = stmt(pushes(41, -2, 1, 255) + [4, 158])
+    tail = cleanup + wait + stop + stmt(pushes(0, 0) + [4, 221])
+    continuation = wait + wait + play + resume
+    en_pak = tmp_path / "en.pak"
+    en_pak.write_bytes(_kcap({
+        "2504.txt": b",One.,Two.,2504_2",
+        "2504.bnr": lscr_payload(
+            start + cleanup + wait + stmt(pushes(60) + [4, 159])
+            + stmt([3, 3] + pushes(0) + [4, 1]) + continuation),
+        "2504_2.bnr": lscr_payload(start + tail),
+    }))
+    jp_pak = tmp_path / "script.pak"
+    jp_pak.write_bytes(_kcap({
+        "2504.txt": b",One.,Two.",
+        "2504.bnr": lscr_payload(start + tail + continuation),
+    }))
+    bnr_out = tmp_path / "bnr.json"
+    monkeypatch.setattr(decode_bnr, "JPGAME", None)
+    monkeypatch.setattr(sys, "argv",
+                        ["decode_bnr.py", str(en_pak), str(bnr_out), "--jp", str(jp_pak)])
+    decode_bnr.main()
+    rows = json.loads(bnr_out.read_bytes())["recs"]["2504"]
+    assert [r["wait"] for r in rows if "wait" in r] == [180, 180, 180]
+    bgm = build_bgm.build([str(en_pak)], jp_path=str(jp_pak))["cues"]["2504"]
+    assert bgm == [
+        {"ev": 1, "stop": True, "fade": 150, "fadeMs": 2500},
+        {"ev": 1, "track": 41, "fade": -2},
+    ]
+    assert bgm == [{"ev": r["ev"], **r["bgm"]} for r in rows if "bgm" in r]
+
+
 @pytest.mark.skipif(
     not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
     reason="BYOA EN pak + JP script.pak not provided")
@@ -1431,7 +1472,7 @@ def test_split_uses_prior_time_mode_and_honors_its_own_override(native_tod):
     jp_entries = {"2504.txt": b",One.,Two.,Three."}
     if native_tod is not None:
         jp_entries["2504.bnr"] = base_bnr(native_tod)
-    [(_, _, rows)] = list(iter_decoded_splits({"2504": en, "2504_2": en}, _kcap(jp_entries)))
+    [(_, _, rows, _)] = list(iter_decoded_splits({"2504": en, "2504_2": en}, _kcap(jp_entries)))
     assert [(r["ev"], r["stems"]) for r in rows if r.get("layer") == "bak"] == [
         (1, [f"10330{native_tod if native_tod is not None else 2}"]),
         (2, ["103300"]),
@@ -1453,7 +1494,7 @@ def test_split_backdrops_match_unsplit_jp_corpus(monkeypatch):
     monkeypatch.setattr(decode_bnr, "JPGAME", jp)
     expected = {}
     checked = 0
-    for split, base, rows in decode_bnr.iter_decoded_splits(sources, jp):
+    for split, base, rows, _ in decode_bnr.iter_decoded_splits(sources, jp):
         backdrops = [r for r in rows if r.get("layer") == "bak" and r.get("stems")]
         if not backdrops:
             continue
@@ -1470,7 +1511,7 @@ def test_split_backdrops_match_unsplit_jp_corpus(monkeypatch):
 @pytest.mark.skipif(
     not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
     reason="BYOA EN pak + JP script.pak not provided")
-def test_split_tails_match_unsplit_jp_corpus():
+def test_split_tails_match_unsplit_jp_corpus(monkeypatch):
     from pathlib import Path
     import bnr_anchor
     import decode_bnr
@@ -1480,8 +1521,11 @@ def test_split_tails_match_unsplit_jp_corpus():
     en = Path(os.environ["WA2_EN_PAK"]).read_bytes()
     sources = {e.name[:-4]: en for e in kcap.read_index(en)
                if not e.is_folder and e.name.endswith(".bnr")}
+    monkeypatch.setattr(decode_bnr, "JPGAME", jp)
     waits = stops = 0
-    for split, base, merged in decode_bnr.iter_decoded_splits(sources, jp):
+    checked_resumes = 0
+    waits_before_calls = []
+    for split, base, merged, replaced in decode_bnr.iter_decoded_splits(sources, jp):
         native, _ = decode_bnr.load_bnr(jp, base)
         payload, _ = decode_bnr.load_bnr(en, split)
         events = bnr_anchor.jp_spine_events(decode_bnr.load_txt(jp, base))
@@ -1493,11 +1537,25 @@ def test_split_tails_match_unsplit_jp_corpus():
             continue
         native_rows = decode_bnr.decode_statements(
             native, bnr_anchor.anchor_stmts(native, event_map), len(events), base_script=base)
-        resume = tail[0]["ev"]
-        assert tail == [r for r in native_rows if r["ev"] == resume][:len(tail)], split
+        resume = tail[-1]["ev"]
+        waits_before_calls.extend((base, r["ev"], r["wait"]) for r in tail if r.get("beforeCall"))
+        projected = [{k: v for k, v in r.items() if k != "beforeCall"} | {"ev": resume}
+                     if r.get("beforeCall") else r for r in tail]
+        assert projected == [r for r in native_rows if r["ev"] == resume][:len(tail)], split
         waits += sum("wait" in r for r in tail)
         stops += sum(r.get("bgm", {}).get("stop", False) for r in tail)
+        if replaced:
+            base_rows = decode_bnr.decode_script(en, base, skip_stmts=set(replaced))
+
+            def timed(rows):
+                return [r for r in rows if r["ev"] == resume and r["conf"] == "high"
+                        and any(k in r for k in ("wait", "bgm", "amb", "ambWait"))]
+
+            assert timed(tail + base_rows) == timed(native_rows), split
+            checked_resumes += 1
     assert (waits, stops) == (22, 2)
+    assert checked_resumes == 20
+    assert waits_before_calls == [("3015", 737, 360)]
 
 
 def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):

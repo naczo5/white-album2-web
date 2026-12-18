@@ -69,3 +69,10 @@ Full table + evidence: `wa2-web/docs/PARSING.md`. Open parity items:
   For statements after the final split sync, compare the consecutive native
   statement bodies and use the next proven sync. Play the matching prefix
   before the base continuation at that event. Keep unplaced tails as evidence.
+  At a proven resume event, match the EN call prelude's opening dialogue
+  cleanup to the native gap and resolve `SCall` through the EN text token.
+  Omit those prelude statements in both builders. Keep all post-call waits
+  in order, including repeated durations.
+  When native bytecode proves a wait precedes a real SCall before the next
+  sync, mark it `beforeCall` at the matching bare jump. The reader runs it
+  on the caller-to-callee advance, as in `3015:737` to `3014_3`.

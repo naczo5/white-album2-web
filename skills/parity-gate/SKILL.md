@@ -99,6 +99,10 @@ that iterates `.bnr` scripts, check:
   Pin tail-before-base order in both timelines and let the reader show the
   final line before processing the resumed event (`3907:1591–1592`,
   `2312:1036–1037`). A tail without a later native sync stays reference-only.
+  Compare the merged wait and audio stream at verified EN call boundaries
+  to the unsplit JP stream. `2031:2853` must start its next sound after one
+  180-frame wait. The `3015:737` wait must finish before `3014_3` starts
+  its music along the shipped CFG path.
 - [ ] **Skip duplicate splits.** `3901_2`'s `.txt` is byte-identical to
   `3901.txt` — a copy, not a continuation. `_same_txt` rejects it in both
   builders; merging it doubles every wait on the same events.

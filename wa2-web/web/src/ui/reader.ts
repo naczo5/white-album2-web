@@ -1483,8 +1483,9 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     const sameScriptForward = transitionCursor.script === pos.script && pos.event > transitionCursor.ev;
     const freshScriptEntry = transitionCursor.script !== pos.script && pos.event <= 2;
     if (sameScriptForward || freshScriptEntry) {
-      const fullRecs = bnrLookup?.(pos.script) ?? null;
-      if (fullRecs?.length) {
+      const callWaits = freshScriptEntry ? waitsBeforeScriptCall(router, transitionCursor, pos.script) : [];
+      const fullRecs = bnrLookup?.(pos.script) ?? [];
+      if (fullRecs.length || callWaits.length) {
         const ranges = activeExecutedRanges(save);
         let afterMovieEv = -1;
         for (let i = 0; sc?.events && i < pos.event; i++) {
@@ -1494,7 +1495,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         }
         const fromEv = sameScriptForward ? transitionCursor.ev : -1;
         const slice = collectTransitionSlice(fullRecs, fromEv, pos.event, ranges, afterMovieEv);
-        const phases = planTransitionPhases(slice, bnrVersion);
+        const phases = planTransitionPhases([...callWaits, ...slice], bnrVersion);
         const canRunUnderSkip = !h.skip.active || hasUninterruptiblePhase(phases);
         const only = phases.length === 1 ? phases[0]! : null;
         const onlyIdleWait = !!only && only.waitMs === 0 &&
@@ -2154,6 +2155,17 @@ export function stepForward(h: ReaderHooks): void {
   pushLog(router, save);
   persistAutosave(save, h.notify);
   h.onChange();
+}
+
+function waitsBeforeScriptCall(
+  router: Router, caller: { script: string; ev: number }, callee: string,
+) {
+  const event = caller.ev + 1;
+  const jump = router.at({ script: caller.script, event });
+  if (jump?.t !== "jump" || jump.kind !== "bare" || !jump.targets.includes(callee)) return [];
+  return (bnrLookup?.(caller.script) ?? [])
+    .filter((rec) => rec.ev === event && rec.conf === "high" && rec.beforeCall && rec.wait !== undefined)
+    .map((rec) => ({ rec, recordIndex: -1 }));
 }
 
 /** Skip consecutive latch/directive events so the box shows text first. */
@@ -5747,6 +5759,13 @@ function runTransitionPhase(tr: ActiveTransition): void {
     const recsUpTo = tr.fullRecs.slice(0, phase.cutoffIndex + 1);
     advanceHandler = () => settleActiveTransition(false);
 
+    // The pre-call wait has no destination records to paint yet.
+    if (phase.cutoffIndex < 0) {
+      if (skippingNow) continue;
+      delayTransitionPhase(tr, hint, phase.waitMs, false);
+      return;
+    }
+
     // M-D & M2: During NB/NBR (and any pre-NB wait/camera phases leading up to it),
     // preserve existing prose (hide) or populate destination prose (show) and clear
     // `.transition-hidden` so `.novel-hidden` fades real text over `--novel-fade-ms`.
@@ -6023,14 +6042,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     const startPhaseDelay = () => {
       if (activeTransition !== tr) return;
       if (effectiveWaitMs > 0) {
-        advanceHandler = readableClickLocked ? null : () => settleActiveTransition(false);
-        hint.textContent = readableClickLocked
-          ? "Scene transition… (Ctrl to skip)"
-          : "Scene transition… (click or Skip to continue)";
-        tr.timer = window.setTimeout(() => {
-          tr.timer = null;
-          if (activeTransition === tr) runTransitionPhase(tr);
-        }, effectiveWaitMs);
+        delayTransitionPhase(tr, hint, effectiveWaitMs, readableClickLocked);
       } else {
         runTransitionPhase(tr);
       }
@@ -6077,6 +6089,19 @@ function runTransitionPhase(tr: ActiveTransition): void {
     if (tr.hadInlineBgm) bgmCursor = { script: tr.script, ev: tr.ev };
     if (readerLive) renderReader(tr.el, tr.hooks);
   }
+}
+
+function delayTransitionPhase(
+  tr: ActiveTransition, hint: HTMLElement, waitMs: number, readableClickLocked: boolean,
+): void {
+  advanceHandler = readableClickLocked ? null : () => settleActiveTransition(false);
+  hint.textContent = readableClickLocked
+    ? "Scene transition… (Ctrl to skip)"
+    : "Scene transition… (click or Skip to continue)";
+  tr.timer = window.setTimeout(() => {
+    tr.timer = null;
+    if (activeTransition === tr) runTransitionPhase(tr);
+  }, waitMs);
 }
 
 function settleRemainingSceneVfx(tr: ActiveTransition): void {

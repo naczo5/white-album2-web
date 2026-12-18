@@ -942,6 +942,64 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     expect(env.bgmAudio.dataset.stopCue).toBeUndefined();
   });
 
+  it.runIf(!!corpus)("starts the continuation audio after one 180-frame wait at 2031:2853", async () => {
+    const url = "assets/sfx/SE_4300.ogg";
+    const env = await setupReaderEnv({
+      ...splitScene("2031", 2852),
+      cfg: readCorpus<CfgData>("cfg.json"),
+      manifest: { sfx: { "SE_4300.ogg": "sfx/SE_4300.ogg" } },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(2853);
+    const started = () => env.createdAudios.some((audio) => audio.src === url);
+    vi.advanceTimersByTime(2999);
+    expect(started()).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(started()).toBe(true);
+  });
+
+  it.runIf(!!corpus).each(["clock", "click", "menu"] as const)(
+    "settles the wait leaving 3015 before showing the called scene on %s",
+    async (finish) => {
+      const scene = splitScene("3015", 736);
+      const track = "BGM_042.ogg";
+      const backdrop = "bg/b206702.webp";
+      const env = await setupReaderEnv({
+        ...scene,
+        scenarios: [...scene.scenarios, ...["3014_2", "3014_3"].map(
+          (script) => readCorpus<Scenario>(`scripts/${script}.json`))],
+        cfg: readCorpus<CfgData>("cfg.json"),
+        bgm: readCorpus<BgmData>("bgm.json").cues,
+        manifest: { bgm: { [track]: `bgm/${track}` }, images: { "b206702.tga": backdrop } },
+      });
+      activeCleanup = env.cleanup;
+      env.render();
+      const plate = env.root.querySelector("#textplate")!;
+      const backdropStarted = () => env.createdImages.some((img) => img.src === `assets/${backdrop}`);
+      expect(plate.classList.contains("transition-hidden")).toBe(false);
+      stepForward(env.hooks);
+      expect(env.save.position).toMatchObject({ script: "3014_3", event: 2 });
+      expect(plate.classList.contains("transition-hidden")).toBe(true);
+      vi.advanceTimersByTime(finish === "clock" ? 5999 : 500);
+      expect(env.bgmAudio.src).not.toContain(track);
+      expect(backdropStarted()).toBe(false);
+      if (finish === "clock") {
+        vi.advanceTimersByTime(1);
+      } else if (finish === "click") {
+        env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+      } else {
+        pauseReader();
+        env.render();
+      }
+      expect(env.bgmAudio.src).toBe(`assets/bgm/${track}`);
+      expect(backdropStarted()).toBe(true);
+      vi.advanceTimersByTime(6000);
+      expect(env.save.position).toMatchObject({ script: "3014_3", event: 2 });
+    },
+  );
+
   it.runIf(!!corpus).each(["load", "error"] as const)(
     "holds the split CG fade and wait at 2504:731 until image %s",
     async (result) => {

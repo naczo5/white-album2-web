@@ -324,6 +324,20 @@ other adjacent presentation cues in order. A tail without a matching native
 continuation remains `conf: "hypothesis"`. The terminal fragments `1006_2`
 and `3904_2` have no later display sync for these commands.
 
+The EN base contains a prelude to `SCall(split, 0)` at these boundaries.
+At 20 resume events its first two statements match native dialogue cleanup
+`(4,132)/(4,143)` and the call's EN text token resolves to the same split.
+Both timeline builders omit that verified prelude. This removes duplicate
+waits in `2031:2853`, `2031:3467`, `2401:790`, and `3902:1056` and also
+removes patch-only audio and waits from those preludes. The builders keep
+post-call statements in order, including legitimately repeated waits.
+
+At `3015:737`, native `Wait(360)` precedes `SCall(3014_3, 0)` and the
+next parent display sync occurs after that call returns. The decoder
+marks the wait at the bare jump with `beforeCall`. During forward play,
+the reader queues it before the called scene's entry cues when the
+previous cursor and the actual destination match that jump.
+
 Voice clips for split segments are resolved by `tools/build_voice.py`
 (`split_voice_anchors`), which applies the same anchoring to the split's
 `(4,138)` records and fills only events the base `.bnr` never addresses.

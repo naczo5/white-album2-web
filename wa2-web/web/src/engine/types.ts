@@ -307,6 +307,8 @@ export interface BnrRec {
   bmpScale?: { id: number; x: number; y: number; scale: number };
   /** Engine wait (4,194)/(4,236) [frames,rel,uninterruptible,readable]. */
   wait?: number;
+  /** Wait at a caller's bare jump before drawing the called scene. */
+  beforeCall?: boolean;
   waitRelative?: boolean;
   waitReadable?: boolean;
   /** True when (4,194)/(4,236) arg 2 is non-zero (skip does not bypass this wait). */
