@@ -1243,25 +1243,34 @@ function render(): void {
       <button class="back" data-back>← Back</button>
     </div>`;
     // PDF novels: first plain click on a blurred title reveals it, second
-    // opens it. Opening (including Ctrl/Cmd/middle click, which bypass the
-    // reveal) records the novel's script id as visited — same marker the
-    // blur check reads — so the title stays clear afterwards.
+    // opens it. Opening (including Ctrl/Cmd/Alt/middle click, which bypass
+    // the reveal) records the novel's script id as visited — same marker
+    // the blur check reads — so the title stays clear afterwards.
     if (!data.demo) {
       const recordNovelOpened = (script: string) => {
-        if (!save.visited.includes(script)) save.visited.push(script);
-        writeAutosave(getBrowserStorage(), save);
+        if (save.visited.includes(script)) return;
+        save.visited.push(script);
+        // Persist only into an existing autosave: writing a fresh one here
+        // for a player who has never started a game would fabricate a
+        // "Continue" entry on the title screen. The in-memory marker still
+        // unblurs the title for this session.
+        if (readAutosave(getBrowserStorage())) writeAutosave(getBrowserStorage(), save);
       };
       app.querySelectorAll<HTMLAnchorElement>("a[data-novel-script]").forEach((a) => {
         const script = a.getAttribute("data-novel-script")!;
         a.addEventListener("click", (ev) => {
-          if (isSpoilerBlurred(a) && ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
+          if (isSpoilerBlurred(a) && ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {
             ev.preventDefault();
             revealSpoiler(a);
             return;
           }
           recordNovelOpened(script);
         });
-        a.addEventListener("auxclick", () => recordNovelOpened(script));
+        // Middle-click only: auxclick also fires for right-click (button 2),
+        // which opens the context menu without opening the link.
+        a.addEventListener("auxclick", (ev) => {
+          if (ev.button === 1) recordNovelOpened(script);
+        });
       });
     }
     const launchSpecial = (entry: SpecialEntry) => {
