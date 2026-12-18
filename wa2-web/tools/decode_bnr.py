@@ -1026,6 +1026,9 @@ def split_records(
     )
 
 
+_TAIL_CONF = "tail"
+
+
 def _split_tail_conf(last_label: int):
     """Confidence rule for a split's statement stream.
 
@@ -1036,7 +1039,7 @@ def _split_tail_conf(last_label: int):
     fires.
     """
     def conf_for(idx: int) -> str:
-        return "high" if idx <= last_label else "tail"
+        return "high" if idx <= last_label else _TAIL_CONF
     return conf_for
 
 
@@ -1304,17 +1307,23 @@ def decode_statements(
         if conf_for is not None:
             conf = conf_for(idx)
             if conf != "high":
+                # Only two output confidences exist. Anything else is a
+                # caller bug; fail closed to "hypothesis" (the player ignores
+                # non-high rows) rather than writing an unknown token into
+                # the built JSON.
+                tail = conf == _TAIL_CONF
+                out_conf = "hypothesis" if tail or conf != "hypothesis" else conf
                 for r in recs[n_before:]:
                     # Waits are a clock, not idempotent state: two identical
                     # waits mean twice as long, so they stay evidence.
                     if "wait" in r or "ambWait" in r:
                         continue
-                    # "tail" downgrades only the records the documented clamp
+                    # A tail downgrades only the records the documented clamp
                     # genuinely cannot place (EroMode toggles). Everything
                     # else in a split's tail keeps its own confidence.
-                    if conf == "tail" and "ero" not in r:
+                    if tail and "ero" not in r:
                         continue
-                    r["conf"] = "hypothesis" if conf == "tail" else conf
+                    r["conf"] = out_conf
     return dedupe_recs(recs)
 
 

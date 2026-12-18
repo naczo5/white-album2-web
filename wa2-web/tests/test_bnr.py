@@ -1504,3 +1504,21 @@ def test_split_windows_are_disjoint_from_base_corpus():
     finally:
         decode_bnr.JPGAME = None
     assert checked >= 20, f"only {checked} splits exercised"
+
+
+def test_decode_statements_never_emits_an_unknown_confidence():
+    # Only "high" and "hypothesis" exist; the player treats anything else as
+    # ignorable. A caller bug (a typo'd sentinel, a fourth state) must fail
+    # closed to "hypothesis" rather than write an unknown token into the
+    # built JSON, where it would look like valid data to every reader.
+    import decode_bnr
+    payload = lscr_payload(stmt(pushes(1) + [4, 221]))
+    for sentinel in ("bogus", "tail", "hypothesis", ""):
+        rows = decode_bnr.decode_statements(
+            payload, [0], 1, conf_for=lambda _i, s=sentinel: s)
+        assert rows, sentinel
+        assert {r["conf"] for r in rows} <= {"high", "hypothesis"}, rows
+    # "high" still passes through untouched.
+    rows = decode_bnr.decode_statements(
+        payload, [0], 1, conf_for=lambda _i: "high")
+    assert rows[0]["conf"] == "high"
