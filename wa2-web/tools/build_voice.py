@@ -55,7 +55,7 @@ import kcap  # noqa: E402
 import lzss  # noqa: E402
 import parse_txt  # noqa: E402
 from extract_assets import decode_lac_name  # noqa: E402
-from proto_bgm import iter_statements, load_bnr, s32  # noqa: E402
+from proto_bgm import iter_statements, load_bnr, load_txt, s32  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Proven anchor extraction
@@ -753,6 +753,7 @@ def main() -> None:
             cmap[script] = chars
         rows: dict[str, object] = {}
         vol_rows: dict[str, int] = {}
+        exact_done = False
         nnn_to_vol = {nnn: vol for (_i, _n, nnn, _d), vol in zip(recs, rvols)}
 
         # ---- exact chain (JP txt + MAO + voice keys) ----
@@ -772,7 +773,6 @@ def main() -> None:
                      if script in mao_files else None)
         mao_lines = ([l for p in mao_parts for l in p]
                      if mao_parts is not None else None)
-        placed_frac: dict[int, int] | None = None
         if mao_lines is not None and mao_parts is not None:
             ev_pairs = [(_norm_en(events[i].get("text") or ""),
                          jp_norm(events[i].get("text") or ""))
@@ -854,41 +854,36 @@ def main() -> None:
                 if isinstance(sp, str) and sp in name_map:
                     smap.setdefault(script, {})[str(i)] = name_map[sp]
                     n_spk += 1
-            if vmap.get(script):
-                # Split rows still apply: the base .bnr's NNN values never
-                # address the split's own segment.
-                n_split += _apply_split_rows(
-                    script, vmap[script], split_voice, main_keys, ic_keys)
-                continue
+            exact_done = bool(vmap.get(script))
         elif global_spk:
             for i, _t in voiced:
                 sp = events[i].get("speaker")
                 if isinstance(sp, str) and sp in global_spk:
                     smap.setdefault(script, {})[str(i)] = global_spk[sp]
                     n_spk += 1
-        # ---- fallbacks ----
-        m = len(events)
-        fracs = [(idx / max(1, n), nnn, is_dialog)
-                 for idx, n, nnn, is_dialog in recs]
-        if placed_frac is None:
+        # ---- fractional fallback ----
+        if not exact_done:
+            m = len(events)
+            fracs = [(idx / max(1, n), nnn, is_dialog)
+                     for idx, n, nnn, is_dialog in recs]
             placed_frac = assign_nnn(fracs, voiced, m)
-        for ev, nnn in placed_frac.items():
-            v = nnn_to_vol.get(nnn, 256)
-            if main_keys or ic_keys:
-                key = resolve_voice_key(script, nnn, main_keys, ic_keys)
-                if key is not None:
-                    rows[str(ev)] = key
-                    if 0 <= v < 256:
-                        vol_rows[str(ev)] = v
-                    n_frac += 1
-                    continue
-            rows[str(ev)] = nnn
-            if 0 <= v < 256:
-                vol_rows[str(ev)] = v
-            n_frac += 1
-        # Split records last: they cover events the base .bnr's NNN values
-        # never address (the split owns that segment's stream), so they fill
-        # holes rather than overwriting base assignments.
+            for ev, nnn in placed_frac.items():
+                v = nnn_to_vol.get(nnn, 256)
+                if main_keys or ic_keys:
+                    key = resolve_voice_key(script, nnn, main_keys, ic_keys)
+                    if key is not None:
+                        rows[str(ev)] = key
+                        if 0 <= v < 256:
+                            vol_rows[str(ev)] = v
+                        n_frac += 1
+                        continue
+                rows[str(ev)] = nnn
+                if 0 <= v < 256:
+                    vol_rows[str(ev)] = v
+                n_frac += 1
+        # Split records last, from one call site: they cover events the base
+        # .bnr's NNN values never address (the split owns that segment's
+        # stream), so they fill holes rather than overwriting base rows.
         n_split += _apply_split_rows(
             script, rows, split_voice, main_keys, ic_keys)
         if rows:
@@ -972,21 +967,6 @@ def split_voice_anchors(
     if jp_data is None:
         return out
     jp_names = {e.name for e in kcap.read_index(jp_data) if not e.is_folder}
-
-    def _txt(script: str) -> bytes | None:
-        data = src.get(script)
-        if data is None:
-            return None
-        for e in kcap.read_index(data):
-            if e.is_folder or e.name != script + ".txt":
-                continue
-            blob = data[e.offset:e.offset + e.length]
-            if e.is_compressed:
-                orig, lz = lzss.split_datahdr(blob)
-                blob = lzss.decompress(lz, orig)
-            return blob
-        return None
-
     base_of: dict[str, str] = {}
     for split in sorted(src):
         if "_" not in split:
@@ -1002,7 +982,8 @@ def split_voice_anchors(
         # A split whose .txt is byte-identical to its base is a duplicate
         # copy (3901_2 == 3901), not a continuation: its voice records
         # repeat the base's own, so merging would re-voice the same lines.
-        split_txt, base_txt = _txt(split), _txt(base)
+        split_txt = load_txt(src.get(split) or b"", split)
+        base_txt = load_txt(src.get(base) or b"", base)
         if split_txt is not None and split_txt == base_txt:
             continue
         base_of[split] = base

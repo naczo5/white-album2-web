@@ -71,6 +71,7 @@ from proto_bgm import (  # noqa: E402
     frames_to_ms,
     iter_statements,
     load_bnr,
+    load_txt,
     s32,
 )
 
@@ -1022,11 +1023,6 @@ def split_records(
     )
 
 
-# Historical name: the merger decoded images/mode only, which is exactly the
-# bug that left split segments silent. Kept so older callers keep working.
-split_image_records = split_records
-
-
 def inline_bgm_records(body: list[int], ev: int) -> list[dict]:
     """Decode untainted (4,158)/(4,159)/(4,161) statements for inline sequencing.
 
@@ -1081,22 +1077,8 @@ def _same_txt(
     base. A duplicate split's records are already in the base stream, so
     merging it would double every wait and re-emit the base's own rows.
     """
-    def _txt(script: str) -> bytes | None:
-        data = src.get(script)
-        if data is None:
-            return None
-        for e in kcap.read_index(data):
-            if e.is_folder or e.name != script + ".txt":
-                continue
-            blob = data[e.offset:e.offset + e.length]
-            if e.is_compressed:
-                orig, lz = lzss.split_datahdr(blob)
-                blob = lzss.decompress(lz, orig)
-            return blob
-        return None
-
-    split_txt = _txt(split)
-    base_txt = _txt(base)
+    split_txt = load_txt(src.get(split) or b"", split)
+    base_txt = load_txt(src.get(base) or b"", base)
     if split_txt is None or base_txt is None:
         return False
     return split_txt == base_txt
