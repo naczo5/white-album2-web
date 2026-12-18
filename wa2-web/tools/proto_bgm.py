@@ -200,6 +200,30 @@ def load_bnr(en_pak_data: bytes, script: str):
     return payload, e
 
 
+def load_txt(pak_data: bytes, script: str) -> bytes | None:
+    """Decompressed `.txt` payload for `script`, or None when absent.
+
+    Same read-and-decompress shape as `load_bnr`, for the scenario text a
+    builder needs beside a script's bytecode. Returns None instead of
+    raising so callers can treat a missing entry as a normal case (a MAO
+    `_N` split has no `.txt` in `script.pak`, for instance). Non-KCAP input
+    (an empty placeholder, a caller that could not find the pak) is also
+    None rather than a `ValueError`, so the contract holds at every call
+    site instead of only the ones that pass a real archive.
+    """
+    if pak_data[:4] != kcap.MAGIC:
+        return None
+    for e in kcap.read_index(pak_data):
+        if e.is_folder or e.name != script + ".txt":
+            continue
+        stored = pak_data[e.offset:e.offset + e.length]
+        if e.is_compressed:
+            orig, lz = lzss.split_datahdr(stored)
+            return lzss.decompress(lz, orig)
+        return stored
+    return None
+
+
 def scene_table(txt_payload: bytes):
     """EN txt events + bak-scene segments: (ev_idx, tok, bg, kind, text)."""
     toks = parse_txt.split_tokens(txt_payload)

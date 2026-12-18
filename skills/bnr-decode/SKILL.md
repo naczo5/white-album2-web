@@ -51,3 +51,28 @@ Full table + evidence: `wa2-web/docs/PARSING.md`. Open parity items:
   player ignores `"hypothesis"` rows.
 - **Never shift event indices:** Anchoring maps `.bnr` statements onto the
   existing JP-spine event indices so player saves stay compatible across builds.
+- **Decode `_N` splits into their base — the whole stream, not just images.**
+  A MAO `base_2.bnr`/`base_3.bnr` has no IR of its own (its `.txt` is absent
+  from `script.pak`, so `build_ir` folds it into the base and
+  `scripts/index.json` never lists it). Whatever a builder fails to merge is
+  lost for that entire segment: decoding images only left every split segment with no
+  voice, no BGM cue and no ambient bed. Use the shared `decode_statements` (the
+  same decoder `decode_script` runs) via `split_records`, and
+  `build_voice.split_voice_anchors` for `(4,138)`. The split's anchored window
+  is disjoint from the base's (verified: zero base records inside it across all
+  23 merged splits), so nothing is duplicated. Skip a split whose `.txt` is
+  byte-identical to its base (`3901_2`) — that is a copy, not a continuation.
+  `build_bgm.py` uses `iter_decoded_splits` too, projecting high-confidence
+  music cues in statement order for settled renders, seeks, and save loads.
+  The unsplit JP stream supplies the `(4,170)` state before a split's first
+  anchored event. Verify named backdrop stems against the native JP stream.
+  For statements after the final split sync, compare the consecutive native
+  statement bodies and use the next proven sync. Play the matching prefix
+  before the base continuation at that event. Keep unplaced tails as evidence.
+  At a proven resume event, match the EN call prelude's opening dialogue
+  cleanup to the native gap and resolve `SCall` through the EN text token.
+  Omit those prelude statements in both builders. Keep all post-call waits
+  in order, including repeated durations.
+  When native bytecode proves a wait precedes a real SCall before the next
+  sync, mark it `beforeCall` at the matching bare jump. The reader runs it
+  on the caller-to-callee advance, as in `3015:737` to `3014_3`.

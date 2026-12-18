@@ -56,6 +56,7 @@ import math
 import os
 import struct
 import sys
+from collections.abc import Callable, Iterator
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -70,6 +71,7 @@ from proto_bgm import (  # noqa: E402
     frames_to_ms,
     iter_statements,
     load_bnr,
+    load_txt,
     s32,
 )
 
@@ -978,42 +980,162 @@ def dedupe_recs(recs: list[dict]) -> list[dict]:
     return out
 
 
-def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
-    """Image records from a MAO `_N` split, anchored onto the base IR.
+def split_records(
+    payload: bytes,
+    base_events: list[dict],
+    base_script: str | None = None,
+    *,
+    base_payload: bytes | None = None,
+    native_payload: bytes | None = None,
+) -> list[dict]:
+    """Decode fragment presentation on the base script's event timeline."""
+    return _decode_split(payload, base_events, base_script, base_payload, native_payload)[0]
 
-    A split .bnr still carries `(3,X)` JP-token labels; X maps through the
-    base JP spine's `next_event_map`, so 2504_2's grp CGs land on 2504's
-    ev 730/886/973 instead of being dropped with the split. Image and EroMode records are merged; other split records remain separate.
+
+def _decode_split(
+    payload: bytes,
+    base_events: list[dict],
+    base_script: str | None,
+    base_payload: bytes | None,
+    native_payload: bytes | None,
+) -> tuple[list[dict], int | None, list[list[int]]]:
+    """Records from a MAO `_N` split, anchored onto the base IR.
+
+    The English patch toolchain splits long scripts into
+    `base.bnr` + `base_2.bnr`, `base_3.bnr`, ... and the split is NOT a
+    continuation file the player ever opens: the split's `.txt` is absent
+    from `script.pak`, so `build_ir` folds its tokens into the base and
+    `scripts/index.json` never lists it. Its statement stream therefore
+    has to be decoded INTO the base script, or everything it carries is
+    lost for the whole segment it covers.
+
+    A split .bnr still labels statements with `(3,X)` JP-token
+    coordinates, and X maps through the base JP spine's
+    `next_event_map`, so 2504_2's grp CGs land on 2504's ev 730/886/973.
+    Voice clips are resolved separately (`build_voice.py`, which reads
+    every `_N` split), but BGM/SE/ambience, BMP overlays, sprites, waits,
+    mode toggles and VFX only exist here — merging images alone left every
+    split-owned segment silent (no BGM cue, no ambient bed) and
+    unstaged.
+
+    The native stream can place statements after the final split sync at the
+    following event. Tails without that evidence stay reference-only because
+    the generic clamp would execute them before the split's last line.
     """
     next_ev = bnr_anchor.next_event_map(base_events)
     anchors = bnr_anchor.anchor_stmts(payload, next_ev)
-    bodies = _stmt_bodies(payload)
-    out: list[dict] = []
-    tod = 0
-    last_ev = 0
     statements = list(iter_statements(payload))
-    # A trailing statement executes after the final line label. The anchor
-    # helper clamps it to that line, which is not a proven point at which to
-    # change voice filtering; retain it as reference data only.
-    labels = [idx for idx, _off, _pushes, ops, _raw, _fl in statements
-              if any(o == 3 for o, _ in ops)
-              and any(o == 4 and a in (131, 144) for o, a in ops)]
-    last_label = labels[-1] if labels else -1
-    for idx, _off, pushes, ops, _raw, _fl in statements:
-        ev = anchors[idx]
-        if ev < last_ev:
-            ev = last_ev
-        last_ev = ev
-        s = [s32(x) for x in pushes]
-        tod = _update_tod(s, ops, tod)
-        body = bodies[idx] if idx < len(bodies) else None
-        out.extend(image_records(s, ops, ev, tod, body))
-        for r in mode_records(body, ev, True):
-            if "ero" in r or "wait" in r:
-                if idx > last_label:
-                    r["conf"] = "hypothesis"
-                out.append(r)
-    return out
+    labels = [(idx, bnr_anchor.sync_token(ops))
+              for idx, _off, _pushes, ops, _raw, _fl in statements]
+    last_label, token = next(((i, tok) for i, tok in reversed(labels) if tok is not None),
+                             (-1, None))
+    tail_start = last_label + 1
+    proven_end = tail_start
+    proven_resume = None
+    before_call = None
+    if native_payload is not None and token is not None and tail_start < len(statements):
+        resume, matched, native_gap = _match_split_tail(payload, tail_start, token, native_payload, next_ev)
+        if matched and resume is not None and resume > anchors[last_label]:
+            proven_end += matched
+            last_ev = anchors[last_label]
+            anchors[tail_start:proven_end] = [resume] * matched
+            proven_resume = resume
+            call_ev = last_ev + 1
+            call = base_events[call_ev]
+            if call_ev < resume and call["t"] == "jump" and call.get("kind") == "bare":
+                # This JP SCall precedes the next display sync. A timed
+                # barrier must finish before the reader enters the callee.
+                call_body = [3, call["tok"], 5, 3, 0, 4, 1]
+                if call_body in native_gap[matched:]:
+                    before_call = call_ev
+    initial_tod = 0
+    state_payload = native_payload if native_payload is not None else base_payload
+    if state_payload is not None and anchors and bnr_anchor.has_sync(state_payload):
+        # A fragment starts with the native scene's time mode. Take only
+        # statements strictly before the first anchored fragment event, since
+        # their relative order within a shared event cannot be inferred.
+        base_anchors = bnr_anchor.anchor_stmts(state_payload, next_ev)
+        for ev, (_idx, _off, pushes, ops, _raw, _fl) in zip(
+            base_anchors, iter_statements(state_payload),
+        ):
+            if ev >= anchors[0]:
+                break
+            if (4, 170) in ops:
+                tod = _update_tod([s32(x) for x in pushes], ops, initial_tod)
+                if 0 <= tod <= 3:
+                    initial_tod = tod
+    rows = decode_statements(
+        payload, anchors, len(base_events),
+        conf_for=lambda idx: "high" if idx < proven_end else "hypothesis",
+        base_script=base_script,
+        initial_tod=initial_tod,
+    )
+    if before_call is not None:
+        tail_rows = [r for r in rows if r["ev"] == proven_resume and r["conf"] == "high"]
+        waits = [r for r in tail_rows if r.keys() == {"ev", "conf", "wait"} and r["wait"] > 0]
+        # A plain wait can cross the call boundary without pulling along
+        # state changes or other presentation commands.
+        if tail_rows[:len(waits)] == waits and all(r.get("ero") is False for r in tail_rows[len(waits):]):
+            for row in waits:
+                row["ev"] = before_call
+                row["beforeCall"] = True
+            rows.sort(key=lambda r: r["ev"])
+    prefix = _stmt_bodies(payload)[tail_start:proven_end] if proven_resume is not None else []
+    return rows, proven_resume, prefix
+
+
+def _match_split_tail(
+    payload: bytes, tail_start: int, token: int, native_payload: bytes, next_ev: list[int],
+) -> tuple[int | None, int, list[list[int]]]:
+    """Match consecutive tail statement bodies to the same native sync gap."""
+    native_labels = [(i, tok) for i, _off, _pushes, ops, _raw, _fl in iter_statements(native_payload)
+                     if (tok := bnr_anchor.sync_token(ops)) is not None]
+    matches = [i for i, (_stmt, tok) in enumerate(native_labels) if tok == token]
+    if len(matches) != 1 or matches[0] + 1 >= len(native_labels):
+        return None, 0, []
+    match = matches[0]
+    native_start = native_labels[match][0] + 1
+    native_end, resume_token = native_labels[match + 1]
+    if not 0 <= resume_token < len(next_ev):
+        return None, 0, []
+
+    native_gap = _stmt_bodies(native_payload)[native_start:native_end]
+    matched = 0
+    for split_body, native_body in zip(_stmt_bodies(payload)[tail_start:], native_gap):
+        if split_body != native_body:
+            break
+        matched += 1
+    return next_ev[resume_token], matched, native_gap
+
+
+def _base_split_call_stmts(
+    payload: bytes, txt: bytes, split: str, next_ev: list[int], resume: int,
+    native_prefix: list[list[int]],
+) -> range:
+    """Find the EN prelude to SCall(split, 0) at a proven resume event.
+
+    The web IR visits the fragment directly on the native timeline. An EN
+    call prelude can repeat its ending or add waits before invoking it.
+    Match the native gap's opening statements and the exact call target
+    before omitting the prelude. Post-call commands may repeat waits too.
+    """
+    tokens = txt.split(b",")
+    bodies = _stmt_bodies(payload)
+    anchors = bnr_anchor.anchor_stmts(payload, next_ev)
+    # The patch preserves the native (4,132)/(4,143) dialogue cleanup at
+    # the start of the replaced gap, even when it changes the timing.
+    opening = [[5, 3, 1, 4, 132], [5, 3, 0xffffffff, 5, 3, 0, 4, 143]]
+    if native_prefix[:2] != opening:
+        return range(0)
+    starts = [i for i in range(len(bodies) - 1)
+              if anchors[i] == resume and bodies[i:i + 2] == opening]
+    targets = {i for i, tok in enumerate(tokens) if tok.strip() == split.encode("ascii")}
+    calls = [i for i, body in enumerate(bodies)
+             if anchors[i] == resume and len(body) == 7
+             and body[0] == 3 and body[1] in targets and body[2:] == [5, 3, 0, 4, 1]]
+    if len(starts) == len(calls) == 1 and starts[0] + 2 <= calls[0]:
+        return range(starts[0], calls[0])
+    return range(0)
 
 
 def inline_bgm_records(body: list[int], ev: int) -> list[dict]:
@@ -1060,55 +1182,93 @@ def inline_bgm_records(body: list[int], ev: int) -> list[dict]:
     return []
 
 
-def decode_script(data: bytes, script: str) -> list[dict]:
-    payload, _ = load_bnr(data, script)
-    bodies = _stmt_bodies(payload)
-    # Exact anchors via the JP token spine (bnr_anchor): the stream's
-    # (4,131)/(4,144) line labels carry JP token coordinates; a record
-    # belongs to the next label at-or-after it. Falls back to fractional
-    # placement when no --jp spine is available.
-    events: list[dict] = []
-    anchors: list[int] | None = None
-    txt_tokens: list[str] | None = None
-    if JPGAME is not None:
-        try:
-            e = {x.name: x for x in kcap.read_index(JPGAME)
-                 if not x.is_folder}[script + ".txt"]
-            txt = JPGAME[e.offset:e.offset + e.length]
-            if e.is_compressed:
-                orig, lz = lzss.split_datahdr(txt)
-                txt = lzss.decompress(lz, orig)
-            txt_tokens = [t.decode("cp932", "replace") for t in txt.split(b",")]
-            events = bnr_anchor.jp_spine_events(txt)
-        except KeyError:
-            events = []
+def _same_txt(
+    src: dict[str, bytes], base: str, split: str,
+) -> bool:
+    """True when the split's own `.txt` is byte-identical to its base's.
+
+    `3901_2` ships a verbatim copy of `3901.txt` (same 490 tokens). Real
+    continuation splits are re-cuts of comparable size (92-100% of the
+    base's token count: 1006_2 is 2788 vs 2776, 2401_2 908 vs 900), never
+    byte-identical, so equality is the discriminator. A duplicate split's
+    records are already in the base stream, so merging it would double
+    every wait and re-emit the base's own rows.
+    """
+    split_txt = load_txt(src.get(split, b""), split)
+    base_txt = load_txt(src.get(base, b""), base)
+    if split_txt is None or base_txt is None:
+        return False
+    return split_txt == base_txt
+
+
+def iter_decoded_splits(
+    src: dict[str, bytes], jp_data: bytes,
+) -> Iterator[tuple[str, str, list[dict], range]]:
+    """Yield split records and any replaced EN base statement indices."""
+    jp_names = {e.name for e in kcap.read_index(jp_data) if not e.is_folder}
+    for split in sorted(src):
+        base, sep, _suffix = split.rpartition("_")
+        # A standalone JP script owns its own timeline. A byte-identical EN
+        # text copy, such as 3901_2, contributes no new records to its base.
+        if not sep or base not in src or split + ".txt" in jp_names:
+            continue
+        txt = load_txt(jp_data, base)
+        if txt is None or _same_txt(src, base, split):
+            continue
+        payload, _ = load_bnr(src[split], split)
+        events = bnr_anchor.jp_spine_events(txt)
         if events and bnr_anchor.has_sync(payload):
-            anchors = bnr_anchor.anchor_stmts(
-                payload, bnr_anchor.next_event_map(events))
-    if anchors is None:
-        try:
-            entries = {e.name: e for e in kcap.read_index(data)
-                       if not e.is_folder}
-            tentry = entries[script + ".txt"]
-            txt = data[tentry.offset:tentry.offset + tentry.length]
-            if tentry.is_compressed:
-                orig, lz = lzss.split_datahdr(txt)
-                txt = lzss.decompress(lz, orig)
-            txt_tokens = [t.decode("cp932", "replace") for t in txt.split(b",")]
-            toks = parse_txt.split_tokens(txt)
-            events, _ = parse_txt.parse_tokens(toks)
-        except KeyError:
-            events = []
-    m = len(events)
+            # The unsplit JP stream includes time-mode changes from any
+            # earlier fragments. Some inputs provide only the JP text spine.
+            try:
+                native_payload, _ = load_bnr(jp_data, base)
+            except KeyError:
+                native_payload = None
+            base_payload, _ = load_bnr(src[base], base)
+            rows, resume, prefix = _decode_split(payload, events, base, base_payload, native_payload)
+            if rows:
+                replaced = range(0)
+                base_txt = load_txt(src[base], base) if resume is not None else None
+                if resume is not None and base_txt is not None:
+                    replaced = _base_split_call_stmts(
+                        base_payload, base_txt, split, bnr_anchor.next_event_map(events), resume, prefix)
+                yield split, base, rows, replaced
+
+
+def decode_statements(
+    payload: bytes,
+    anchors: list[int] | None,
+    n_events: int,
+    txt_tokens: list[str] | None = None,
+    conf_for: Callable[[int], str] | None = None,
+    base_script: str | None = None,
+    *,
+    initial_tod: int = 0,
+    skip_stmts: set[int] | None = None,
+) -> list[dict]:
+    """Decode one .bnr statement stream into per-event records.
+
+    Shared by `decode_script` (a script's own `.bnr`) and the MAO `_N` split
+    merger (`split_records`), so a split contributes exactly the same record
+    families as a base file. `anchors[i]` is the event index statement `i`
+    belongs to; without anchors the fractional `stmt/n * events` guess is
+    used. `conf_for(i)` may return a confidence for statement `i`; the split
+    merger downgrades tail statements without a proven native anchor.
+    `base_script` feeds the (4,139) VX voice-key prefix when the record
+    carries no chapter id (upstream `presentation_records` contract).
+    """
+    bodies = _stmt_bodies(payload)
+    m = n_events
     recs: list[dict] = []
-    tod = 0
+    tod = initial_tod
     last_ev = 0
     # SE plays (opcode (4,164), conf high) mapped by statement index.
     se_by_stmt = {r["stmt"]: r["se"] for r in find_se(payload)}
     stmts = list(iter_statements(payload))
     n = len(stmts)
-    base_script = script.split("_")[0]
     for idx, off, pushes, ops, _raw, fl in stmts:
+        if skip_stmts and idx in skip_stmts:
+            continue
         op_set = set(ops)
         if anchors is not None:
             ev = anchors[idx]
@@ -1125,6 +1285,7 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         s = [s32(x) for x in pushes]
         tod = _update_tod(s, ops, tod)
         body = bodies[idx] if idx < len(bodies) else []
+        n_before = len(recs)
         recs.extend(presentation_records(body, ev, txt_tokens, base_script))
         recs.extend(bmp_records(body, txt_tokens, ev))
         recs.extend(mode_records(body, ev, True))
@@ -1277,7 +1438,53 @@ def decode_script(data: bytes, script: str) -> list[dict]:
                              "cam": {"zoom": round(zoom, 2),
                                      "dur": round(dur, 1) if dur else 1.0},
                              "conf": "hypothesis"})
+        if conf_for is not None and conf_for(idx) != "high":
+            for r in recs[n_before:]:
+                r["conf"] = "hypothesis"
     return dedupe_recs(recs)
+
+
+def decode_script(data: bytes, script: str, *, skip_stmts: set[int] | None = None) -> list[dict]:
+    """Decode one script's own `.bnr` into per-event records."""
+    payload, _ = load_bnr(data, script)
+    # Exact anchors via the JP token spine (bnr_anchor): the stream's
+    # (4,131)/(4,144) line labels carry JP token coordinates; a record
+    # belongs to the next label at-or-after it. Falls back to fractional
+    # placement when no --jp spine is available.
+    events: list[dict] = []
+    anchors: list[int] | None = None
+    txt_tokens: list[str] | None = None
+    if JPGAME is not None:
+        try:
+            e = {x.name: x for x in kcap.read_index(JPGAME)
+                 if not x.is_folder}[script + ".txt"]
+            txt = JPGAME[e.offset:e.offset + e.length]
+            if e.is_compressed:
+                orig, lz = lzss.split_datahdr(txt)
+                txt = lzss.decompress(lz, orig)
+            txt_tokens = [t.decode("cp932", "replace") for t in txt.split(b",")]
+            events = bnr_anchor.jp_spine_events(txt)
+        except KeyError:
+            events = []
+        if events and bnr_anchor.has_sync(payload):
+            anchors = bnr_anchor.anchor_stmts(
+                payload, bnr_anchor.next_event_map(events))
+    if anchors is None:
+        try:
+            entries = {e.name: e for e in kcap.read_index(data)
+                       if not e.is_folder}
+            tentry = entries[script + ".txt"]
+            txt = data[tentry.offset:tentry.offset + tentry.length]
+            if tentry.is_compressed:
+                orig, lz = lzss.split_datahdr(txt)
+                txt = lzss.decompress(lz, orig)
+            txt_tokens = [t.decode("cp932", "replace") for t in txt.split(b",")]
+            toks = parse_txt.split_tokens(txt)
+            events, _ = parse_txt.parse_tokens(toks)
+        except KeyError:
+            events = []
+    return decode_statements(payload, anchors, len(events), txt_tokens,
+                             base_script=script.split("_")[0], skip_stmts=skip_stmts)
 
 
 # Standing-sprite prefix table, proven from WA2.exe .rdata strings
@@ -1334,47 +1541,21 @@ def main() -> None:
             if e.is_folder or not e.name.endswith(".bnr"):
                 continue
             src[e.name[:-4]] = data
+    splits = list(iter_decoded_splits(src, JPGAME)) if JPGAME is not None else []
+    replaced_stmts: dict[str, set[int]] = {}
+    for _, base, _, replaced in splits:
+        replaced_stmts.setdefault(base, set()).update(replaced)
     recs = {}
     for script in sorted(src):
-        rows = decode_script(src[script], script)
+        rows = decode_script(src[script], script, skip_stmts=replaced_stmts.get(script))
         if rows:
             recs[script] = rows
-    # MAO `_N` splits carry the H-scene image/CG timeline for a few scripts
-    # (e.g. 2504_2 -> 2504). Their (3,X) labels are JP token coordinates, so
-    # map them through the base JP spine and merge image and EroMode records; voices,
-    # sprites and ambience already come from the base .bnr.
-    if JPGAME is not None:
-        jp_entries = {x.name: x for x in kcap.read_index(JPGAME)
-                      if not x.is_folder}
-        for split in sorted(recs):
-            if "_" not in split:
-                continue
-            # Standalone JP scripts (e.g. 1008_020..1012_030, 3014_2/_3) exist
-            # in script.pak and own their own timelines; only true MAO-only `_N`
-            # splits (absent from JP script.pak) should merge into their base.
-            if (split + ".txt") in jp_entries:
-                continue
-            base = split.rsplit("_", 1)[0]
-            if base not in recs:
-                continue
-            e = jp_entries.get(base + ".txt")
-            if e is None:
-                continue
-            try:
-                txt = JPGAME[e.offset:e.offset + e.length]
-                if e.is_compressed:
-                    orig, lz = lzss.split_datahdr(txt)
-                    txt = lzss.decompress(lz, orig)
-                base_events = bnr_anchor.jp_spine_events(txt)
-                payload, _ = load_bnr(src[split], split)
-            except KeyError:
-                continue
-            extra = split_image_records(payload, base_events)
-            if extra:
-                merged = sorted(recs[base] + extra, key=lambda r: r["ev"])
-                recs[base] = dedupe_recs(merged)
-                print(f"bnr: merged {len(extra)} image/mode recs "
-                      f"from {split} into {base}")
+    for split, base, extra, _ in splits:
+        # At the resume event, finish the verified tail before running
+        # the base's continuation at the same event.
+        merged = sorted(extra + recs.get(base, []), key=lambda r: r["ev"])
+        recs[base] = dedupe_recs(merged)
+        print(f"bnr: merged {len(extra)} recs from {split} into {base}")
     n_high = sum(1 for v in recs.values() for r in v if r["conf"] == "high")
     n_hyp = sum(1 for v in recs.values() for r in v if r["conf"] != "high")
     flat = [r for v in recs.values() for r in v]

@@ -55,7 +55,7 @@ import kcap  # noqa: E402
 import lzss  # noqa: E402
 import parse_txt  # noqa: E402
 from extract_assets import decode_lac_name  # noqa: E402
-from proto_bgm import iter_statements, load_bnr, s32  # noqa: E402
+from proto_bgm import iter_statements, load_bnr, load_txt, s32  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Proven anchor extraction
@@ -713,7 +713,15 @@ def main() -> None:
     cmap: dict[str, dict[str, int]] = {}
     volmap: dict[str, dict[str, int]] = {}
     smap: dict[str, dict[str, str]] = {}
-    n_exact = n_frac = n_rec = n_spk = 0
+    n_exact = n_frac = n_rec = n_spk = n_split = 0
+    # MAO `_N` splits (`2504_2`, `2031_3`, ...) are merged into their base
+    # by build_ir/decode_bnr and are NOT in scripts/index.json, so the IR
+    # has no `ir/<split>.json` and this loop would skip them. Their voice
+    # records are real: the split owns its segment's (4,138)
+    # stream, and the base .bnr's NNN values are the complement of the
+    # split's. Without this pass every split segment plays silent
+    # (2,600+ lines across 24 files).
+    split_voice = split_voice_anchors(src, jp_data)
     for script in sorted(src):
         fn = os.path.join(ir_dir, script + ".json")
         if not os.path.isfile(fn):
@@ -729,16 +737,27 @@ def main() -> None:
             rvols = voice_vols(src[script], script)
         except KeyError:
             continue
-        if not recs:
+        # A base .bnr with no (4,138) of its own can still be covered by a
+        # split, so an empty base is not a reason to skip the script; the
+        # split pass below seeds the entry. Only a script with neither is
+        # dropped.
+        if not recs and script not in split_voice:
             continue
         n_rec += len(recs)
         # Character slot per voiced event (EroMode voice filtering). Only
         # exact JP-spine anchors are emitted; unknown lines stay unfiltered.
         chars = voice_chars_exact(src[script], script, jp_data)
+        split_chars = split_voice.get(script)
+        if split_chars:
+            # Split records share the base JP spine's tokens, so their
+            # character slots land on base events directly.
+            for ev, ch in split_chars["chars"].items():
+                chars.setdefault(ev, ch)
         if chars:
             cmap[script] = chars
         rows: dict[str, object] = {}
         vol_rows: dict[str, int] = {}
+        exact_done = False
         nnn_to_vol = {nnn: vol for (_i, _n, nnn, _d), vol in zip(recs, rvols)}
 
         # ---- exact chain (JP txt + MAO + voice keys) ----
@@ -758,7 +777,6 @@ def main() -> None:
                      if script in mao_files else None)
         mao_lines = ([l for p in mao_parts for l in p]
                      if mao_parts is not None else None)
-        placed_frac: dict[int, int] | None = None
         if mao_lines is not None and mao_parts is not None:
             ev_pairs = [(_norm_en(events[i].get("text") or ""),
                          jp_norm(events[i].get("text") or ""))
@@ -840,34 +858,38 @@ def main() -> None:
                 if isinstance(sp, str) and sp in name_map:
                     smap.setdefault(script, {})[str(i)] = name_map[sp]
                     n_spk += 1
-            if vmap.get(script):
-                continue
+            exact_done = bool(vmap.get(script))
         elif global_spk:
             for i, _t in voiced:
                 sp = events[i].get("speaker")
                 if isinstance(sp, str) and sp in global_spk:
                     smap.setdefault(script, {})[str(i)] = global_spk[sp]
                     n_spk += 1
-        # ---- fallbacks ----
-        m = len(events)
-        fracs = [(idx / max(1, n), nnn, is_dialog)
-                 for idx, n, nnn, is_dialog in recs]
-        if placed_frac is None:
+        # ---- fractional fallback ----
+        if not exact_done:
+            m = len(events)
+            fracs = [(idx / max(1, n), nnn, is_dialog)
+                     for idx, n, nnn, is_dialog in recs]
             placed_frac = assign_nnn(fracs, voiced, m)
-        for ev, nnn in placed_frac.items():
-            v = nnn_to_vol.get(nnn, 256)
-            if main_keys or ic_keys:
-                key = resolve_voice_key(script, nnn, main_keys, ic_keys)
-                if key is not None:
-                    rows[str(ev)] = key
-                    if 0 <= v < 256:
-                        vol_rows[str(ev)] = v
-                    n_frac += 1
-                    continue
-            rows[str(ev)] = nnn
-            if 0 <= v < 256:
-                vol_rows[str(ev)] = v
-            n_frac += 1
+            for ev, nnn in placed_frac.items():
+                v = nnn_to_vol.get(nnn, 256)
+                if main_keys or ic_keys:
+                    key = resolve_voice_key(script, nnn, main_keys, ic_keys)
+                    if key is not None:
+                        rows[str(ev)] = key
+                        if 0 <= v < 256:
+                            vol_rows[str(ev)] = v
+                        n_frac += 1
+                        continue
+                rows[str(ev)] = nnn
+                if 0 <= v < 256:
+                    vol_rows[str(ev)] = v
+                n_frac += 1
+        # Split records last, from one call site: they cover events the base
+        # .bnr's NNN values never address (the split owns that segment's
+        # stream), so they fill holes rather than overwriting base rows.
+        n_split += _apply_split_rows(
+            script, rows, split_voice, main_keys, ic_keys, vol_rows)
         if rows:
             vmap[script] = rows
         if vol_rows:
@@ -883,9 +905,43 @@ def main() -> None:
     with open(sp_path, "w", encoding="utf-8") as f:
         json.dump({"version": 1, "speakers": smap}, f)
     print(f"voice: {len(vmap)} scripts, {n_exact} exact + {n_frac} fractional "
+          f"+ {n_split} from MAO splits "
           f"of {n_rec} records; character ids for {len(cmap)} scripts, "
           f"attenuated vols for {sum(len(v) for v in volmap.values())} lines -> {out_path}")
     print(f"speakers: {len(smap)} scripts, {n_spk} overrides -> {sp_path}")
+
+
+def _apply_split_rows(
+    script: str,
+    rows: dict[str, object],
+    split_voice: dict[str, dict[str, dict]],
+    main_keys: set[str],
+    ic_keys: set[str],
+    vol_rows: dict[str, int] | None = None,
+) -> int:
+    """Fill `rows` with the split's voice keys, never overwriting base rows.
+
+    `vol_rows` (voicemap.vols) receives the split's authored per-line
+    attenuation, so a split line authored at vol 128 is not played at full
+    volume just because the base .bnr never covered it.
+    """
+    split_rows = split_voice.get(script)
+    if not split_rows:
+        return 0
+    added = 0
+    for ev, nnn in split_rows["map"].items():
+        if ev in rows:
+            continue
+        key = resolve_voice_key(script, nnn, main_keys, ic_keys)
+        if key is None:
+            continue
+        rows[ev] = key
+        if vol_rows is not None:
+            vol = (split_rows.get("vols") or {}).get(ev)
+            if vol is not None:
+                vol_rows[ev] = vol
+        added += 1
+    return added
 
 
 def _jp_events(jp_data: bytes, script: str) -> list[dict]:
@@ -898,6 +954,102 @@ def _jp_events(jp_data: bytes, script: str) -> list[dict]:
                 blob = lzss.decompress(lz, orig)
             return parse_txt.parse_tokens(parse_txt.split_tokens(blob))[0]
     raise KeyError(script + ".txt")
+
+
+def split_voice_anchors(
+    src: dict[str, bytes], jp_data: bytes | None,
+) -> dict[str, dict[str, dict]]:
+    """Voice records of MAO `_N` splits, anchored onto their base script.
+
+    A split `.bnr` (e.g. `2504_2`) is not a script the player opens: its
+    `.txt` is absent from `script.pak`, so `build_ir` folds its tokens into
+    the base and `scripts/index.json` never lists it. Its `(4,138)` voice
+    stream is the split segment's, and the base `.bnr`'s NNN values are
+    exactly the complement of the split's, so a split record is NOT a
+    duplicate of a base record.
+
+    The split's `(3,X)` labels are JP-token coordinates on the base spine,
+    so X resolves through `bnr_anchor.next_event_map` to a base IR event
+    index. Statements after the split's final line label resolve only to
+    that label, so they are dropped here: a voice clip needs a proven line
+    to sit on. This is stricter than `decode_bnr.split_records`, which keeps
+    non-mode tail records at `high` because a closing BGM stop or backdrop
+    clear still fires from the clamped label.
+
+    Returns `{base: {"map": {ev: nnn}, "chars": {ev: chr},
+    "vols": {ev: vol}}}`; `vols` only carries authored attenuation
+    (`(4,138)` arg1 < 256). Pure apart from reading the caller's
+    already-loaded pak bytes.
+    """
+    out: dict[str, dict[str, dict]] = {}
+    if jp_data is None:
+        return out
+    jp_names = {e.name for e in kcap.read_index(jp_data) if not e.is_folder}
+    base_of: dict[str, str] = {}
+    for split in sorted(src):
+        if "_" not in split:
+            continue
+        # Standalone JP scripts (1008_020..1012_030, 3014_2/_3) exist in
+        # script.pak and own their own timelines; only MAO-only `_N`
+        # splits merge into a base.
+        if (split + ".txt") in jp_names:
+            continue
+        base = split.rsplit("_", 1)[0]
+        if base not in src or (base + ".txt") not in jp_names:
+            continue
+        # A split whose .txt is byte-identical to its base is a duplicate
+        # copy (3901_2 == 3901), not a continuation: its voice records
+        # repeat the base's own, so merging would re-voice the same lines.
+        # Real splits are re-cuts of comparable size (92-100% of the base's
+        # tokens), so byte equality — not length — is the discriminator.
+        split_txt = load_txt(src.get(split, b""), split)
+        base_txt = load_txt(src.get(base, b""), base)
+        if split_txt is not None and split_txt == base_txt:
+            continue
+        base_of[split] = base
+    for split, base in base_of.items():
+        try:
+            base_events = _jp_events(jp_data, base)
+            payload, _ = load_bnr(src[split], split)
+        except KeyError:
+            continue
+        next_ev = bnr_anchor.next_event_map(base_events)
+        anchors = bnr_anchor.anchor_stmts(payload, next_ev)
+        statements = list(iter_statements(payload))
+        labels = [i for i, _o, _p, ops, _r, _f in statements
+                  if any(o == 3 for o, _ in ops)
+                  and any(o == 4 and a in (131, 144) for o, a in ops)]
+        last_label = labels[-1] if labels else -1
+        # Voice records are only meaningful on a display line. The exact
+        # chain always lands on one via `voiced[...]`; this path resolves
+        # through the token spine, which can clamp onto a latch, so check
+        # the target event is say/narrate instead of emitting an inert clip
+        # (1006 ev 2686 was a latch).
+        display = {i for i, e in enumerate(base_events)
+                   if e.get("t") in ("say", "narrate")}
+        entry = out.setdefault(base, {"map": {}, "chars": {}, "vols": {}})
+        for idx, _o, pushes, ops, _r, _f in statements:
+            if idx > last_label:
+                continue
+            if not any(o == 4 and a == 138 for o, a in ops) or len(pushes) < 5:
+                continue
+            ev = anchors[idx]
+            if ev not in display:
+                continue
+            nnn = s32(pushes[4])
+            chr_slot = s32(pushes[0])
+            vol = s32(pushes[1])
+            # First record wins: a split cannot override the base .bnr's
+            # own resolution for an event it also covers.
+            if str(ev) in entry["map"]:
+                continue
+            entry["map"][str(ev)] = nnn
+            entry["chars"][str(ev)] = chr_slot
+            # (4,138) arg1 is the per-line attenuation the player applies
+            # via voicemap.vols; 256 is full volume and stays implicit.
+            if 0 <= vol < 256:
+                entry["vols"][str(ev)] = vol
+    return out
 
 
 if __name__ == "__main__":

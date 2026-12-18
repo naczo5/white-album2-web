@@ -11,7 +11,8 @@ volume. Engine otherwise sustains BGM across files.
 Placement: with `--jp` the .bnr `(3,X)` line labels anchor each play to the
 JP-spine event exactly (tools/bnr_anchor.py); without it, the
 `stmt/n_stmts * m` fractional guess is used (accurate to the scene, ±a few
-lines within it).
+lines within it). With JP data, split fragments also contribute their
+high-confidence inline BGM cues to the base script's lookup timeline.
 
 Output (build artifact, NOT committed game content - only track numbers +
 event indices, like flow.json option labels):
@@ -38,6 +39,7 @@ import kcap  # noqa: E402
 import lzss  # noqa: E402
 import parse_txt  # noqa: E402
 import bnr_anchor  # noqa: E402
+from decode_bnr import iter_decoded_splits  # noqa: E402
 from proto_bgm import (  # noqa: E402
     code_off, find_bgm, find_bgm_vol, frames_to_ms, load_bnr,
 )
@@ -97,6 +99,10 @@ def build(paks: list[str], game_dir: str | None = None,
         with open(jp_path, "rb") as f:
             JPDATA = f.read()
         print(f"bgm: exact anchors via {jp_path}")
+    splits = list(iter_decoded_splits(src, JPDATA)) if JPDATA is not None else []
+    replaced_stmts: dict[str, set[int]] = {}
+    for _, base, _, replaced in splits:
+        replaced_stmts.setdefault(base, set()).update(replaced)
     cues: dict[str, list[dict]] = {}
     n_play = n_stop = n_vol = 0
     missing_tracks: set[int] = set()
@@ -139,8 +145,11 @@ def build(paks: list[str], game_dir: str | None = None,
             except KeyError:
                 events = []
         m = len(events)
+        replaced = replaced_stmts.get(script, set())
         rows: list[dict] = []
         for p in plays:
+            if p["stmt"] in replaced:
+                continue
             if anchors is not None:
                 ev = anchors[p["stmt"]]
             else:
@@ -164,6 +173,8 @@ def build(paks: list[str], game_dir: str | None = None,
             rows.append(row)
             n_play += 1
         for s in stops:
+            if s["stmt"] in replaced:
+                continue
             if anchors is not None:
                 ev = anchors[s["stmt"]]
             else:
@@ -178,6 +189,8 @@ def build(paks: list[str], game_dir: str | None = None,
             rows.append(srow)
             n_stop += 1
         for v in vols:
+            if v["stmt"] in replaced:
+                continue
             if anchors is not None:
                 ev = anchors[v["stmt"]]
             else:
@@ -197,7 +210,25 @@ def build(paks: list[str], game_dir: str | None = None,
             del r["_stmt"]
         if rows:
             cues[script] = rows
-    print(f"bgm: {len(cues)} scripts, {n_play} plays, {n_stop} stops, {n_vol} vol cues")
+    n_split = 0
+    for _split, base, records, _replaced in splits:
+        split_cues = []
+        for record in records:
+            if record["conf"] != "high" or "bgm" not in record:
+                continue
+            cue = {"ev": record["ev"], **record["bgm"]}
+            track = cue.get("track")
+            if track is not None and have and track not in have:
+                cue["missing"] = True
+                missing_tracks.add(track)
+            split_cues.append(cue)
+        if split_cues:
+            # Match BNR ordering at the resume event: the split's tail
+            # runs before the base's continuation.
+            cues[base] = sorted(split_cues + cues.get(base, []), key=lambda cue: cue["ev"])
+            n_split += len(split_cues)
+    print(f"bgm: {len(cues)} scripts, {n_play} plays, {n_stop} stops, {n_vol} vol cues"
+          f" + {n_split} merged split cues")
     if missing_tracks:
         print(f"bgm: tracks cued but absent from BGM.PAKs: {sorted(missing_tracks)} "
               f"(player sustains previous BGM; see docs/QA.md)")

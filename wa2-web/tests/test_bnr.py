@@ -586,16 +586,16 @@ def test_decode_rejects_out_of_range_channels():
     assert not [r for r in recs if "amb" in r]
 
 
-def test_split_image_records_anchor_to_base_token():
+def test_split_records_anchor_to_base_token():
     # A MAO `_N` split's (3,X) label maps through the base JP spine's
     # next_event_map. 2504_2's grp CGs must land on base 2504 ev 730 etc.
-    from decode_bnr import split_image_records
+    from decode_bnr import split_records
     payload = lscr_payload(
         stmt(pushes(1) + [4, 221])
         + stmt(pushes(1, 20490, 0, 90, 0, 0, 0) + [4, 148])
         + stmt([3, 730, 4, 144]),
     )
-    recs = split_image_records(payload, [{"tok": 730}])
+    recs = split_records(payload, [{"tok": 730}])
     assert {"ev": 0, "ero": True, "conf": "high"} in recs
     grp = [r for r in recs if r.get("layer") == "grp"]
     assert len(grp) == 1
@@ -604,20 +604,172 @@ def test_split_image_records_anchor_to_base_token():
 
 
 def test_split_trailing_ero_exit_is_not_playback_evidence():
-    from decode_bnr import split_image_records
+    from decode_bnr import split_records
     payload = lscr_payload(
         stmt(pushes(1) + [4, 221])
         + stmt([3, 10, 4, 131])
         + stmt(pushes(0, 0) + [4, 221]),
     )
-    rows = split_image_records(payload, [{"tok": 10}])
+    rows = split_records(payload, [{"tok": 10}])
     assert {"ev": 0, "ero": True, "conf": "high"} in rows
     assert {"ev": 0, "ero": False, "conf": "hypothesis"} in rows
 
 
+def test_split_records_carry_bgm_and_ambience_into_base():
+    # The split is never played on its own (no IR, absent from
+    # scripts/index.json), so everything it carries must land on the base:
+    # 2504_2's BGM play at its first line is what keeps the segment scored
+    # after the base's ev-727 StopBGM. Merging images alone left it silent.
+    from decode_bnr import split_records
+    payload = lscr_payload(
+        stmt(pushes(1) + [4, 221])
+        + stmt(pushes(46, -2, 1, 255) + [4, 158])
+        + stmt(pushes(0, 3012, 0, 0, 120, 0) + [4, 165])
+        + stmt([3, 1, 4, 131])
+    )
+    recs = split_records(payload, [{"t": "say", "tok": 0},
+                                         {"t": "say", "tok": 1}])
+    bgm = [r for r in recs if "bgm" in r]
+    assert bgm == [{"ev": 1, "bgm": {"fade": -2, "track": 46},
+                    "conf": "high"}]
+    amb = [r for r in recs if "amb" in r]
+    assert amb and amb[0]["ev"] == 1 and amb[0]["amb"]["se"] == 3012
+
+
+def test_split_records_carry_standing_sprites():
+    # The old image-only merger emitted waits and ero too, so a wait/ero
+    # assertion passes pre-fix and proves nothing. Standing sprites are a
+    # family it dropped (1006 alone gains 207 spr records), so this fails
+    # on the old code.
+    from decode_bnr import split_records
+    payload = lscr_payload(
+        stmt(pushes(2, 1111, 1, 7, 0, 30, 96, 128) + [4, 154])
+        + stmt([3, 1, 4, 131])
+    )
+    recs = split_records(payload, [{"t": "say", "tok": 0},
+                                   {"t": "say", "tok": 1}])
+    spr = [r for r in recs if "spr" in r]
+    assert spr and spr[0]["spr"]["stem"] == "set001111"
+    assert spr[0]["sprStyle"] == {"layer": 7, "alpha": 96}
+
+
+def test_split_tail_without_a_native_continuation_is_reference_only():
+    from decode_bnr import split_records
+    payload = lscr_payload(
+        stmt([3, 0, 4, 131])
+        + stmt(pushes(180) + [4, 159])
+        + stmt(pushes(90, 0, 0) + [4, 194])
+        + stmt(pushes(0, 0, 0, 90, 0, 0, 0) + [4, 146])
+        + stmt(pushes(0) + [4, 221])
+    )
+    rows = split_records(payload, [{"t": "say", "tok": 0}], native_payload=payload)
+    assert [next(key for key in ("bgm", "wait", "clear", "ero") if key in row)
+            for row in rows] == ["bgm", "wait", "clear", "ero"]
+    assert all(r["ev"] == 0 and r["conf"] == "hypothesis" for r in rows)
+
+
+def test_split_tail_recovers_native_anchor_for_matching_prefix():
+    from decode_bnr import split_records
+    stop = stmt(pushes(180) + [4, 159])
+    wait = stmt(pushes(90, 0, 0) + [4, 194])
+    label = stmt([3, 0, 4, 131])
+    split = lscr_payload(label + stop + wait + wait)
+    native = lscr_payload(label + stop + wait + stmt([3, 2, 4, 131]))
+    events = [{"tok": 0, "t": "say"}, {"tok": 1, "t": "latch"}, {"tok": 2, "t": "say"}]
+    rows = split_records(split, events, native_payload=native)
+    assert rows == [
+        {"ev": 2, "bgm": {"stop": True, "fade": 180, "fadeMs": 3000}, "conf": "high"},
+        {"ev": 2, "wait": 90, "conf": "high"},
+        {"ev": 2, "wait": 90, "conf": "hypothesis"},
+    ]
+
+
+def test_split_resume_replaces_only_the_base_call_prelude(tmp_path, monkeypatch):
+    import json
+    import build_bgm
+    import decode_bnr
+
+    start = stmt([3, 1, 4, 131])
+    resume = stmt([3, 2, 4, 131])
+    cleanup = stmt(pushes(1) + [4, 132]) + stmt(pushes(-1, 0) + [4, 143])
+    wait = stmt(pushes(180, 0, 0) + [4, 194])
+    stop = stmt(pushes(150) + [4, 159])
+    play = stmt(pushes(41, -2, 1, 255) + [4, 158])
+    tail = cleanup + wait + stop + stmt(pushes(0, 0) + [4, 221])
+    continuation = wait + wait + play + resume
+    en_pak = tmp_path / "en.pak"
+    en_pak.write_bytes(_kcap({
+        "2504.txt": b",One.,Two.,2504_2",
+        "2504.bnr": lscr_payload(
+            start + cleanup + wait + stmt(pushes(60) + [4, 159])
+            + stmt([3, 3] + pushes(0) + [4, 1]) + continuation),
+        "2504_2.bnr": lscr_payload(start + tail),
+    }))
+    jp_pak = tmp_path / "script.pak"
+    jp_pak.write_bytes(_kcap({
+        "2504.txt": b",One.,Two.",
+        "2504.bnr": lscr_payload(start + tail + continuation),
+    }))
+    bnr_out = tmp_path / "bnr.json"
+    monkeypatch.setattr(decode_bnr, "JPGAME", None)
+    monkeypatch.setattr(sys, "argv",
+                        ["decode_bnr.py", str(en_pak), str(bnr_out), "--jp", str(jp_pak)])
+    decode_bnr.main()
+    rows = json.loads(bnr_out.read_bytes())["recs"]["2504"]
+    assert [r["wait"] for r in rows if "wait" in r] == [180, 180, 180]
+    bgm = build_bgm.build([str(en_pak)], jp_path=str(jp_pak))["cues"]["2504"]
+    assert bgm == [
+        {"ev": 1, "stop": True, "fade": 150, "fadeMs": 2500},
+        {"ev": 1, "track": 41, "fade": -2},
+    ]
+    assert bgm == [{"ev": r["ev"], **r["bgm"]} for r in rows if "bgm" in r]
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_2504_split_merge_scores_the_split_segment_corpus():
+    # Regression: the base .bnr stops BGM at ev 727 and the split owns
+    # everything after it. Decoding images only left the whole 2504 split
+    # with no BGM cue at all (silent for ~330 lines).
+    import bnr_anchor
+    import decode_bnr
+    import kcap
+    import lzss
+    with open(SCRIPT_PAK, "rb") as f:
+        jp = f.read()
+    entry = next(e for e in kcap.read_index(jp) if e.name == "2504.txt")
+    txt = jp[entry.offset:entry.offset + entry.length]
+    if entry.is_compressed:
+        size, compressed = lzss.split_datahdr(txt)
+        txt = lzss.decompress(compressed, size)
+    with open(os.environ["WA2_EN_PAK"], "rb") as f:
+        en = f.read()
+    decode_bnr.JPGAME = jp
+    try:
+        base = decode_bnr.decode_script(en, "2504")
+        payload, _ = decode_bnr.load_bnr(en, "2504_2")
+        extra = decode_bnr.split_records(
+            payload, bnr_anchor.jp_spine_events(txt))
+    finally:
+        decode_bnr.JPGAME = None
+    # The base stops BGM at 727 and does not restart it before 1048; the
+    # split's play must fill that hole.
+    base_stop = [r["ev"] for r in base
+                 if r.get("bgm", {}).get("stop") and r["ev"] == 727]
+    assert base_stop, "fixture changed: 2504 ev-727 StopBGM missing"
+    split_play = [r for r in extra
+                  if r.get("bgm", {}).get("track") == 46]
+    assert split_play and split_play[0]["ev"] == 730
+    merged = sorted(base + extra, key=lambda r: r["ev"])
+    scored = [r for r in merged
+              if 727 < r["ev"] < 1048 and r.get("bgm", {}).get("track")]
+    assert scored, "the 2504 split window has no BGM after the merge"
+
+
 @pytest.mark.skipif(not os.environ.get("WA2_EN_PAK"), reason="BYOA EN pak not provided")
 def test_2504_split_trailing_ero_exit_corpus():
-    from decode_bnr import load_bnr, split_image_records
+    from decode_bnr import load_bnr, split_records
     payload, _ = load_bnr(open(os.environ["WA2_EN_PAK"], "rb").read(), "2504_2")
     stmts = list(iter_statements(payload))
     assert stmts[716][1] == 0x7a98 and (3, 1050) in stmts[716][3]
@@ -634,9 +786,11 @@ def test_2504_split_trailing_ero_exit_corpus():
     if entry.is_compressed:
         size, compressed = lzss.split_datahdr(txt)
         txt = lzss.decompress(compressed, size)
-    rows = split_image_records(payload, bnr_anchor.jp_spine_events(txt))
+    native, _ = load_bnr(pak, "2504")
+    rows = split_records(payload, bnr_anchor.jp_spine_events(txt), native_payload=native)
     assert {"ev": 730, "ero": True, "conf": "high"} in rows
-    assert {"ev": 1047, "ero": False, "conf": "hypothesis"} in rows
+    assert {"ev": 1048, "wait": 150, "conf": "high"} in rows
+    assert {"ev": 1048, "ero": False, "conf": "high"} in rows
 
 
 # ------------------------------------- weather / shake / calendar ops ---
@@ -1254,3 +1408,299 @@ def test_decode_effct_camera_mask_anime_voice_and_modes(monkeypatch):
     }
     bad_clip = struct.pack("<II", 2, 1) + struct.pack("<HHHH", 1, 0, 0, 5) + struct.pack("<HHHH", 0, 0, 0, 0)
     assert convert_inas_ani(header + frame_hdr + piece_valid + piece_zero + bad_clip + b"rain.tga\x00", "bad.ani") is None
+
+
+# ------------------------------- split duplicate guard (decode side) ---
+#
+# `build_voice` got a synthetic duplicate-split test; `decode_bnr` did not,
+# and deleting the guard left all 84 tests green. The protection must not
+# rest on `3901_2` happening to ship a byte-identical `.txt` in en_main.pak:
+# if a future EN rebuild perturbs that copy, `3901` silently re-doubles its
+# waits and no gate fails.
+
+
+def _kcap(entries: dict[str, bytes]) -> bytes:
+    names = list(entries)
+    header = b"KCAP" + struct.pack("<III", 0, 0, len(names))
+    table = b""
+    payload = b""
+    off = 16 + 44 * len(names)
+    for name in names:
+        data = entries[name]
+        raw = name.encode("cp932")
+        table += struct.pack("<I", 0) + raw.ljust(24, b"\x00")[:24]
+        table += struct.pack("<IIII", 0xFFFFFFFF, 0x0000FFFF,
+                             off + len(payload), len(data))
+        payload += data
+    return header + table + payload
+
+
+def test_same_txt_flags_only_byte_identical_splits():
+    from decode_bnr import _same_txt
+    same = b",B990000.tga,,bak,Kazusa"
+    src = {"3901": _kcap({"3901.txt": same}),
+           "3901_2": _kcap({"3901_2.txt": same}),
+           "2504": _kcap({"2504.txt": b",base"}),
+           "2504_2": _kcap({"2504_2.txt": b",shorter"})}
+    assert _same_txt(src, "3901", "3901_2") is True
+    assert _same_txt(src, "2504", "2504_2") is False
+    # A missing .txt on either side is not evidence of a duplicate.
+    assert _same_txt({"a": _kcap({"a.txt": b",x"}), "b": _kcap({})},
+                     "a", "b") is False
+
+
+@pytest.mark.parametrize("native_tod", [None, 3])
+def test_split_uses_prior_time_mode_and_honors_its_own_override(native_tod):
+    from decode_bnr import iter_decoded_splits
+
+    def base_bnr(tod):
+        return lscr_payload(
+            stmt(pushes(tod) + [4, 170])
+            + stmt([3, 1, 4, 131])
+            + stmt(pushes(1) + [4, 170])  # Same event as the split's first backdrop.
+            + stmt([3, 2, 4, 131])
+        )
+
+    backdrop = stmt(pushes(1, 1033, 0, 30, 0, 0, 0) + [4, 146])
+    en = _kcap({
+        "2504.bnr": base_bnr(2),
+        "2504_2.bnr": lscr_payload(
+            backdrop + stmt([3, 2, 4, 131])
+            + stmt(pushes(0) + [4, 170]) + backdrop + stmt([3, 3, 4, 131])
+        ),
+    })
+    jp_entries = {"2504.txt": b",One.,Two.,Three."}
+    if native_tod is not None:
+        jp_entries["2504.bnr"] = base_bnr(native_tod)
+    [(_, _, rows, _)] = list(iter_decoded_splits({"2504": en, "2504_2": en}, _kcap(jp_entries)))
+    assert [(r["ev"], r["stems"]) for r in rows if r.get("layer") == "bak"] == [
+        (1, [f"10330{native_tod if native_tod is not None else 2}"]),
+        (2, ["103300"]),
+    ]
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_split_backdrops_match_unsplit_jp_corpus(monkeypatch):
+    from pathlib import Path
+    import decode_bnr
+    import kcap
+
+    jp = Path(SCRIPT_PAK).read_bytes()
+    en = Path(os.environ["WA2_EN_PAK"]).read_bytes()
+    sources = {e.name[:-4]: en for e in kcap.read_index(en)
+               if not e.is_folder and e.name.endswith(".bnr")}
+    monkeypatch.setattr(decode_bnr, "JPGAME", jp)
+    expected = {}
+    checked = 0
+    for split, base, rows, _ in decode_bnr.iter_decoded_splits(sources, jp):
+        backdrops = [r for r in rows if r.get("layer") == "bak" and r.get("stems")]
+        if not backdrops:
+            continue
+        if base not in expected:
+            expected[base] = {(r["ev"], tuple(r["stems"]))
+                              for r in decode_bnr.decode_script(jp, base)
+                              if r.get("layer") == "bak" and r.get("stems")}
+        for r in backdrops:
+            assert (r["ev"], tuple(r["stems"])) in expected[base], (split, r)
+            checked += 1
+    assert checked == 49
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_split_tails_match_unsplit_jp_corpus(monkeypatch):
+    from pathlib import Path
+    import bnr_anchor
+    import decode_bnr
+    import kcap
+
+    jp = Path(SCRIPT_PAK).read_bytes()
+    en = Path(os.environ["WA2_EN_PAK"]).read_bytes()
+    sources = {e.name[:-4]: en for e in kcap.read_index(en)
+               if not e.is_folder and e.name.endswith(".bnr")}
+    monkeypatch.setattr(decode_bnr, "JPGAME", jp)
+    waits = stops = 0
+    checked_resumes = 0
+    waits_before_calls = []
+    for split, base, merged, replaced in decode_bnr.iter_decoded_splits(sources, jp):
+        native, _ = decode_bnr.load_bnr(jp, base)
+        payload, _ = decode_bnr.load_bnr(en, split)
+        events = bnr_anchor.jp_spine_events(decode_bnr.load_txt(jp, base))
+        event_map = bnr_anchor.next_event_map(events)
+        split_anchors = bnr_anchor.anchor_stmts(payload, event_map)
+        split_end = max(split_anchors)
+        tail = [r for r in merged if r["ev"] > split_end and r["conf"] == "high"]
+        if not tail:
+            continue
+        native_rows = decode_bnr.decode_statements(
+            native, bnr_anchor.anchor_stmts(native, event_map), len(events), base_script=base)
+        resume = tail[-1]["ev"]
+        waits_before_calls.extend((base, r["ev"], r["wait"]) for r in tail if r.get("beforeCall"))
+        projected = [{k: v for k, v in r.items() if k != "beforeCall"} | {"ev": resume}
+                     if r.get("beforeCall") else r for r in tail]
+        assert projected == [r for r in native_rows if r["ev"] == resume][:len(tail)], split
+        waits += sum("wait" in r for r in tail)
+        stops += sum(r.get("bgm", {}).get("stop", False) for r in tail)
+        if replaced:
+            base_rows = decode_bnr.decode_script(en, base, skip_stmts=set(replaced))
+
+            def timed(rows):
+                return [r for r in rows if r["ev"] == resume and r["conf"] == "high"
+                        and any(k in r for k in ("wait", "bgm", "amb", "ambWait"))]
+
+            assert timed(tail + base_rows) == timed(native_rows), split
+            checked_resumes += 1
+    assert (waits, stops) == (22, 2)
+    assert checked_resumes == 20
+    assert waits_before_calls == [("3015", 737, 360)]
+
+
+def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):
+    # Both CLI outputs must skip the duplicate and carry the real split.
+    import build_bgm
+    import decode_bnr
+    dup_txt = b",B990000.tga,,bak,Kazusa"
+    # base carries its own BGM cue; the split carries a second one, so a
+    # duplicate merge would leave two cues on the same event
+    base_bnr = lscr_payload(
+        stmt(pushes(7, -2, 1, 255) + [4, 158])
+        + stmt([3, 0, 4, 131]))
+    split_bnr = lscr_payload(
+        stmt(pushes(46, -2, 1, 255) + [4, 158])
+        + stmt(pushes(128, 30) + [4, 161])
+        + stmt(pushes(60) + [4, 159])
+        + stmt([3, 2, 4, 131]))
+    label_only = lscr_payload(stmt([3, 0, 4, 131]))
+    en = _kcap({
+        "3901.bnr": base_bnr, "3901.txt": dup_txt,
+        "3901_2.bnr": split_bnr, "3901_2.txt": dup_txt,     # duplicate
+        "2504.bnr": base_bnr, "2504.txt": b",base",
+        "2504_2.bnr": split_bnr, "2504_2.txt": b",shorter",  # real split
+        "2504_3.bnr": split_bnr, "2504_3.txt": b",standalone",
+        "2505.bnr": label_only, "2505.txt": b",base",
+        "2505_2.bnr": split_bnr, "2505_2.txt": b",shorter",
+    })
+    jp = _kcap({
+        "3901.txt": b",One.,Two.",
+        "2504.txt": b",One.,Two.",
+        "2504_3.txt": b",One.,Two.",
+        "2505.txt": b",One.,Two.",
+    })
+    en_pak = tmp_path / "en.pak"
+    en_pak.write_bytes(en)
+    jp_pak = tmp_path / "jp.pak"
+    jp_pak.write_bytes(jp)
+    out = tmp_path / "bnr.json"
+    monkeypatch.setattr(sys, "argv",
+                        ["decode_bnr.py", str(en_pak), str(out),
+                         "--jp", str(jp_pak)])
+    decode_bnr.JPGAME = jp
+    try:
+        decode_bnr.main()
+    finally:
+        decode_bnr.JPGAME = None
+    import json
+    recs = json.loads(out.read_text("utf-8"))["recs"]
+    # duplicate: the base's own cue must not be joined by the split's
+    tracks = [r["bgm"].get("track") for r in recs["3901"] if "bgm" in r]
+    assert tracks == [7], recs["3901"]
+    # real split: both the base's and the split's cue reach the base
+    tracks = [r["bgm"].get("track") for r in recs["2504"] if "bgm" in r]
+    assert sorted(t for t in tracks if t) == [7, 46], recs["2504"]
+
+    bgm_out = tmp_path / "bgm.json"
+    monkeypatch.setattr(sys, "argv",
+                        ["build_bgm.py", str(en_pak), str(bgm_out),
+                         "--jp", str(jp_pak)])
+    build_bgm.main()
+    cues = json.loads(bgm_out.read_text("utf-8"))["cues"]
+    assert cues["3901"] == [{"ev": 0, "track": 7, "fade": -2}]
+    assert cues["2504"] == [
+        {"ev": 0, "track": 7, "fade": -2},
+        {"ev": 1, "track": 46, "fade": -2},
+        {"ev": 1, "vol": 128, "fade": 30, "fadeMs": 500},
+        {"ev": 1, "stop": True, "fade": 60, "fadeMs": 1000},
+    ]
+    assert cues["2504"] == [
+        {"ev": r["ev"], **r["bgm"]} for r in recs["2504"] if "bgm" in r
+    ]
+    assert cues["2504_3"] == cues["2504"][1:]
+    assert cues["2505"] == cues["2504"][1:]
+    assert cues["2505"] == [
+        {"ev": r["ev"], **r["bgm"]} for r in recs["2505"] if "bgm" in r
+    ]
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_split_windows_are_disjoint_from_base_corpus():
+    # docs/PARSING.md calls this an invariant "pinned by tests" and it was
+    # not: nothing compared the base's event window against the split's.
+    # If anchoring ever shifts so a split overlaps the base, records
+    # double-emit and the suite stayed green. `dedupe_recs` cannot save it —
+    # it only collapses ADJACENT identical rows and never collapses waits.
+    import bnr_anchor
+    import decode_bnr
+    import kcap
+    import lzss
+    with open(SCRIPT_PAK, "rb") as f:
+        jp = f.read()
+    jp_entries = {e.name: e for e in kcap.read_index(jp) if not e.is_folder}
+    with open(os.environ["WA2_EN_PAK"], "rb") as f:
+        en = f.read()
+    names = [e.name[:-4] for e in kcap.read_index(en)
+             if not e.is_folder and e.name.endswith(".bnr")]
+    decode_bnr.JPGAME = jp
+    checked = 0
+    try:
+        for split in sorted(names):
+            if "_" not in split or (split + ".txt") in jp_entries:
+                continue
+            base = split.rsplit("_", 1)[0]
+            if base not in names or (base + ".txt") not in jp_entries:
+                continue
+            if decode_bnr._same_txt({base: en, split: en}, base, split):
+                continue
+            entry = jp_entries[base + ".txt"]
+            txt = jp[entry.offset:entry.offset + entry.length]
+            if entry.is_compressed:
+                size, compressed = lzss.split_datahdr(txt)
+                txt = lzss.decompress(compressed, size)
+            payload, _ = decode_bnr.load_bnr(en, split)
+            extra = decode_bnr.split_records(
+                payload, bnr_anchor.jp_spine_events(txt), base)
+            base_rows = decode_bnr.decode_script(en, base)
+            if not extra:
+                continue
+            lo = min(r["ev"] for r in extra)
+            hi = max(r["ev"] for r in extra)
+            inside = [r for r in base_rows if lo <= r["ev"] <= hi]
+            assert not inside, (
+                f"{split}: {len(inside)} base records inside the split's "
+                f"anchored window {lo}..{hi} — merging would double-emit")
+            checked += 1
+    finally:
+        decode_bnr.JPGAME = None
+    assert checked >= 20, f"only {checked} splits exercised"
+
+
+def test_decode_statements_never_emits_an_unknown_confidence():
+    # Only "high" and "hypothesis" exist; the player treats anything else as
+    # ignorable. A caller bug (a typo'd sentinel, a fourth state) must fail
+    # closed to "hypothesis" rather than write an unknown token into the
+    # built JSON, where it would look like valid data to every reader.
+    import decode_bnr
+    payload = lscr_payload(stmt(pushes(1) + [4, 221]))
+    for sentinel in ("bogus", "tail", "hypothesis", ""):
+        rows = decode_bnr.decode_statements(
+            payload, [0], 1, conf_for=lambda _i, s=sentinel: s)
+        assert rows, sentinel
+        assert {r["conf"] for r in rows} <= {"high", "hypothesis"}, rows
+    # "high" still passes through untouched.
+    rows = decode_bnr.decode_statements(
+        payload, [0], 1, conf_for=lambda _i: "high")
+    assert rows[0]["conf"] == "high"

@@ -259,15 +259,88 @@ attenuation (`voicemap.vols`, 140 attenuated lines across 45 scripts). Setting
 changes apply live mid-scene across `#bgm`, `#voice`, `ch 1..3` external voices,
 ambient channels, and the active `<video>` movie player.
 
-### MAO `_N` split image timelines
+### MAO `_N` split timelines (whole record stream)
 
-MAO's `2504_2.bnr`-style splits carry the H-scene `(4,146/147/148)`
-image/CG timeline separately from the base `.bnr`. Their `(3,X)` labels
-are JP token coordinates, so `tools/decode_bnr.py` merges the split's
-image records into the base script through the base JP spine's
-`next_event_map` (`split_image_records`). 2504's `v204900`/`v205000`/
-`v205001` CGs land at ev 730/886/973; the player's CFG executed-range
-filter keeps CGs from unchosen branches off-stage.
+MAO's `2504_2.bnr`-style splits are **not** continuation files the player
+opens: their `.txt` is absent from `script.pak`, so `build_ir` folds their
+tokens into the base and `scripts/index.json` never lists them. Everything
+the split carries therefore has to be decoded **into** the base, or it is
+lost for the whole segment the split covers.
+
+Their `(3,X)` labels are JP token coordinates, so `tools/decode_bnr.py`
+anchors the split's statement stream through the base JP spine's
+`next_event_map` (`split_records`, which shares `decode_statements` with
+`decode_script`). That carries images/CGs, BGM `(4,158/159/161)`, SE and
+ambience `(4,164/165/166/167/168)`, waits `(4,194)`, sprites, BMP overlays,
+mode toggles and VFX. 2504's `v204900`/`v205000`/`v205001` CGs land
+at ev 730/886/973; the player's CFG executed-range filter keeps CGs from
+unchosen branches off-stage.
+
+The split decoder starts with the latest known `(4,170)` before its first
+anchored event in the unsplit JP bytecode. The EN base supplies that state
+when the JP archive supplies only the text spine. Within a fragment, a local
+`(4,170)` updates the mode for the next backdrop. The corpus check for #17
+found 49 named split backdrops across 23 fragments, all matching the native
+JP stem at the same event. Each already follows a local time-mode command.
+
+`build_bgm.py` projects the same high-confidence split music records into
+the base script's `bgm.json` cues in statement order. The reader uses that
+lookup after transition settlement and when loading or seeking. For `2504`,
+both timelines place `BGM_046` at ev 730, after the base's stop at ev 727.
+The reader corpus test checks forward playback, Skip, and a fresh load at
+ev 731, plus the image-load and error paths before the fade and wait. Other
+reader corpus cases check the mid-fade click at `3906:773`, ambient volume
+and stop fades at `2031:1793` and `3904:322–326`, and packed WaitSE completion
+or cancellation at `1006:1389`.
+
+Two invariants, both pinned by tests:
+
+- **The split's body is disjoint from the base's.** Across all 23 merged
+  splits the base `.bnr` emits **zero** records inside the fragment's own
+  event window, and the split's voice NNN values are the exact complement of
+  the base's. `dedupe_recs` cannot protect this: it only collapses
+  *adjacent* identical rows and never collapses waits, so overlap would
+  double-emit. `test_split_windows_are_disjoint_from_base_corpus` measures
+  the window overlap for every merged split. Decoding images only (the
+  previous behaviour) left every split-owned segment with no BGM cue at
+  all — 2504 stops BGM at ev 727 and the split's `BGM_046` at ev 730 was
+  dropped, so the scene played silent for ~330 lines.
+- **A duplicate split is skipped.** `3901_2`'s `.txt` is byte-identical to
+  `3901.txt` (same 490 tokens) — a copy, not a continuation. Real splits are
+  re-cuts of comparable size (92–100% of the base's token count), never
+  byte-equal, so equality is the discriminator. Merging it doubled every wait
+  on the same events; `_same_txt` rejects it, pinned on both the helper and
+  the `main()` call site.
+
+For a split's tail, the decoder finds the unique final split sync token in the
+unsplit JP stream and compares consecutive statement bodies up to the next
+native sync. The matching prefix executes at that next event, before the
+base continuation in both `bnr.json` and `bgm.json`. This places all 22
+displaced waits and both BGM stops after the split's final line. For example,
+`3907_3` stops BGM and waits 330 frames at `3907:1592`, after displaying
+`3907:1591`. `2312_2` waits 30 frames, stops BGM, clears the backdrop and waits
+210 frames at `2312:1037`. The same evidence places the 21 mode exits and
+other adjacent presentation cues in order. A tail without a matching native
+continuation remains `conf: "hypothesis"`. The terminal fragments `1006_2`
+and `3904_2` have no later display sync for these commands.
+
+The EN base contains a prelude to `SCall(split, 0)` at these boundaries.
+At 20 resume events its first two statements match native dialogue cleanup
+`(4,132)/(4,143)` and the call's EN text token resolves to the same split.
+Both timeline builders omit that verified prelude. This removes duplicate
+waits in `2031:2853`, `2031:3467`, `2401:790`, and `3902:1056` and also
+removes patch-only audio and waits from those preludes. The builders keep
+post-call statements in order, including legitimately repeated waits.
+
+At `3015:737`, native `Wait(360)` precedes `SCall(3014_3, 0)` and the
+next parent display sync occurs after that call returns. The decoder
+marks the wait at the bare jump with `beforeCall`. During forward play,
+the reader queues it before the called scene's entry cues when the
+previous cursor and the actual destination match that jump.
+
+Voice clips for split segments are resolved by `tools/build_voice.py`
+(`split_voice_anchors`), which applies the same anchoring to the split's
+`(4,138)` records and fills only events the base `.bnr` never addresses.
 
 
 Archive layout (both `VOICE.PAK` and `IC/VOICE.PAK`): `LAC\0`, u32 count,
