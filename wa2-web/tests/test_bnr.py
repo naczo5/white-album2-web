@@ -636,24 +636,47 @@ def test_split_records_carry_bgm_and_ambience_into_base():
     assert amb and amb[0]["ev"] == 1 and amb[0]["amb"]["se"] == 3012
 
 
-def test_split_records_carry_waits_and_mode_toggles():
+def test_split_records_carry_standing_sprites():
+    # The old image-only merger emitted waits and ero too, so a wait/ero
+    # assertion passes pre-fix and proves nothing. Standing sprites are a
+    # family it dropped (1006 alone gains 207 spr records), so this fails
+    # on the old code.
     from decode_bnr import split_records
     payload = lscr_payload(
-        stmt(pushes(30, 0, 0) + [4, 194])
-        + stmt(pushes(1) + [4, 221])
+        stmt(pushes(2, 1111, 1, 7, 0, 30, 96, 128) + [4, 154])
         + stmt([3, 1, 4, 131])
     )
     recs = split_records(payload, [{"t": "say", "tok": 0},
-                                         {"t": "say", "tok": 1}])
-    assert {"ev": 1, "wait": 30, "conf": "high"} in recs
-    assert {"ev": 1, "ero": True, "conf": "high"} in recs
+                                   {"t": "say", "tok": 1}])
+    spr = [r for r in recs if "spr" in r]
+    assert spr and spr[0]["spr"]["stem"] == "set001111"
+    assert spr[0]["sprStyle"] == {"layer": 7, "alpha": 96}
 
 
-def test_split_trailing_records_stay_reference_only():
-    # After the last line label the anchor is the label itself, so a
-    # playback effect there is not proven timing: images/mode keep
-    # conf "hypothesis". Waits are a clock, not idempotent state, so they
-    # stay evidence of the split's own timing.
+def test_split_tail_keeps_bgm_and_images_but_not_eromode():
+    # A split's tail clamp is only unresolved for EroMode toggles: applying
+    # an EroMode exit at the clamped label would end the filter early
+    # (docs/PARSING.md). BGM stops and backdrop clears must keep playing,
+    # exactly as the base script's own tail does.
+    from decode_bnr import split_records
+    payload = lscr_payload(
+        stmt([3, 0, 4, 131])
+        + stmt(pushes(180) + [4, 159])
+        + stmt(pushes(0, 0, 0, 90, 0, 0, 0) + [4, 146])
+        + stmt(pushes(0) + [4, 221])
+    )
+    recs = split_records(payload, [{"t": "say", "tok": 0}])
+    bgm = [r for r in recs if "bgm" in r]
+    assert bgm and bgm[0]["conf"] == "high", recs
+    img = [r for r in recs if r.get("layer") == "bak"]
+    assert img and img[0]["conf"] == "high", recs
+    ero = [r for r in recs if "ero" in r]
+    assert ero and ero[0]["conf"] == "hypothesis", recs
+
+
+def test_split_tail_waits_stay_high_confidence():
+    # Waits are a clock, not idempotent state, so a tail wait stays
+    # evidence of the split's own timing even though its anchor is clamped.
     from decode_bnr import split_records
     payload = lscr_payload(
         stmt([3, 0, 4, 131])
@@ -1346,3 +1369,138 @@ def test_decode_effct_camera_mask_anime_voice_and_modes(monkeypatch):
     }
     bad_clip = struct.pack("<II", 2, 1) + struct.pack("<HHHH", 1, 0, 0, 5) + struct.pack("<HHHH", 0, 0, 0, 0)
     assert convert_inas_ani(header + frame_hdr + piece_valid + piece_zero + bad_clip + b"rain.tga\x00", "bad.ani") is None
+
+
+# ------------------------------- split duplicate guard (decode side) ---
+#
+# `build_voice` got a synthetic duplicate-split test; `decode_bnr` did not,
+# and deleting the guard left all 84 tests green. The protection must not
+# rest on `3901_2` happening to ship a byte-identical `.txt` in en_main.pak:
+# if a future EN rebuild perturbs that copy, `3901` silently re-doubles its
+# waits and no gate fails.
+
+
+def _kcap(entries: dict[str, bytes]) -> bytes:
+    names = list(entries)
+    header = b"KCAP" + struct.pack("<III", 0, 0, len(names))
+    table = b""
+    payload = b""
+    off = 16 + 44 * len(names)
+    for name in names:
+        data = entries[name]
+        raw = name.encode("cp932")
+        table += struct.pack("<I", 0) + raw.ljust(24, b"\x00")[:24]
+        table += struct.pack("<IIII", 0xFFFFFFFF, 0x0000FFFF,
+                             off + len(payload), len(data))
+        payload += data
+    return header + table + payload
+
+
+def test_same_txt_flags_only_byte_identical_splits():
+    from decode_bnr import _same_txt
+    same = b",B990000.tga,,bak,Kazusa"
+    src = {"3901": _kcap({"3901.txt": same}),
+           "3901_2": _kcap({"3901_2.txt": same}),
+           "2504": _kcap({"2504.txt": b",base"}),
+           "2504_2": _kcap({"2504_2.txt": b",shorter"})}
+    assert _same_txt(src, "3901", "3901_2") is True
+    assert _same_txt(src, "2504", "2504_2") is False
+    # A missing .txt on either side is not evidence of a duplicate.
+    assert _same_txt({"a": _kcap({"a.txt": b",x"}), "b": _kcap({})},
+                     "a", "b") is False
+
+
+def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):
+    # Drive decode_bnr.main() so the guard's call site is covered, not just
+    # the helper: a duplicate split must contribute nothing, a real one must
+    # contribute its records.
+    import decode_bnr
+    dup_txt = b",B990000.tga,,bak,Kazusa"
+    # base carries its own BGM cue; the split carries a second one, so a
+    # duplicate merge would leave two cues on the same event
+    base_bnr = lscr_payload(
+        stmt(pushes(7, -2, 1, 255) + [4, 158])
+        + stmt([3, 0, 4, 131]))
+    split_bnr = lscr_payload(
+        stmt(pushes(46, -2, 1, 255) + [4, 158])
+        + stmt([3, 0, 4, 131]))
+    en = _kcap({
+        "3901.bnr": base_bnr, "3901.txt": dup_txt,
+        "3901_2.bnr": split_bnr, "3901_2.txt": dup_txt,     # duplicate
+        "2504.bnr": base_bnr, "2504.txt": b",base",
+        "2504_2.bnr": split_bnr, "2504_2.txt": b",shorter",  # real split
+    })
+    jp = _kcap({"3901.txt": b",One.", "2504.txt": b",One."})
+    en_pak = tmp_path / "en.pak"
+    en_pak.write_bytes(en)
+    jp_pak = tmp_path / "jp.pak"
+    jp_pak.write_bytes(jp)
+    out = tmp_path / "bnr.json"
+    monkeypatch.setattr(sys, "argv",
+                        ["decode_bnr.py", str(en_pak), str(out),
+                         "--jp", str(jp_pak)])
+    decode_bnr.JPGAME = jp
+    try:
+        decode_bnr.main()
+    finally:
+        decode_bnr.JPGAME = None
+    import json
+    recs = json.loads(out.read_text("utf-8"))["recs"]
+    # duplicate: the base's own cue must not be joined by the split's
+    tracks = [r["bgm"].get("track") for r in recs["3901"] if "bgm" in r]
+    assert tracks == [7], recs["3901"]
+    # real split: both the base's and the split's cue reach the base
+    tracks = [r["bgm"].get("track") for r in recs["2504"] if "bgm" in r]
+    assert sorted(t for t in tracks if t) == [7, 46], recs["2504"]
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_split_windows_are_disjoint_from_base_corpus():
+    # docs/PARSING.md calls this an invariant "pinned by tests" and it was
+    # not: nothing compared the base's event window against the split's.
+    # If anchoring ever shifts so a split overlaps the base, records
+    # double-emit and the suite stayed green. `dedupe_recs` cannot save it —
+    # it only collapses ADJACENT identical rows and never collapses waits.
+    import bnr_anchor
+    import decode_bnr
+    import kcap
+    import lzss
+    with open(SCRIPT_PAK, "rb") as f:
+        jp = f.read()
+    jp_entries = {e.name: e for e in kcap.read_index(jp) if not e.is_folder}
+    with open(os.environ["WA2_EN_PAK"], "rb") as f:
+        en = f.read()
+    names = [e.name[:-4] for e in kcap.read_index(en)
+             if not e.is_folder and e.name.endswith(".bnr")]
+    decode_bnr.JPGAME = jp
+    checked = 0
+    try:
+        for split in sorted(names):
+            if "_" not in split or (split + ".txt") in jp_entries:
+                continue
+            base = split.rsplit("_", 1)[0]
+            if base not in names or (base + ".txt") not in jp_entries:
+                continue
+            if decode_bnr._same_txt({base: en, split: en}, base, split):
+                continue
+            entry = jp_entries[base + ".txt"]
+            txt = jp[entry.offset:entry.offset + entry.length]
+            if entry.is_compressed:
+                size, compressed = lzss.split_datahdr(txt)
+                txt = lzss.decompress(compressed, size)
+            payload, _ = decode_bnr.load_bnr(en, split)
+            extra = decode_bnr.split_records(
+                payload, bnr_anchor.jp_spine_events(txt), base)
+            base_rows = decode_bnr.decode_script(en, base)
+            lo = min(r["ev"] for r in extra)
+            hi = max(r["ev"] for r in extra)
+            inside = [r for r in base_rows if lo <= r["ev"] <= hi]
+            assert not inside, (
+                f"{split}: {len(inside)} base records inside the split's "
+                f"anchored window {lo}..{hi} — merging would double-emit")
+            checked += 1
+    finally:
+        decode_bnr.JPGAME = None
+    assert checked >= 20, f"only {checked} splits exercised"

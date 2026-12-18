@@ -376,6 +376,58 @@ def test_apply_split_rows_skips_unresolvable_keys_and_missing_scripts():
     assert _apply_split_rows("1002", {}, {}, set(), set()) == 0
 
 
+def test_apply_split_rows_carries_authored_attenuation():
+    # (4,138) arg1 < 256 is per-line attenuation. A split line authored at
+    # 128 must reach voicemap.vols, or it plays at full volume because the
+    # base .bnr never covered it.
+    from build_voice import _apply_split_rows
+
+    rows: dict[str, object] = {}
+    vol_rows: dict[str, int] = {}
+    split_voice = {"2504": {"map": {"9": 900, "12": 901},
+                            "chars": {"9": 2, "12": 2},
+                            "vols": {"9": 128}}}
+    _apply_split_rows("2504", rows, split_voice,
+                      {"2504_0900", "2504_0901"}, set(), vol_rows)
+    assert vol_rows == {"9": 128}, vol_rows
+    # full-volume rows stay implicit
+    assert "12" not in vol_rows
+
+
+def test_split_voice_anchors_skips_non_line_targets():
+    # The token spine can clamp a voice record onto a latch; emitting it
+    # would point the player at an inert event and leave the real line
+    # silent (1006 ev 2686).
+    from build_voice import split_voice_anchors
+
+    base_bnr = _lscr(_stmt([5, 3, 0, 4, 131]))
+    split_bnr = _lscr(
+        # label token 1 is the latch event; token 2 is the say line
+        _stmt([5, 3, 2, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 900, 4, 138])
+        + _stmt([3, 1, 4, 131])
+    )
+    src = {"1006": _pak({"1006.bnr": base_bnr, "1006.txt": b",base"}),
+           "1006_2": _pak({"1006_2.bnr": split_bnr,
+                           "1006_2.txt": b",shorter"})}
+    # spine: token 1 narrate (event 0), token 2 latch (event 1),
+    # token 3 say (event 2). The split labels token 1 -> event 0, a line,
+    # so it is kept.
+    jp = _pak({"1006.txt": b',Prose.,Haruki,"Line."'})
+    got = split_voice_anchors(src, jp)
+    assert got["1006"]["map"] == {"0": 900}
+
+    # Now label the latch (token 2 -> event 1): the record must be dropped
+    # rather than pointing the player at an inert event.
+    split_latch = _lscr(
+        _stmt([5, 3, 2, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 900, 4, 138])
+        + _stmt([3, 2, 4, 131])
+    )
+    src2 = {"1006": _pak({"1006.bnr": base_bnr, "1006.txt": b",base"}),
+            "1006_2": _pak({"1006_2.bnr": split_latch,
+                            "1006_2.txt": b",shorter"})}
+    assert split_voice_anchors(src2, jp).get("1006", {}).get("map", {}) == {}
+
+
 def test_apply_split_rows_can_seed_a_script_with_no_base_rows():
     # The split may cover a script whose base .bnr produced nothing at all
     # (an all-H-scene file); the call site must still create the entry.

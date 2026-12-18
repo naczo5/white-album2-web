@@ -206,8 +206,13 @@ def load_txt(pak_data: bytes, script: str) -> bytes | None:
     Same read-and-decompress shape as `load_bnr`, for the scenario text a
     builder needs beside a script's bytecode. Returns None instead of
     raising so callers can treat a missing entry as a normal case (a MAO
-    `_N` split has no `.txt` in `script.pak`, for instance).
+    `_N` split has no `.txt` in `script.pak`, for instance). Non-KCAP input
+    (an empty placeholder, a caller that could not find the pak) is also
+    None rather than a `ValueError`, so the contract holds at every call
+    site instead of only the ones that pass a real archive.
     """
+    if pak_data[:4] != kcap.MAGIC:
+        return None
     for e in kcap.read_index(pak_data):
         if e.is_folder or e.name != script + ".txt":
             continue

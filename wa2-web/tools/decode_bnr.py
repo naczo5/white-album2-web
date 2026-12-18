@@ -1004,10 +1004,13 @@ def split_records(
     H-scene split segment silent (no BGM cue, no ambient bed) and
     unstaged.
 
-    A statement after the final line label executes at a point the label
-    cannot resolve, so its playback effect stays reference-only
-    (`conf: "hypothesis"`), except waits which are a clock and remain
-    evidence of the split's own timing.
+    Only EroMode tail statements are downgraded to `hypothesis`, matching
+    `docs/PARSING.md`: the tail clamp cannot establish a playback boundary,
+    and applying an EroMode *exit* at the clamped label would end the filter
+    early (2504_2: last label stmt 716 token 1050, exit stmt 721). BGM, SE,
+    image and sprite tail records stay `high` exactly as the base script's
+    own tail does — `anchor_stmts` clamps them to the final line either way,
+    and the pre-fix decoder already played them.
     """
     next_ev = bnr_anchor.next_event_map(base_events)
     anchors = bnr_anchor.anchor_stmts(payload, next_ev)
@@ -1018,9 +1021,23 @@ def split_records(
     last_label = labels[-1] if labels else -1
     return decode_statements(
         payload, anchors, len(base_events),
-        conf_for=lambda idx: "hypothesis" if idx > last_label else "high",
+        conf_for=_split_tail_conf(last_label),
         base_script=base_script,
     )
+
+
+def _split_tail_conf(last_label: int):
+    """Confidence rule for a split's statement stream.
+
+    A tail statement is only reference-only when it is an EroMode toggle:
+    that is the case the documented clamp cannot resolve. Everything else in
+    the tail keeps `high`, mirroring how `decode_script` treats the base
+    script's own tail, so a split's closing BGM stop or backdrop clear still
+    fires.
+    """
+    def conf_for(idx: int) -> str:
+        return "high" if idx <= last_label else "tail"
+    return conf_for
 
 
 def inline_bgm_records(body: list[int], ev: int) -> list[dict]:
@@ -1072,13 +1089,15 @@ def _same_txt(
 ) -> bool:
     """True when the split's own `.txt` is byte-identical to its base's.
 
-    `3901_2` ships a verbatim copy of `3901.txt` (same 490 tokens), unlike
-    every real continuation split, whose `.txt` is a shorter re-cut of the
-    base. A duplicate split's records are already in the base stream, so
-    merging it would double every wait and re-emit the base's own rows.
+    `3901_2` ships a verbatim copy of `3901.txt` (same 490 tokens). Real
+    continuation splits are re-cuts of comparable size (92-100% of the
+    base's token count: 1006_2 is 2788 vs 2776, 2401_2 908 vs 900), never
+    byte-identical, so equality is the discriminator. A duplicate split's
+    records are already in the base stream, so merging it would double
+    every wait and re-emit the base's own rows.
     """
-    split_txt = load_txt(src.get(split) or b"", split)
-    base_txt = load_txt(src.get(base) or b"", base)
+    split_txt = load_txt(src.get(split, b""), split)
+    base_txt = load_txt(src.get(base, b""), base)
     if split_txt is None or base_txt is None:
         return False
     return split_txt == base_txt
@@ -1286,9 +1305,16 @@ def decode_statements(
             conf = conf_for(idx)
             if conf != "high":
                 for r in recs[n_before:]:
+                    # Waits are a clock, not idempotent state: two identical
+                    # waits mean twice as long, so they stay evidence.
                     if "wait" in r or "ambWait" in r:
                         continue
-                    r["conf"] = conf
+                    # "tail" downgrades only the records the documented clamp
+                    # genuinely cannot place (EroMode toggles). Everything
+                    # else in a split's tail keeps its own confidence.
+                    if conf == "tail" and "ero" not in r:
+                        continue
+                    r["conf"] = "hypothesis" if conf == "tail" else conf
     return dedupe_recs(recs)
 
 

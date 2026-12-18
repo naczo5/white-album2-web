@@ -737,7 +737,11 @@ def main() -> None:
             rvols = voice_vols(src[script], script)
         except KeyError:
             continue
-        if not recs:
+        # A base .bnr with no (4,138) of its own can still be covered by a
+        # split, so an empty base is not a reason to skip the script; the
+        # split pass below seeds the entry. Only a script with neither is
+        # dropped.
+        if not recs and script not in split_voice:
             continue
         n_rec += len(recs)
         # Character slot per voiced event (EroMode voice filtering). Only
@@ -885,7 +889,7 @@ def main() -> None:
         # .bnr's NNN values never address (the split owns that segment's
         # stream), so they fill holes rather than overwriting base rows.
         n_split += _apply_split_rows(
-            script, rows, split_voice, main_keys, ic_keys)
+            script, rows, split_voice, main_keys, ic_keys, vol_rows)
         if rows:
             vmap[script] = rows
         if vol_rows:
@@ -913,8 +917,14 @@ def _apply_split_rows(
     split_voice: dict[str, dict[str, dict]],
     main_keys: set[str],
     ic_keys: set[str],
+    vol_rows: dict[str, int] | None = None,
 ) -> int:
-    """Fill `rows` with the split's voice keys, never overwriting base rows."""
+    """Fill `rows` with the split's voice keys, never overwriting base rows.
+
+    `vol_rows` (voicemap.vols) receives the split's authored per-line
+    attenuation, so a split line authored at vol 128 is not played at full
+    volume just because the base .bnr never covered it.
+    """
     split_rows = split_voice.get(script)
     if not split_rows:
         return 0
@@ -926,6 +936,10 @@ def _apply_split_rows(
         if key is None:
             continue
         rows[ev] = key
+        if vol_rows is not None:
+            vol = (split_rows.get("vols") or {}).get(ev)
+            if vol is not None:
+                vol_rows[ev] = vol
         added += 1
     return added
 
@@ -960,8 +974,10 @@ def split_voice_anchors(
     that label and are dropped (the same reference-only rule
     `decode_bnr.split_records` applies).
 
-    Returns `{base: {"map": {ev: nnn}, "chars": {ev: chr}}}`. Pure
-    apart from reading the caller's already-loaded pak bytes.
+    Returns `{base: {"map": {ev: nnn}, "chars": {ev: chr},
+    "vols": {ev: vol}}}`; `vols` only carries authored attenuation
+    (`(4,138)` arg1 < 256). Pure apart from reading the caller's
+    already-loaded pak bytes.
     """
     out: dict[str, dict[str, dict]] = {}
     if jp_data is None:
@@ -982,8 +998,10 @@ def split_voice_anchors(
         # A split whose .txt is byte-identical to its base is a duplicate
         # copy (3901_2 == 3901), not a continuation: its voice records
         # repeat the base's own, so merging would re-voice the same lines.
-        split_txt = load_txt(src.get(split) or b"", split)
-        base_txt = load_txt(src.get(base) or b"", base)
+        # Real splits are re-cuts of comparable size (92-100% of the base's
+        # tokens), so byte equality — not length — is the discriminator.
+        split_txt = load_txt(src.get(split, b""), split)
+        base_txt = load_txt(src.get(base, b""), base)
         if split_txt is not None and split_txt == base_txt:
             continue
         base_of[split] = base
@@ -1000,19 +1018,35 @@ def split_voice_anchors(
                   if any(o == 3 for o, _ in ops)
                   and any(o == 4 and a in (131, 144) for o, a in ops)]
         last_label = labels[-1] if labels else -1
-        entry = out.setdefault(base, {"map": {}, "chars": {}})
+        # Voice records are only meaningful on a display line. The exact
+        # chain always lands on one via `voiced[...]`; this path resolves
+        # through the token spine, which can clamp onto a latch, so check
+        # the target event is say/narrate instead of emitting an inert clip
+        # (1006 ev 2686 was a latch).
+        display = {i for i, e in enumerate(base_events)
+                   if e.get("t") in ("say", "narrate")}
+        entry = out.setdefault(base, {"map": {}, "chars": {}, "vols": {}})
         for idx, _o, pushes, ops, _r, _f in statements:
             if idx > last_label:
                 continue
             if not any(o == 4 and a == 138 for o, a in ops) or len(pushes) < 5:
                 continue
             ev = anchors[idx]
+            if ev not in display:
+                continue
             nnn = s32(pushes[4])
             chr_slot = s32(pushes[0])
+            vol = s32(pushes[1])
             # First record wins: a split cannot override the base .bnr's
             # own resolution for an event it also covers.
-            entry["map"].setdefault(str(ev), nnn)
-            entry["chars"].setdefault(str(ev), chr_slot)
+            if str(ev) in entry["map"]:
+                continue
+            entry["map"][str(ev)] = nnn
+            entry["chars"][str(ev)] = chr_slot
+            # (4,138) arg1 is the per-line attenuation the player applies
+            # via voicemap.vols; 256 is full volume and stays implicit.
+            if 0 <= vol < 256:
+                entry["vols"][str(ev)] = vol
     return out
 
 

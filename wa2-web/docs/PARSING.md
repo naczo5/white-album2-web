@@ -276,22 +276,31 @@ Novel/EroMode toggles and VFX. 2504's `v204900`/`v205000`/`v205001` CGs land
 at ev 730/886/973; the player's CFG executed-range filter keeps CGs from
 unchosen branches off-stage.
 
-Two invariants are pinned by tests:
+Two invariants, both pinned by tests:
 
 - **The split's segment is disjoint from the base's.** Across all 23 merged
   splits the base `.bnr` emits **zero** records inside the split's anchored
   event window, and the split's voice NNN values are the exact complement of
-  the base's. Decoding images only (the previous behaviour) left every
-  H-scene split segment with no BGM cue at all — 2504 stops BGM at ev 727
-  and the split's `BGM_046` at ev 730 was dropped, so the scene played
-  silent for ~330 lines.
+  the base's. `dedupe_recs` cannot protect this: it only collapses
+  *adjacent* identical rows and never collapses waits, so overlap would
+  double-emit. `test_split_windows_are_disjoint_from_base_corpus` measures
+  the window overlap for every merged split. Decoding images only (the
+  previous behaviour) left every H-scene split segment with no BGM cue at
+  all — 2504 stops BGM at ev 727 and the split's `BGM_046` at ev 730 was
+  dropped, so the scene played silent for ~330 lines.
 - **A duplicate split is skipped.** `3901_2`'s `.txt` is byte-identical to
-  `3901.txt` (same 490 tokens) — a copy, not a continuation. Merging it
-  doubled every wait on the same events, so `_same_txt` rejects it.
+  `3901.txt` (same 490 tokens) — a copy, not a continuation. Real splits are
+  re-cuts of comparable size (92–100% of the base's token count), never
+  byte-equal, so equality is the discriminator. Merging it doubled every wait
+  on the same events; `_same_txt` rejects it, pinned on both the helper and
+  the `main()` call site.
 
-A statement after the split's final line label resolves only to that label,
-so its playback effect is emitted `conf: "hypothesis"` (waits stay `high`:
-they are a clock, not idempotent state).
+Only a split's **EroMode** tail statements are emitted `conf: "hypothesis"`:
+the tail clamp cannot establish a playback boundary, and applying an exit at
+the clamped label would end the filter early (2504_2: last label stmt 716
+token 1050, exit stmt 721). BGM, SE, image, sprite and wait tail records stay
+`high`, matching how `decode_script` treats the base script's own tail, so a
+split's closing BGM stop or backdrop clear still fires.
 
 Voice clips for split segments are resolved by `tools/build_voice.py`
 (`split_voice_anchors`), which applies the same anchoring to the split's
