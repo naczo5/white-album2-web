@@ -987,7 +987,7 @@ def split_records(
 ) -> list[dict]:
     """Records from a MAO `_N` split, anchored onto the base IR.
 
-    The English patch toolchain splits long / H-scene scripts into
+    The English patch toolchain splits long scripts into
     `base.bnr` + `base_2.bnr`, `base_3.bnr`, ... and the split is NOT a
     continuation file the player ever opens: the split's `.txt` is absent
     from `script.pak`, so `build_ir` folds its tokens into the base and
@@ -1001,12 +1001,12 @@ def split_records(
     Voice clips are resolved separately (`build_voice.py`, which reads
     every `_N` split), but BGM/SE/ambience, BMP overlays, sprites, waits,
     mode toggles and VFX only exist here — merging images alone left every
-    H-scene split segment silent (no BGM cue, no ambient bed) and
+    split-owned segment silent (no BGM cue, no ambient bed) and
     unstaged.
 
-    Only EroMode tail statements are downgraded to `hypothesis`, matching
+    Only mode-toggle tail statements are downgraded to `hypothesis`, matching
     `docs/PARSING.md`: the tail clamp cannot establish a playback boundary,
-    and applying an EroMode *exit* at the clamped label would end the filter
+    and applying a mode *exit* at the clamped label would end it
     early (2504_2: last label stmt 716 token 1050, exit stmt 721). BGM, SE,
     image and sprite tail records stay `high` exactly as the base script's
     own tail does — `anchor_stmts` clamps them to the final line either way,
@@ -1032,7 +1032,7 @@ _TAIL_CONF = "tail"
 def _split_tail_conf(last_label: int):
     """Confidence rule for a split's statement stream.
 
-    A tail statement is only reference-only when it is an EroMode toggle:
+    A tail statement is only reference-only when it is a mode toggle:
     that is the case the documented clamp cannot resolve. Everything else in
     the tail keeps `high`, mirroring how `decode_script` treats the base
     script's own tail, so a split's closing BGM stop or backdrop clear still
@@ -1120,8 +1120,9 @@ def decode_statements(
     merger (`split_records`), so a split contributes exactly the same record
     families as a base file. `anchors[i]` is the event index statement `i`
     belongs to; without anchors the fractional `stmt/n * events` guess is
-    used. `conf_for(i)` may downgrade a statement's confidence (the split
-    merger marks statements after the last line label as reference-only).
+    used. `conf_for(i)` may return a confidence for statement `i`; the split
+    merger returns `_TAIL_CONF` past the final line label, which downgrades
+    only mode-toggle records (see `_split_tail_conf`).
     `base_script` feeds the (4,139) VX voice-key prefix when the record
     carries no chapter id (upstream `presentation_records` contract).
     """
@@ -1319,7 +1320,7 @@ def decode_statements(
                     if "wait" in r or "ambWait" in r:
                         continue
                     # A tail downgrades only the records the documented clamp
-                    # genuinely cannot place (EroMode toggles). Everything
+                    # genuinely cannot place (mode toggles). Everything
                     # else in a split's tail keeps its own confidence.
                     if tail and "ero" not in r:
                         continue
@@ -1429,7 +1430,7 @@ def main() -> None:
         rows = decode_script(src[script], script)
         if rows:
             recs[script] = rows
-    # MAO `_N` splits carry the H-scene timeline (CGs, BGM/SE, waits, mode
+    # MAO `_N` splits carry the segment timeline (CGs, BGM/SE, waits, mode
     # toggles) for a few scripts (e.g. 2504_2 -> 2504). Their (3,X) labels
     # are JP token coordinates, so map them through the base JP spine and
     # merge the whole record stream; the split is never played on its own

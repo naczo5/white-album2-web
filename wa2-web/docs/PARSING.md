@@ -272,7 +272,7 @@ anchors the split's statement stream through the base JP spine's
 `next_event_map` (`split_records`, which shares `decode_statements` with
 `decode_script`). That carries images/CGs, BGM `(4,158/159/161)`, SE and
 ambience `(4,164/165/166/167/168)`, waits `(4,194)`, sprites, BMP overlays,
-Novel/EroMode toggles and VFX. 2504's `v204900`/`v205000`/`v205001` CGs land
+mode toggles and VFX. 2504's `v204900`/`v205000`/`v205001` CGs land
 at ev 730/886/973; the player's CFG executed-range filter keeps CGs from
 unchosen branches off-stage.
 
@@ -285,7 +285,7 @@ Two invariants, both pinned by tests:
   *adjacent* identical rows and never collapses waits, so overlap would
   double-emit. `test_split_windows_are_disjoint_from_base_corpus` measures
   the window overlap for every merged split. Decoding images only (the
-  previous behaviour) left every H-scene split segment with no BGM cue at
+  previous behaviour) left every split-owned segment with no BGM cue at
   all — 2504 stops BGM at ev 727 and the split's `BGM_046` at ev 730 was
   dropped, so the scene played silent for ~330 lines.
 - **A duplicate split is skipped.** `3901_2`'s `.txt` is byte-identical to
@@ -295,7 +295,7 @@ Two invariants, both pinned by tests:
   on the same events; `_same_txt` rejects it, pinned on both the helper and
   the `main()` call site.
 
-Only a split's **EroMode** tail statements are emitted `conf: "hypothesis"`:
+Only a split's **mode-toggle** tail statements are emitted `conf: "hypothesis"`:
 the tail clamp cannot establish a playback boundary, and applying an exit at
 the clamped label would end the filter early (2504_2: last label stmt 716
 token 1050, exit stmt 721). BGM, SE, image, sprite and wait tail records stay

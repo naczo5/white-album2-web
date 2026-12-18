@@ -73,13 +73,13 @@ overlays, movies, or saves, add **reader-level fake-clock tests** (following
 - Mega-token resplits and `CATCH,<speaker>` latching must preserve exact event
   indices and voice targets (`parse_txt.py` + `tests/test_parse_txt.py`).
 
-## MAO `_N` split timelines (the silent-H-scene class of bug)
+## MAO `_N` split timelines (the silent-segment class of bug)
 
 `base_2.bnr` / `base_3.bnr` / `base_4.bnr` are **not** continuation files the
 player opens: their `.txt` is absent from `script.pak`, so `build_ir` folds
 their tokens into the base and `scripts/index.json` never lists them. Anything
 a builder fails to merge is lost outright for that whole segment — this is how
-every H scene ended up with no voice, no BGM cue and no ambient bed.
+every split-owned segment ended up with no voice, no BGM cue and no ambient bed.
 
 When touching `decode_bnr.py`, `build_voice.py`, `build_ir.py`, or anything
 that iterates `.bnr` scripts, check:
@@ -99,7 +99,7 @@ that iterates `.bnr` scripts, check:
 - [ ] **Skip duplicate splits.** `3901_2`'s `.txt` is byte-identical to
   `3901.txt` — a copy, not a continuation. `_same_txt` rejects it in both
   builders; merging it doubles every wait on the same events.
-- [ ] **Spot-check a real H scene end to end.** For `2504`, the base stops BGM
+- [ ] **Spot-check a real split segment end to end.** For `2504`, the base stops BGM
   at ev 727 and the split owns `BGM_046` at ev 730; `bnr.json` must carry that
   play, and `voicemap.json` must resolve the 731..1044 segment.
 - [ ] Corpus pins: `test_2504_split_merge_scores_the_h_scene_corpus`,

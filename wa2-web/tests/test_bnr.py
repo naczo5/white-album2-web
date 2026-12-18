@@ -618,7 +618,7 @@ def test_split_trailing_ero_exit_is_not_playback_evidence():
 def test_split_records_carry_bgm_and_ambience_into_base():
     # The split is never played on its own (no IR, absent from
     # scripts/index.json), so everything it carries must land on the base:
-    # 2504_2's BGM play at its first line is what keeps the H scene scored
+    # 2504_2's BGM play at its first line is what keeps the segment scored
     # after the base's ev-727 StopBGM. Merging images alone left it silent.
     from decode_bnr import split_records
     payload = lscr_payload(
@@ -653,9 +653,9 @@ def test_split_records_carry_standing_sprites():
     assert spr[0]["sprStyle"] == {"layer": 7, "alpha": 96}
 
 
-def test_split_tail_keeps_bgm_and_images_but_not_eromode():
-    # A split's tail clamp is only unresolved for EroMode toggles: applying
-    # an EroMode exit at the clamped label would end the filter early
+def test_split_tail_keeps_bgm_and_images_but_not_mode_toggles():
+    # A split's tail clamp is only unresolved for mode toggles: applying
+    # a mode exit at the clamped label would end it early
     # (docs/PARSING.md). BGM stops and backdrop clears must keep playing,
     # exactly as the base script's own tail does.
     from decode_bnr import split_records
@@ -691,9 +691,9 @@ def test_split_tail_waits_stay_high_confidence():
 @pytest.mark.skipif(
     not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
     reason="BYOA EN pak + JP script.pak not provided")
-def test_2504_split_merge_scores_the_h_scene_corpus():
+def test_2504_split_merge_scores_the_split_segment_corpus():
     # Regression: the base .bnr stops BGM at ev 727 and the split owns
-    # everything after it. Decoding images only left the whole 2504 H scene
+    # everything after it. Decoding images only left the whole 2504 split
     # with no BGM cue at all (silent for ~330 lines).
     import bnr_anchor
     import decode_bnr
@@ -727,7 +727,7 @@ def test_2504_split_merge_scores_the_h_scene_corpus():
     merged = sorted(base + extra, key=lambda r: r["ev"])
     scored = [r for r in merged
               if 727 < r["ev"] < 1048 and r.get("bgm", {}).get("track")]
-    assert scored, "the 2504 H-scene window has no BGM after the merge"
+    assert scored, "the 2504 split window has no BGM after the merge"
 
 
 @pytest.mark.skipif(not os.environ.get("WA2_EN_PAK"), reason="BYOA EN pak not provided")
@@ -1493,7 +1493,12 @@ def test_split_windows_are_disjoint_from_base_corpus():
             payload, _ = decode_bnr.load_bnr(en, split)
             extra = decode_bnr.split_records(
                 payload, bnr_anchor.jp_spine_events(txt), base)
+            # `main()` only merges a split when its base decoded to records;
+            # match that criterion or a split whose base is empty would be
+            # counted here while never being merged in a real build.
             base_rows = decode_bnr.decode_script(en, base)
+            if not extra or not base_rows:
+                continue
             lo = min(r["ev"] for r in extra)
             hi = max(r["ev"] for r in extra)
             inside = [r for r in base_rows if lo <= r["ev"] <= hi]

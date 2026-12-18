@@ -263,7 +263,7 @@ def test_split_voice_anchors_merges_mao_only_split_into_base():
     # A MAO `_N` split has no IR of its own (its .txt is absent from
     # script.pak), so its (4,138) stream must be anchored onto the base
     # spine. 2504_2's voice records cover the segment the base never
-    # addresses; dropping them silences the whole H scene.
+    # addresses; dropping them silences the whole split segment.
     from build_voice import split_voice_anchors
 
     base_bnr = _lscr(_stmt([5, 3, 0, 4, 131]))
@@ -315,10 +315,10 @@ def test_split_voice_anchors_ignores_standalone_jp_split():
     not (os.environ.get("WA2_EN_PAK") and os.path.exists(
         os.environ.get("WA2_SCRIPT_PAK", ""))),
     reason="BYOA EN pak + JP script.pak not provided")
-def test_2504_split_voice_covers_h_scene_segment_corpus():
+def test_2504_split_voice_covers_split_segment_corpus():
     # Regression: build_voice skipped `_N` splits (no ir/<split>.json), so
     # the 109 voice records the split owns never reached voicemap.json and
-    # the whole 2504 H-scene segment played silent.
+    # the whole 2504 split segment played silent.
     import kcap
     from build_voice import split_voice_anchors
 
@@ -335,6 +335,20 @@ def test_2504_split_voice_covers_h_scene_segment_corpus():
     # Every anchored event is a hole the base .bnr's NNN values never
     # address: the split's records are the complement, not duplicates.
     assert len(set(rows.values())) == 109
+    # The split's voice NNN values are the exact complement of the base's:
+    # zero overlap, and together they cover the script's whole NNN range.
+    # This is the invariant PARSING.md claims is pinned; nothing compared
+    # the two sets until now.
+    from proto_bgm import load_bnr, iter_statements, s32
+
+    def nnns(script: str) -> set[int]:
+        payload, _ = load_bnr(en, script)
+        return {s32(p[4]) for _i, _o, p, ops, _r, _f in iter_statements(payload)
+                if any(o == 4 and a == 138 for o, a in ops) and len(p) >= 5}
+
+    base_nnns, split_nnns = nnns("2504"), nnns("2504_2")
+    assert not (base_nnns & split_nnns), base_nnns & split_nnns
+    assert base_nnns | split_nnns == set(range(440)), len(base_nnns | split_nnns)
     assert kcap.read_index(jp)
 
 
@@ -343,7 +357,7 @@ def test_2504_split_voice_covers_h_scene_segment_corpus():
 # `split_voice_anchors` returning the right rows is not enough: the rows
 # only reach voicemap.json through `_apply_split_rows`, which `main()`
 # calls once per script. Disabling that call site (or its `continue`
-# branch) leaves every unit test above green while H scenes go silent
+# branch) leaves every unit test above green while the segment goes silent
 # again, so pin the merge step itself.
 
 
@@ -430,7 +444,8 @@ def test_split_voice_anchors_skips_non_line_targets():
 
 def test_apply_split_rows_can_seed_a_script_with_no_base_rows():
     # The split may cover a script whose base .bnr produced nothing at all
-    # (an all-H-scene file); the call site must still create the entry.
+    # (a base with no voice records at all); the call site must still
+    # create the entry.
     from build_voice import _apply_split_rows
 
     rows: dict[str, object] = {}
@@ -482,9 +497,10 @@ def test_main_writes_split_voice_rows_end_to_end(tmp_path):
             _stmt([5, 3, 0, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 0, 4, 138])
             + _stmt([3, 0, 4, 131])),
         "2504.txt": b",base",
-        # split owns the second line's voice: chr 2, vol 256, NNN 900
+        # split owns the second line's voice: chr 2, vol 128 (attenuated),
+        # NNN 900
         "2504_2.bnr": _lscr(
-            _stmt([5, 3, 2, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 900, 4, 138])
+            _stmt([5, 3, 2, 5, 3, 128, 5, 3, 0, 5, 3, 0, 5, 3, 900, 4, 138])
             + _stmt([3, 2, 4, 131])),
         "2504_2.txt": b",shorter",
     })
@@ -511,6 +527,51 @@ def test_main_writes_split_voice_rows_end_to_end(tmp_path):
     finally:
         sys.argv = old
 
-    written = json.loads(out.read_text("utf-8"))["map"]
+    payload_out = json.loads(out.read_text("utf-8"))
     # event 1 is the split's own segment: it must carry the split's key
-    assert written["2504"]["1"] == "2504_0900"
+    assert payload_out["map"]["2504"]["1"] == "2504_0900"
+    # and the split's authored attenuation must reach voicemap.vols, or the
+    # line plays at full volume because the base .bnr never covered it
+    assert payload_out["vols"]["2504"]["1"] == 128
+
+
+def test_main_gives_a_split_only_script_its_voices(tmp_path):
+    # A base .bnr with no (4,138) of its own must still receive its split's
+    # voices. `main()`'s `if not recs: continue` short-circuited before the
+    # split pass, making this path unreachable from the CLI even though a
+    # helper test described it.
+    import json
+    import build_voice
+
+    en = _pak({
+        # base has no voice record at all
+        "2504.bnr": _lscr(_stmt([3, 0, 4, 131])),
+        "2504.txt": b",base",
+        "2504_2.bnr": _lscr(
+            _stmt([5, 3, 2, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 900, 4, 138])
+            + _stmt([3, 2, 4, 131])),
+        "2504_2.txt": b",shorter",
+    })
+    jp = _pak({"2504.txt": b",First.,Second."})
+    vdir = tmp_path / "voice"
+    vdir.mkdir()
+    (vdir / "VOICE.PAK").write_bytes(_lac(["2504_0900_00.OGG"]))
+    en_pak = tmp_path / "en.pak"
+    en_pak.write_bytes(en)
+    jp_pak = tmp_path / "jp.pak"
+    jp_pak.write_bytes(jp)
+    ir_dir = tmp_path / "ir"
+    ir_dir.mkdir()
+    (ir_dir / "2504.json").write_text(json.dumps(_ir_events(2)), "utf-8")
+    out = tmp_path / "voicemap.json"
+
+    old = sys.argv
+    sys.argv = ["build_voice.py", str(en_pak), str(out), "--ir", str(ir_dir),
+                "--jp", str(jp_pak), "--voice-dir", str(vdir)]
+    try:
+        build_voice.main()
+    finally:
+        sys.argv = old
+
+    written = json.loads(out.read_text("utf-8"))["map"]
+    assert written["2504"] == {"1": "2504_0900"}, written

@@ -717,7 +717,7 @@ def main() -> None:
     # MAO `_N` splits (`2504_2`, `2031_3`, ...) are merged into their base
     # by build_ir/decode_bnr and are NOT in scripts/index.json, so the IR
     # has no `ir/<split>.json` and this loop would skip them. Their voice
-    # records are real: the split owns the H-scene segment's (4,138)
+    # records are real: the split owns its segment's (4,138)
     # stream, and the base .bnr's NNN values are the complement of the
     # split's. Without this pass every split segment plays silent
     # (2,600+ lines across 24 files).
@@ -964,15 +964,17 @@ def split_voice_anchors(
     A split `.bnr` (e.g. `2504_2`) is not a script the player opens: its
     `.txt` is absent from `script.pak`, so `build_ir` folds its tokens into
     the base and `scripts/index.json` never lists it. Its `(4,138)` voice
-    stream is the H-scene segment's, and the base `.bnr`'s NNN values are
+    stream is the split segment's, and the base `.bnr`'s NNN values are
     exactly the complement of the split's, so a split record is NOT a
     duplicate of a base record.
 
     The split's `(3,X)` labels are JP-token coordinates on the base spine,
     so X resolves through `bnr_anchor.next_event_map` to a base IR event
     index. Statements after the split's final line label resolve only to
-    that label and are dropped (the same reference-only rule
-    `decode_bnr.split_records` applies).
+    that label, so they are dropped here: a voice clip needs a proven line
+    to sit on. This is stricter than `decode_bnr.split_records`, which keeps
+    non-mode tail records at `high` because a closing BGM stop or backdrop
+    clear still fires from the clamped label.
 
     Returns `{base: {"map": {ev: nnn}, "chars": {ev: chr},
     "vols": {ev: vol}}}`; `vols` only carries authored attenuation

@@ -55,7 +55,7 @@ Full table + evidence: `wa2-web/docs/PARSING.md`. Open parity items:
   A MAO `base_2.bnr`/`base_3.bnr` has no IR of its own (its `.txt` is absent
   from `script.pak`, so `build_ir` folds it into the base and
   `scripts/index.json` never lists it). Whatever a builder fails to merge is
-  lost for that entire segment: decoding images only left every H scene with no
+  lost for that entire segment: decoding images only left every split segment with no
   voice, no BGM cue and no ambient bed. Use the shared `decode_statements` (the
   same decoder `decode_script` runs) via `split_records`, and
   `build_voice.split_voice_anchors` for `(4,138)`. The split's anchored window
