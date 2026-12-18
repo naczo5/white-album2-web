@@ -787,6 +787,73 @@ h3::after {
   color: var(--gold);
 }
 
+/* Spoiler blur (Special contents titles): unseen entries render blurred;
+   the first click reveals that entry only, the second activates it.
+   See ui/spoiler.ts. */
+[data-spoiler] {
+  cursor: pointer;
+}
+
+[data-spoiler] .spoiler-body {
+  filter: blur(6px);
+  user-select: none;
+  transition: filter 180ms ease;
+}
+
+[data-spoiler].is-revealed .spoiler-body {
+  filter: blur(0);
+  user-select: text;
+}
+
+[data-spoiler]:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-spoiler] .spoiler-body {
+    transition: none;
+  }
+}
+
+/* Guide walkthrough sections: ending title, then dated picks in order. */
+.guide-route {
+  margin: 0 0 2rem;
+}
+
+.guide-note {
+  max-width: 65ch;
+  margin: 0.35rem 0 0.8rem;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.guide-picks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-width: 760px;
+}
+
+.guide-picks li {
+  padding: 0.4rem 0.2rem;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--ink-soft);
+  font-size: 0.95rem;
+}
+
+.guide-picks li.picked {
+  border-left: 2px solid var(--gold);
+  padding-left: 0.5rem;
+  color: var(--ink);
+}
+
+.guide-picks .guide-save {
+  color: var(--gold);
+  font-size: 0.82rem;
+  letter-spacing: 0.03em;
+}
+
 /* ------------------------------------------------------------------ */
 /* Save / load slots                                                   */
 /* ------------------------------------------------------------------ */
@@ -909,13 +976,15 @@ h3::after {
   border: 1px solid var(--line);
   background: linear-gradient(180deg, rgb(18 80 93 / 0.55), rgb(6 32 41 / 0.8));
   color: var(--ink-soft);
-  font-family: var(--font-body);
+  /* Inherit the shell font (sans outside the reader) instead of forcing
+   * the serif body face used inside the stage. */
+  font-family: inherit;
   font-size: 0.82rem;
   cursor: pointer;
   clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
 }
 
-.pwa-actions button:hover,
+.pwa-actions button:hover:not([disabled]),
 .pwa-actions button:focus-visible {
   border-color: var(--line-strong);
   color: var(--ink);
@@ -3030,6 +3099,12 @@ ruby rt {
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
 }
 
+.spec-hint {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.78em;
+}
+
 .novel-list a,
 .novel-list button {
   display: block;
@@ -3833,3 +3908,99 @@ ruby rt {
   color: var(--ink);
   border: 1px solid var(--line);
 }
+
+/* Guide sections clear the sticky return bar below. */
+[id^="guide-"] { scroll-margin-top: 4.5rem; }
+
+/* Winter shell: navigation and reference screens use a quieter, more
+ * legible surface than the full-stage reader. */
+body:not(:has(.reader)) {
+  background: #081b27;
+  color: #edf5f5;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+}
+body:not(:has(.reader))::before { display: none; }
+.title {
+  grid-template-columns: minmax(0, 620px) minmax(250px, 1fr);
+  gap: 5vw;
+  padding: calc(var(--safe-t) + 4rem) calc(var(--safe-r) + clamp(2rem, 7vw, 7rem)) calc(var(--safe-b) + 6rem) calc(var(--safe-l) + clamp(2rem, 7vw, 7rem));
+  background: linear-gradient(125deg, #0b2637 0%, #102e3d 56%, #234753 100%);
+}
+.title::before { background: radial-gradient(ellipse at 75% 45%, rgb(183 221 221 / .15), transparent 45%); }
+.title::after { background: linear-gradient(180deg, transparent 70%, rgb(4 20 29 / .4)); }
+.title-logo { margin-bottom: 2rem; }
+.title-over { color: #acc9ce; letter-spacing: .24em; text-indent: 0; }
+.title h1 { font-size: clamp(2.6rem, 4.5vw, 4.4rem); letter-spacing: .04em; filter: none; -webkit-text-stroke: 0; background: none; -webkit-background-clip: border-box; background-clip: border-box; color: #f2f7f5; }
+.title-sub { color: #c3d6d7; letter-spacing: .06em; }
+.menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin-top: 0; max-width: 580px; border: 0; }
+.menu button { min-height: 3.3rem; padding: .8rem 1rem; border: 1px solid rgb(187 221 223 / .19); border-radius: 4px; background: rgb(5 26 38 / .32); font-family: inherit; font-size: .94rem; font-weight: 500; letter-spacing: 0; color: #d7e8e9; }
+.menu button::before, .menu button.primary::after { display: none; }
+.menu button:hover, .menu button:focus-visible { padding-left: 1rem; border-color: #b6dadd; background: rgb(146 205 210 / .14); }
+.menu button.primary { grid-column: 1 / -1; padding: 1rem 1.2rem; background: #d4e9e7; color: #102e3a; border-color: transparent; }
+.menu button.primary:hover, .menu button.primary:focus-visible { background: #f3fbf9; color: #102e3a; }
+/* 1 spanning primary + an odd count of secondaries would strand the last
+ * button alone in the left cell; span it instead (even index = row start). */
+.menu button:last-child:nth-child(even) { grid-column: 1 / -1; }
+.mi-sub { color: #3e6269; font-family: inherit; }
+.title-art { opacity: .48; }
+.title-foot { font-family: system-ui, sans-serif; font-size: .7rem; color: #a5c1c5; }
+.screen { max-width: 1160px; padding-top: calc(var(--safe-t) + 1.25rem); }
+/* Real sticky bar (not a zero-height overlay): it occupies layout height
+ * and its gradient backdrop reserves the strip it sticks into, so scrolled
+ * controls pass *under* the bar instead of sitting under a floating pill.
+ * z-index stays below .tx-modal (40), #toast (200) and .cg-overlay (220). */
+.screen-nav { position: sticky; top: 0; z-index: 20; display: flex; justify-content: flex-end; padding: calc(var(--safe-t) + .5rem) calc(var(--safe-r) + .25rem) .75rem; background: linear-gradient(180deg, rgb(8 27 39 / .96) 55%, rgb(8 27 39 / 0)); pointer-events: none; }
+.screen-return { pointer-events: auto; min-height: 44px; padding: .6rem 1rem; border: 1px solid #88afb5; border-radius: 5px; background: #183b49; color: #fff; font: 600 .875rem system-ui, sans-serif; cursor: pointer; box-shadow: 0 4px 18px rgb(0 0 0 / .2); }
+.screen-return:hover { background: #285466; }
+.screen-head { margin: 0 0 2rem; padding: 1.35rem 0 1.45rem; border: 0; border-bottom: 1px solid #40616b; background: none; overflow: visible; }
+.screen-head::before, .screen-head::after { display: none; }
+.screen-head h2 { font-family: var(--font-display); font-style: normal; font-size: clamp(2rem, 4vw, 3rem); letter-spacing: -.025em; text-shadow: none; }
+.screen-sub { max-width: 68ch; margin-top: .6rem; padding: 0; color: #bbd0d2; font-size: .9rem; line-height: 1.6; }
+.screen h3 { margin-top: 2rem; font-family: var(--font-display); font-style: normal; color: #e5f1ef; font-size: 1.4rem; }
+.screen h3::after { background: #355663; }
+.guide-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 1.5rem; }
+.guide-nav a { padding: .65rem .9rem; border: 1px solid #365e6b; border-radius: 5px; background: #173a49; color: var(--ink); font-size: .875rem; font-weight: 600; text-decoration: none; }
+.guide-nav a:hover { background: #285263; }
+.node, .ending, .log li { border-color: #35545e; background: #102d3a; }
+/* Slots keep their cyan left accent on the flat winter background; only
+ * re-tint the other three sides (a full border-color shorthand would
+ * wipe border-left). */
+.slots li { border-top-color: #35545e; border-right-color: #35545e; border-bottom-color: #35545e; background: #102d3a; }
+.settings { max-width: 850px; gap: 1rem; }
+.settings-group { padding: 1.2rem 1.4rem; border: 1px solid #35545e; border-radius: 6px; background: #102d3a; }
+.settings-group h3 { margin: 0 0 .5rem; padding-bottom: .65rem; }
+.setting { padding: .9rem 0; font-size: .95rem; }
+.setting .setting-label small { color: #b3c9cb; font-size: .82rem; }
+@media (max-width: 900px) {
+  .title { grid-template-columns: 1fr; align-content: center; }
+  .title-art { opacity: .12; padding-top: 2rem; }
+  .title-main { max-width: 620px; }
+}
+@media (max-width: 620px) {
+  .title { padding: calc(var(--safe-t) + 2.5rem) calc(var(--safe-r) + 1.25rem) calc(var(--safe-b) + 7rem) calc(var(--safe-l) + 1.25rem); }
+  .title h1 { font-size: clamp(2rem, 9.5vw, 3rem); letter-spacing: .025em; }
+  .title-logo { margin-bottom: 1.5rem; }
+  .menu { gap: .45rem; }
+  .menu button { min-height: 3.2rem; font-size: .87rem; }
+  .screen { padding-top: calc(var(--safe-t) + 1rem); }
+  .screen-head h2 { font-size: 2rem; }
+  .settings-group { padding: 1rem; }
+  .setting:has(input[type="checkbox"]) { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+}
+.screen .save-row button, .screen .pwa-actions button, .screen .back {
+  clip-path: none;
+  border: 1px solid #456b76;
+  border-radius: 5px;
+  background: #173a49;
+  color: #e4f0ef;
+}
+.screen .save-row button:hover, .screen .pwa-actions button:hover:not([disabled]), .screen .back:hover { background: #285263; border-color: #9dc1c5; }
+.screen .save-row button.primary { background: #d4e9e7; color: #102e3a; border-color: #d4e9e7; }
+.screen .save-row button.primary:hover { background: #f3fbf9; color: #102e3a; }
+.screen .slot-actions button { min-height: 36px; border-radius: 4px; background: #183b49; color: #e4f0ef; }
+.screen .slot-actions button:not(.slot-del):hover { border-color: var(--line-strong); color: var(--ink); }
+/* The delete (×) button stays dim until hovered, as before the winter restyle. */
+.screen .slot-actions button.slot-del { color: var(--ink-dim); }
+.screen .slot-actions button.slot-del:hover { border-color: var(--rose); color: var(--rose); }

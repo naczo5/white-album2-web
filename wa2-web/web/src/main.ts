@@ -1,5 +1,5 @@
 import { loadManifest, movieUrl, subtitleUrl, voiceUrl, voiceUrlByKey } from "./engine/assets";
-import { Router, chapterOfScript, isExtraScenario } from "./engine/router";
+import { Router, chapterOfScript } from "./engine/router";
 import {
   clampFont,
   effectiveChannelGain,
@@ -48,6 +48,8 @@ import {
 import { renderFlowchart, sceneLabel } from "./ui/flowchart";
 import { playPreviewAudio, previewPlayingUrl, renderExtras, stopPreviewAudio, type MovieSlot } from "./ui/gallery";
 import { renderGuide, type GuideData } from "./ui/guide";
+import { specialEntries, specialEntrySeen, specialProgress, type SpecialEntry } from "./ui/special";
+import { isSpoilerBlurred, revealSpoiler, spoilerVisible } from "./ui/spoiler";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture } from "./engine/wheel";
 import { applyBgmVolume, applySeVolume, applyVoiceVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, setVoiceVolLookup, skipLatches, stopLineVoice, stopSceneAudio, suspendAudio, toggleText } from "./ui/reader";
 import { closeOverlayMovie, hasOverlayMovie, openOverlayMovie, setMovieVolume, stopMovie } from "./ui/movie";
@@ -300,6 +302,9 @@ function dataNamespace(): string {
   return `pack-${h.toString(16)}`;
 }
 const app = document.getElementById("app")!;
+app.addEventListener("click", (event) => {
+  if (event.target instanceof Element && event.target.closest("[data-screen-return]")) go(backTo);
+});
 
 const GATE_SLOT_NAMES: Record<string, string> = {
   icClearSlot: "icClear",
@@ -921,7 +926,7 @@ function snowflakeSvg(): string {
 }
 
 function screenHead(title: string, sub: string): string {
-  return `<header class="screen-head"><div>
+  return `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div>
     <h2>${title}</h2>
     <p class="screen-sub">${sub}</p>
   </div></header>`;
@@ -1130,7 +1135,7 @@ function render(): void {
       data.flow, data.endings as unknown as GuideData, save,
       settings.spoiler,
       () => go(backTo),
-      { profile, dev: settings.dev },
+      { profile, dev: settings.dev, scenarios: router.scripts },
     );
     return;
   }
@@ -1189,51 +1194,139 @@ function render(): void {
     const novelDir = packBase
       ? "the pack's <code>data/novels/</code>"
       : "<code>data/novels/</code>";
+    // The two PDF novels are the 5000 / 5100 script stories as documents;
+    // their script ids double as the visited markers for spoiler blur.
     const novels = [
-      "The Idol Who Forgot How to Sing.pdf",
-      "The Snow Melts, and Until the Snow Falls.pdf",
+      { name: "The Idol Who Forgot How to Sing.pdf", script: "5100" },
+      { name: "The Snow Melts, and Until the Snow Falls.pdf", script: "5000" },
     ];
+    const progress = specialProgress(save, profile);
+    const groups = specialEntries(data.scenarios.map((s) => s.script));
+    const groupOf = (category: string) => groups.find((g) => g.category === category);
+    const blurNote = settings.spoiler
+      ? ""
+      : " Titles you have not reached yet are blurred.";
+    const section = (category: string, extraHtml = ""): string => {
+      const g = groupOf(category);
+      if (!g && !extraHtml) return "";
+      const grid = g
+        ? `<ul class="novel-list novel-grid" data-spec-grid="${escapeAttr(category)}"></ul>`
+        : "";
+      return `<h3>${escapeHtml(category)}</h3>${extraHtml}${grid}`;
+    };
     const novelList = data.demo
       ? `<p class="dim">Novel PDFs are not bundled with the engine demo.</p>`
-      : `<ul class="novel-list">${novels.map((name) =>
-        `<li><a href="${escapeAttr(novelBase + name)}" target="_blank" rel="noopener">${escapeHtml(name.replace(/\.pdf$/, ""))}</a></li>`,
-      ).join("")}</ul>`;
+      : `<ul class="novel-list">${novels.map(({ name, script }) => {
+        const blurred = !spoilerVisible(
+          settings.spoiler,
+          progress.visited.has(script),
+        );
+        const title = escapeHtml(name.replace(/\.pdf$/, ""));
+        const inner = blurred
+          ? `<span class="spoiler-body" aria-hidden="true" inert>${title}</span>`
+          : title;
+        return `<li><a href="${escapeAttr(novelBase + name)}" target="_blank" rel="noopener" data-novel-script="${script}"${blurred ? ' data-spoiler aria-expanded="false" aria-label="Hidden novel. Activate to reveal."' : ""}>${inner}</a></li>`;
+      }).join("")}</ul>`;
+    const hasPlayable = groups.length > 0;
     app.innerHTML = `<div class="screen">
       ${screenHead(
         "Special contents",
         data.demo
           ? `Bonus novels and extra scenes. The demo does not include the PDFs or the full scenario set.`
-          : `Bonus novels and extra scenes. Novel PDFs open in a new tab and are not bundled; place them in ${novelDir} (see docs/BYOA.md).`,
+          : `Bonus novels and extra scenes. Novel PDFs open in a new tab and are not bundled; place them in ${novelDir} (see docs/BYOA.md).${blurNote}`,
       )}
-      <h3>Digital novels</h3>
-      ${novelList}
-      <h3>Extra scenarios</h3>
-      <ul class="novel-list novel-grid" id="spec-list"></ul>
+      ${section("Mini AfterStory")}
+      ${section("Extra Episode")}
+      ${section("Digital novels", novelList)}
+      ${section("More extra scenarios")}
+      ${!hasPlayable ? `<p class="dim">No extra scenarios in this build.</p>` : ""}
       <button class="back" data-back>← Back</button>
     </div>`;
-    const list = app.querySelector("#spec-list") as HTMLElement;
-    const specs = data.scenarios.map((s) => s.script).filter(isExtraScenario).sort();
-    for (const id of specs) {
-      const li = document.createElement("li");
-      const b = document.createElement("button");
-      b.textContent = `Extra scenario ${id}`;
-      b.onclick = () => {
-        endReplay(false);
-        save = newSave(`special-${id}`, { script: id, event: 0 });
-        save.visited.push(id);
-        save.position = router.seek(save.position, save.flags, save.picks);
-        save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
-        writeAutosave(getBrowserStorage(), save);
-        resetPaintState();
-        resetAudioCursors();
-        backTo = "special";
-        go("read");
+    // PDF novels: first plain click on a blurred title reveals it, second
+    // opens it. Opening (including Ctrl/Cmd/Alt/middle click, which bypass
+    // the reveal) records the novel's script id as visited — same marker
+    // the blur check reads — so the title stays clear afterwards.
+    if (!data.demo) {
+      const recordNovelOpened = (script: string) => {
+        if (save.visited.includes(script)) return;
+        save.visited.push(script);
+        // Persist only into an existing autosave: writing a fresh one here
+        // for a player who has never started a game would fabricate a
+        // "Continue" entry on the title screen. The in-memory marker still
+        // unblurs the title for this session.
+        if (readAutosave(getBrowserStorage())) writeAutosave(getBrowserStorage(), save);
       };
-      li.appendChild(b);
-      list.appendChild(li);
+      app.querySelectorAll<HTMLAnchorElement>("a[data-novel-script]").forEach((a) => {
+        const script = a.getAttribute("data-novel-script")!;
+        a.addEventListener("click", (ev) => {
+          if (isSpoilerBlurred(a) && ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {
+            ev.preventDefault();
+            revealSpoiler(a);
+            return;
+          }
+          recordNovelOpened(script);
+        });
+        // Middle-click only: auxclick also fires for right-click (button 2),
+        // which opens the context menu without opening the link.
+        a.addEventListener("auxclick", (ev) => {
+          if (ev.button === 1) recordNovelOpened(script);
+        });
+      });
     }
-    if (specs.length === 0) {
-      list.innerHTML = `<li class="dim">No extra scenarios in this build.</li>`;
+    const launchSpecial = (entry: SpecialEntry) => {
+      endReplay(false);
+      save = newSave(`special-${entry.launchId}`, { script: entry.launchId, event: 0 });
+      save.visited.push(entry.launchId);
+      save.position = router.seek(save.position, save.flags, save.picks);
+      save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
+      writeAutosave(getBrowserStorage(), save);
+      resetPaintState();
+      resetAudioCursors();
+      backTo = "special";
+      go("read");
+    };
+    for (const g of groups) {
+      const list = app.querySelector(
+        `[data-spec-grid="${g.category}"]`,
+      ) as HTMLElement | null;
+      if (!list) continue;
+      for (const entry of g.entries) {
+        const seen = specialEntrySeen(entry, progress);
+        const blurred = !spoilerVisible(settings.spoiler, seen);
+        const ids = entry.parts.length > 1
+          ? `${entry.parts[0]}–${entry.parts[entry.parts.length - 1]}`
+          : entry.launchId;
+        const devIds = settings.dev && entry.known
+          ? ` <small class="spec-ids dim">${escapeHtml(ids)}</small>`
+          : "";
+        const played = seen ? ' <span class="badge ok">played</span>' : "";
+        const hint = entry.hint
+          ? `<small class="spec-hint dim">${escapeHtml(entry.hint)}</small>`
+          : "";
+        const titleHtml =
+          `<span class="spec-title">${escapeHtml(entry.title)}</span>${devIds}${played}${hint}`;
+        const li = document.createElement("li");
+        const b = document.createElement("button");
+        if (blurred) {
+          b.innerHTML =
+            `<span class="spoiler-body" aria-hidden="true" inert>${titleHtml}</span>`;
+          b.setAttribute("data-spoiler", "");
+          b.setAttribute("aria-expanded", "false");
+          b.setAttribute("aria-label", "Hidden special story. Activate to reveal.");
+        } else {
+          b.innerHTML = titleHtml;
+        }
+        // First click on a blurred title reveals it; second click plays.
+        b.onclick = () => {
+          if (isSpoilerBlurred(b)) {
+            revealSpoiler(b);
+            return;
+          }
+          launchSpecial(entry);
+        };
+        li.appendChild(b);
+        list.appendChild(li);
+      }
     }
     app.querySelector("[data-back]")?.addEventListener("click", () => go(backTo));
     return;
@@ -1353,7 +1446,7 @@ function render(): void {
           <h3>Reading</h3>
           <label class="setting">
             <span class="setting-label">Text size<small>Applies immediately to the dialogue window.</small></span>
-            <input type="range" id="fs" min="14" max="26" value="${settings.fontSize}">
+            <span class="range-row"><input type="range" id="fs" min="14" max="26" value="${settings.fontSize}"><span class="range-out" id="fs-val">${settings.fontSize}px</span></span>
           </label>
           <label class="setting">
             <span class="setting-label">Text speed<small>Characters per second; zero reveals each line at once.</small></span>
@@ -1404,7 +1497,7 @@ function render(): void {
         <section class="settings-group">
           <h3>Flowchart and guide</h3>
           <label class="setting">
-            <span class="setting-label">Show spoilers<small>Reveal options and endings you have not reached yet.</small></span>
+            <span class="setting-label">Show spoilers<small>Reveal flowchart scenes and special-story titles you have not reached yet. When off, unseen special titles are blurred.</small></span>
             <input type="checkbox" id="sp" ${settings.spoiler ? "checked" : ""}>
           </label>
           <label class="setting">
@@ -1527,6 +1620,8 @@ function render(): void {
     const fs = app.querySelector("#fs") as HTMLInputElement;
     fs.oninput = () => {
       settings.fontSize = clampFont(Number(fs.value));
+      const out = app.querySelector("#fs-val");
+      if (out) out.textContent = `${settings.fontSize}px`;
       persistSettings();
       applySettings();
     };
