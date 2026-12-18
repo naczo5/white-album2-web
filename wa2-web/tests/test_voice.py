@@ -336,3 +336,129 @@ def test_2504_split_voice_covers_h_scene_segment_corpus():
     # address: the split's records are the complement, not duplicates.
     assert len(set(rows.values())) == 109
     assert kcap.read_index(jp)
+
+
+# ------------------------- split rows reach the voicemap (wiring) ---
+#
+# `split_voice_anchors` returning the right rows is not enough: the rows
+# only reach voicemap.json through `_apply_split_rows`, which `main()`
+# calls once per script. Disabling that call site (or its `continue`
+# branch) leaves every unit test above green while H scenes go silent
+# again, so pin the merge step itself.
+
+
+def test_apply_split_rows_fills_holes_without_overwriting_base():
+    from build_voice import _apply_split_rows
+
+    rows: dict[str, object] = {"0": "2504_0000", "5": "2504_0005"}
+    split_voice = {"2504": {"map": {"5": 999, "9": 900, "12": 901},
+                            "chars": {"5": 0, "9": 2, "12": 2}}}
+    added = _apply_split_rows("2504", rows, split_voice,
+                              {"2504_0000", "2504_0005", "2504_0900",
+                               "2504_0901"}, set())
+    # event 5 already had a base key: the split must not re-voice it
+    assert rows["5"] == "2504_0005"
+    assert rows["9"] == "2504_0900" and rows["12"] == "2504_0901"
+    assert added == 2
+
+
+def test_apply_split_rows_skips_unresolvable_keys_and_missing_scripts():
+    from build_voice import _apply_split_rows
+
+    # Key 900 is absent from the archive, so it must not be emitted as a
+    # bare number (that would be an audible wrong clip, not silence).
+    rows: dict[str, object] = {}
+    added = _apply_split_rows("2504", rows,
+                              {"2504": {"map": {"9": 900}, "chars": {}}},
+                              {"2504_0000"}, set())
+    assert added == 0 and rows == {}
+    # A script with no split rows is a no-op, not a KeyError.
+    assert _apply_split_rows("1002", {}, {}, set(), set()) == 0
+
+
+def test_apply_split_rows_can_seed_a_script_with_no_base_rows():
+    # The split may cover a script whose base .bnr produced nothing at all
+    # (an all-H-scene file); the call site must still create the entry.
+    from build_voice import _apply_split_rows
+
+    rows: dict[str, object] = {}
+    added = _apply_split_rows("2504", rows,
+                              {"2504": {"map": {"9": 900}, "chars": {}}},
+                              {"2504_0900"}, set())
+    assert added == 1 and rows == {"9": "2504_0900"}
+
+
+def _lac(names: list[str]) -> bytes:
+    """Minimal voice LAC archive.
+
+    Layout is `LAC\0`, u32 count, then 40-byte records: 32-byte XOR-0xFF
+    name (NUL padded) + u32 size + u32 offset. The name field is 32 bytes,
+    not 24 — a 24-byte field silently truncates the key.
+    """
+    import struct
+    table = b""
+    payload = b""
+    off = 8 + 40 * len(names)
+    for name in names:
+        raw = bytes(b ^ 0xFF for b in name.encode())
+        table += raw.ljust(32, b"\x00")[:32]
+        table += struct.pack("<II", 1, off + len(payload))
+        payload += b"OggS"
+    return b"LAC\x00" + struct.pack("<I", len(names)) + table + payload
+
+
+def _ir_events(n: int) -> dict:
+    """Minimal IR for `n` display lines (one say per token)."""
+    return {"script": "syn", "tokens": n, "events": [
+        {"t": "say", "tok": i, "text": f"line {i}", "speaker": "S"}
+        for i in range(n)
+    ], "warnings": []}
+
+
+def test_main_writes_split_voice_rows_end_to_end(tmp_path):
+    # End-to-end guard for the `main()` wiring. Every unit test above can
+    # pass while `main()` forgets to call `_apply_split_rows`; that is
+    # exactly the shape of the original bug (the helper did not exist and
+    # the loop skipped splits), so drive the real CLI and read the JSON.
+    import json
+    import build_voice
+
+    en = _pak({
+        # base carries its own (4,138) for line 0; the loop skips a script
+        # with no base voice records entirely.
+        "2504.bnr": _lscr(
+            _stmt([5, 3, 0, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 0, 4, 138])
+            + _stmt([3, 0, 4, 131])),
+        "2504.txt": b",base",
+        # split owns the second line's voice: chr 2, vol 256, NNN 900
+        "2504_2.bnr": _lscr(
+            _stmt([5, 3, 2, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 900, 4, 138])
+            + _stmt([3, 2, 4, 131])),
+        "2504_2.txt": b",shorter",
+    })
+    jp = _pak({"2504.txt": b",First.,Second."})
+    voice = _lac(["2504_0000_00.OGG", "2504_0900_00.OGG"])
+    vdir = tmp_path / "voice"
+    vdir.mkdir()
+    (vdir / "VOICE.PAK").write_bytes(voice)
+    en_pak = tmp_path / "en.pak"
+    en_pak.write_bytes(en)
+    jp_pak = tmp_path / "jp.pak"
+    jp_pak.write_bytes(jp)
+    ir_dir = tmp_path / "ir"
+    ir_dir.mkdir()
+    (ir_dir / "2504.json").write_text(json.dumps(_ir_events(2)), "utf-8")
+    out = tmp_path / "voicemap.json"
+
+    argv = [str(en_pak), str(out), "--ir", str(ir_dir),
+            "--jp", str(jp_pak), "--voice-dir", str(vdir)]
+    old = sys.argv
+    sys.argv = ["build_voice.py"] + argv
+    try:
+        build_voice.main()
+    finally:
+        sys.argv = old
+
+    written = json.loads(out.read_text("utf-8"))["map"]
+    # event 1 is the split's own segment: it must carry the split's key
+    assert written["2504"]["1"] == "2504_0900"
