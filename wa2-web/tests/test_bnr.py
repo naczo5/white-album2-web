@@ -653,39 +653,35 @@ def test_split_records_carry_standing_sprites():
     assert spr[0]["sprStyle"] == {"layer": 7, "alpha": 96}
 
 
-def test_split_tail_keeps_bgm_and_images_but_not_mode_toggles():
-    # A split's tail clamp is only unresolved for mode toggles: applying
-    # a mode exit at the clamped label would end it early
-    # (docs/PARSING.md). BGM stops and backdrop clears must keep playing,
-    # exactly as the base script's own tail does.
+def test_split_tail_without_a_native_continuation_is_reference_only():
     from decode_bnr import split_records
     payload = lscr_payload(
         stmt([3, 0, 4, 131])
         + stmt(pushes(180) + [4, 159])
+        + stmt(pushes(90, 0, 0) + [4, 194])
         + stmt(pushes(0, 0, 0, 90, 0, 0, 0) + [4, 146])
         + stmt(pushes(0) + [4, 221])
     )
-    recs = split_records(payload, [{"t": "say", "tok": 0}])
-    bgm = [r for r in recs if "bgm" in r]
-    assert bgm and bgm[0]["conf"] == "high", recs
-    img = [r for r in recs if r.get("layer") == "bak"]
-    assert img and img[0]["conf"] == "high", recs
-    ero = [r for r in recs if "ero" in r]
-    assert ero and ero[0]["conf"] == "hypothesis", recs
+    rows = split_records(payload, [{"t": "say", "tok": 0}], native_payload=payload)
+    assert [next(key for key in ("bgm", "wait", "clear", "ero") if key in row)
+            for row in rows] == ["bgm", "wait", "clear", "ero"]
+    assert all(r["ev"] == 0 and r["conf"] == "hypothesis" for r in rows)
 
 
-def test_split_tail_waits_stay_high_confidence():
-    # Waits are a clock, not idempotent state, so a tail wait stays
-    # evidence of the split's own timing even though its anchor is clamped.
+def test_split_tail_recovers_native_anchor_for_matching_prefix():
     from decode_bnr import split_records
-    payload = lscr_payload(
-        stmt([3, 0, 4, 131])
-        + stmt(pushes(0) + [4, 221])
-        + stmt(pushes(90, 0, 0) + [4, 194])
-    )
-    recs = split_records(payload, [{"t": "say", "tok": 0}])
-    assert {"ev": 0, "ero": False, "conf": "hypothesis"} in recs
-    assert {"ev": 0, "wait": 90, "conf": "high"} in recs
+    stop = stmt(pushes(180) + [4, 159])
+    wait = stmt(pushes(90, 0, 0) + [4, 194])
+    label = stmt([3, 0, 4, 131])
+    split = lscr_payload(label + stop + wait + wait)
+    native = lscr_payload(label + stop + wait + stmt([3, 2, 4, 131]))
+    events = [{"tok": 0, "t": "say"}, {"tok": 1, "t": "latch"}, {"tok": 2, "t": "say"}]
+    rows = split_records(split, events, native_payload=native)
+    assert rows == [
+        {"ev": 2, "bgm": {"stop": True, "fade": 180, "fadeMs": 3000}, "conf": "high"},
+        {"ev": 2, "wait": 90, "conf": "high"},
+        {"ev": 2, "wait": 90, "conf": "hypothesis"},
+    ]
 
 
 @pytest.mark.skipif(
@@ -749,9 +745,11 @@ def test_2504_split_trailing_ero_exit_corpus():
     if entry.is_compressed:
         size, compressed = lzss.split_datahdr(txt)
         txt = lzss.decompress(compressed, size)
-    rows = split_records(payload, bnr_anchor.jp_spine_events(txt))
+    native, _ = load_bnr(pak, "2504")
+    rows = split_records(payload, bnr_anchor.jp_spine_events(txt), native_payload=native)
     assert {"ev": 730, "ero": True, "conf": "high"} in rows
-    assert {"ev": 1047, "ero": False, "conf": "hypothesis"} in rows
+    assert {"ev": 1048, "wait": 150, "conf": "high"} in rows
+    assert {"ev": 1048, "ero": False, "conf": "high"} in rows
 
 
 # ------------------------------------- weather / shake / calendar ops ---
@@ -1467,6 +1465,39 @@ def test_split_backdrops_match_unsplit_jp_corpus(monkeypatch):
             assert (r["ev"], tuple(r["stems"])) in expected[base], (split, r)
             checked += 1
     assert checked == 49
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_split_tails_match_unsplit_jp_corpus():
+    from pathlib import Path
+    import bnr_anchor
+    import decode_bnr
+    import kcap
+
+    jp = Path(SCRIPT_PAK).read_bytes()
+    en = Path(os.environ["WA2_EN_PAK"]).read_bytes()
+    sources = {e.name[:-4]: en for e in kcap.read_index(en)
+               if not e.is_folder and e.name.endswith(".bnr")}
+    waits = stops = 0
+    for split, base, merged in decode_bnr.iter_decoded_splits(sources, jp):
+        native, _ = decode_bnr.load_bnr(jp, base)
+        payload, _ = decode_bnr.load_bnr(en, split)
+        events = bnr_anchor.jp_spine_events(decode_bnr.load_txt(jp, base))
+        event_map = bnr_anchor.next_event_map(events)
+        split_anchors = bnr_anchor.anchor_stmts(payload, event_map)
+        split_end = max(split_anchors)
+        tail = [r for r in merged if r["ev"] > split_end and r["conf"] == "high"]
+        if not tail:
+            continue
+        native_rows = decode_bnr.decode_statements(
+            native, bnr_anchor.anchor_stmts(native, event_map), len(events), base_script=base)
+        resume = tail[0]["ev"]
+        assert tail == [r for r in native_rows if r["ev"] == resume][:len(tail)], split
+        waits += sum("wait" in r for r in tail)
+        stops += sum(r.get("bgm", {}).get("stop", False) for r in tail)
+    assert (waits, stops) == (22, 2)
 
 
 def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):

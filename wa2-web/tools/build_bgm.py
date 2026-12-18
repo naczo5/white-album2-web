@@ -213,10 +213,9 @@ def build(paks: list[str], game_dir: str | None = None,
                     missing_tracks.add(track)
                 split_cues.append(cue)
             if split_cues:
-                rows = cues.setdefault(base, [])
-                rows.extend(split_cues)
-                # Stable sort keeps same-event statements in native order.
-                rows.sort(key=lambda cue: cue["ev"])
+                # Match BNR ordering at the resume event: the split's tail
+                # runs before the base's continuation.
+                cues[base] = sorted(split_cues + cues.get(base, []), key=lambda cue: cue["ev"])
                 n_split += len(split_cues)
     print(f"bgm: {len(cues)} scripts, {n_play} plays, {n_stop} stops, {n_vol} vol cues"
           f" + {n_split} merged split cues")

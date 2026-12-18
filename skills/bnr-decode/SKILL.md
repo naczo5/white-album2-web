@@ -66,3 +66,6 @@ Full table + evidence: `wa2-web/docs/PARSING.md`. Open parity items:
   music cues in statement order for settled renders, seeks, and save loads.
   The unsplit JP stream supplies the `(4,170)` state before a split's first
   anchored event. Verify named backdrop stems against the native JP stream.
+  For statements after the final split sync, compare the consecutive native
+  statement bodies and use the next proven sync. Play the matching prefix
+  before the base continuation at that event. Keep unplaced tails as evidence.

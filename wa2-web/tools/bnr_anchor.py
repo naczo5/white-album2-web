@@ -55,6 +55,12 @@ def next_event_map(events: list[dict]) -> list[int]:
 _LABEL_OPS = (131, 144, 193)
 
 
+def sync_token(ops: list[tuple[int, int]]) -> int | None:
+    if any(o == 4 and a in _LABEL_OPS for o, a in ops):
+        return next((a for o, a in ops if o == 3), None)
+    return None
+
+
 def anchor_stmts(payload, next_ev: list[int]) -> list[int]:
     """Per-statement event anchor: the next line-label sync at-or-after
     each statement resolves X through `next_ev`.
@@ -83,10 +89,8 @@ def anchor_stmts(payload, next_ev: list[int]) -> list[int]:
     carry: int | None = None
     last_label_i: int | None = None
     for i in range(n - 1, -1, -1):
-        ops = stmts[i][3]
-        xs = [a for o, a in ops if o == 3]
-        if xs and any(a in _LABEL_OPS for o, a in ops if o == 4):
-            x = xs[0]
+        x = sync_token(stmts[i][3])
+        if x is not None:
             if last_label_i is None:
                 last_label_i = i
             if x < 0:
@@ -113,8 +117,5 @@ def anchor_stmts(payload, next_ev: list[int]) -> list[int]:
 def has_sync(payload) -> bool:
     """True when the stream carries any line label (exact-anchor
     eligible); label-less streams fall back to fractional placement."""
-    for _o, _f, _p, ops, _r, _fl in iter_statements(payload):
-        xs = [a for o, a in ops if o == 3]
-        if xs and any(a in _LABEL_OPS for o, a in ops if o == 4):
-            return True
-    return False
+    return any(sync_token(ops) is not None
+               for _idx, _off, _pushes, ops, _raw, _fl in iter_statements(payload))

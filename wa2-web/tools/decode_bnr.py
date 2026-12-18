@@ -986,6 +986,7 @@ def split_records(
     base_script: str | None = None,
     *,
     base_payload: bytes | None = None,
+    native_payload: bytes | None = None,
 ) -> list[dict]:
     """Records from a MAO `_N` split, anchored onto the base IR.
 
@@ -1006,29 +1007,33 @@ def split_records(
     split-owned segment silent (no BGM cue, no ambient bed) and
     unstaged.
 
-    Only mode-toggle tail statements are downgraded to `hypothesis`, matching
-    `docs/PARSING.md`: the tail clamp cannot establish a playback boundary,
-    and applying a mode *exit* at the clamped label would end it
-    early (2504_2: last label stmt 716 token 1050, exit stmt 721). BGM, SE,
-    image and sprite tail records stay `high` exactly as the base script's
-    own tail does — `anchor_stmts` clamps them to the final line either way,
-    and the pre-fix decoder already played them.
+    The native stream can place statements after the final split sync at the
+    following event. Tails without that evidence stay reference-only because
+    the generic clamp would execute them before the split's last line.
     """
     next_ev = bnr_anchor.next_event_map(base_events)
     anchors = bnr_anchor.anchor_stmts(payload, next_ev)
     statements = list(iter_statements(payload))
-    labels = [idx for idx, _off, _pushes, ops, _raw, _fl in statements
-              if any(o == 3 for o, _ in ops)
-              and any(o == 4 and a in (131, 144) for o, a in ops)]
-    last_label = labels[-1] if labels else -1
+    labels = [(idx, bnr_anchor.sync_token(ops))
+              for idx, _off, _pushes, ops, _raw, _fl in statements]
+    last_label, token = next(((i, tok) for i, tok in reversed(labels) if tok is not None),
+                             (-1, None))
+    tail_start = last_label + 1
+    proven_end = tail_start
+    if native_payload is not None and token is not None and tail_start < len(statements):
+        resume, matched = _match_split_tail(payload, tail_start, token, native_payload, next_ev)
+        if resume is not None and resume > anchors[last_label]:
+            proven_end += matched
+            anchors[tail_start:proven_end] = [resume] * matched
     initial_tod = 0
-    if base_payload is not None and anchors and bnr_anchor.has_sync(base_payload):
+    state_payload = native_payload if native_payload is not None else base_payload
+    if state_payload is not None and anchors and bnr_anchor.has_sync(state_payload):
         # A fragment starts with the native scene's time mode. Take only
         # statements strictly before the first anchored fragment event, since
         # their relative order within a shared event cannot be inferred.
-        base_anchors = bnr_anchor.anchor_stmts(base_payload, next_ev)
+        base_anchors = bnr_anchor.anchor_stmts(state_payload, next_ev)
         for ev, (_idx, _off, pushes, ops, _raw, _fl) in zip(
-            base_anchors, iter_statements(base_payload),
+            base_anchors, iter_statements(state_payload),
         ):
             if ev >= anchors[0]:
                 break
@@ -1038,27 +1043,34 @@ def split_records(
                     initial_tod = tod
     return decode_statements(
         payload, anchors, len(base_events),
-        conf_for=_split_tail_conf(last_label),
+        conf_for=lambda idx: "high" if idx < proven_end else "hypothesis",
         base_script=base_script,
         initial_tod=initial_tod,
     )
 
 
-_TAIL_CONF = "tail"
+def _match_split_tail(
+    payload: bytes, tail_start: int, token: int, native_payload: bytes, next_ev: list[int],
+) -> tuple[int | None, int]:
+    """Match consecutive tail statement bodies to the same native sync gap."""
+    native_labels = [(i, tok) for i, _off, _pushes, ops, _raw, _fl in iter_statements(native_payload)
+                     if (tok := bnr_anchor.sync_token(ops)) is not None]
+    matches = [i for i, (_stmt, tok) in enumerate(native_labels) if tok == token]
+    if len(matches) != 1 or matches[0] + 1 >= len(native_labels):
+        return None, 0
+    match = matches[0]
+    native_start = native_labels[match][0] + 1
+    native_end, resume_token = native_labels[match + 1]
+    if not 0 <= resume_token < len(next_ev):
+        return None, 0
 
-
-def _split_tail_conf(last_label: int):
-    """Confidence rule for a split's statement stream.
-
-    A tail statement is only reference-only when it is a mode toggle:
-    that is the case the documented clamp cannot resolve. Everything else in
-    the tail keeps `high`, mirroring how `decode_script` treats the base
-    script's own tail, so a split's closing BGM stop or backdrop clear still
-    fires.
-    """
-    def conf_for(idx: int) -> str:
-        return "high" if idx <= last_label else _TAIL_CONF
-    return conf_for
+    matched = 0
+    for split_body, native_body in zip(_stmt_bodies(payload)[tail_start:],
+                                       _stmt_bodies(native_payload)[native_start:native_end]):
+        if split_body != native_body:
+            break
+        matched += 1
+    return next_ev[resume_token], matched
 
 
 def inline_bgm_records(body: list[int], ev: int) -> list[dict]:
@@ -1144,10 +1156,12 @@ def iter_decoded_splits(
             # The unsplit JP stream includes time-mode changes from any
             # earlier fragments. Some inputs provide only the JP text spine.
             try:
-                base_payload, _ = load_bnr(jp_data, base)
+                native_payload, _ = load_bnr(jp_data, base)
             except KeyError:
-                base_payload, _ = load_bnr(src[base], base)
-            rows = split_records(payload, events, base, base_payload=base_payload)
+                native_payload = None
+            base_payload = load_bnr(src[base], base)[0] if native_payload is None else None
+            rows = split_records(payload, events, base, base_payload=base_payload,
+                                 native_payload=native_payload)
             if rows:
                 yield split, base, rows
 
@@ -1169,8 +1183,7 @@ def decode_statements(
     families as a base file. `anchors[i]` is the event index statement `i`
     belongs to; without anchors the fractional `stmt/n * events` guess is
     used. `conf_for(i)` may return a confidence for statement `i`; the split
-    merger returns `_TAIL_CONF` past the final line label, which downgrades
-    only mode-toggle records (see `_split_tail_conf`).
+    merger downgrades tail statements without a proven native anchor.
     `base_script` feeds the (4,139) VX voice-key prefix when the record
     carries no chapter id (upstream `presentation_records` contract).
     """
@@ -1353,26 +1366,9 @@ def decode_statements(
                              "cam": {"zoom": round(zoom, 2),
                                      "dur": round(dur, 1) if dur else 1.0},
                              "conf": "hypothesis"})
-        if conf_for is not None:
-            conf = conf_for(idx)
-            if conf != "high":
-                # Only two output confidences exist. Anything else is a
-                # caller bug; fail closed to "hypothesis" (the player ignores
-                # non-high rows) rather than writing an unknown token into
-                # the built JSON.
-                tail = conf == _TAIL_CONF
-                out_conf = "hypothesis" if tail or conf != "hypothesis" else conf
-                for r in recs[n_before:]:
-                    # Waits are a clock, not idempotent state: two identical
-                    # waits mean twice as long, so they stay evidence.
-                    if "wait" in r or "ambWait" in r:
-                        continue
-                    # A tail downgrades only the records the documented clamp
-                    # genuinely cannot place (mode toggles). Everything
-                    # else in a split's tail keeps its own confidence.
-                    if tail and "ero" not in r:
-                        continue
-                    r["conf"] = out_conf
+        if conf_for is not None and conf_for(idx) != "high":
+            for r in recs[n_before:]:
+                r["conf"] = "hypothesis"
     return dedupe_recs(recs)
 
 
@@ -1480,7 +1476,9 @@ def main() -> None:
             recs[script] = rows
     if JPGAME is not None:
         for split, base, extra in iter_decoded_splits(src, JPGAME):
-            merged = sorted(recs.get(base, []) + extra, key=lambda r: r["ev"])
+            # At the resume event, finish the verified tail before running
+            # the base's continuation at the same event.
+            merged = sorted(extra + recs.get(base, []), key=lambda r: r["ev"])
             recs[base] = dedupe_recs(merged)
             print(f"bnr: merged {len(extra)} recs from {split} into {base}")
     n_high = sum(1 for v in recs.values() for r in v if r["conf"] == "high")

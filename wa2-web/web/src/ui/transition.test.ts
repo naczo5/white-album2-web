@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BgmData, BnrData, BnrRec, SaveData, Scenario } from "../engine/types";
+import type { BgmData, BnrData, BnrRec, CfgData, SaveData, Scenario } from "../engine/types";
 import { clearAudioPackCache, loadManifest } from "../engine/assets";
 import { Router } from "../engine/router";
 import { newSave, readQuicksave, writeQuicksave } from "../engine/save";
@@ -646,6 +646,7 @@ async function setupReaderEnv(opts: {
   scenarios: Scenario[];
   bnr: Record<string, BnrRec[]>;
   bgm?: BgmData["cues"];
+  cfg?: CfgData;
   manifest?: {
     images?: Record<string, string>;
     bgm?: Record<string, string>;
@@ -768,9 +769,10 @@ async function setupReaderEnv(opts: {
 
   await loadManifest("assets/manifest.json");
 
-  const router = new Router(opts.scenarios, { version: 1, nodes: [] });
+  const router = new Router(opts.scenarios, { version: 1, nodes: [] }, undefined, undefined, { cfg: opts.cfg });
   const start = opts.start ?? { script: opts.scenarios[0]!.script, event: 0 };
   const save = newSave("test", { ...start });
+  if (opts.cfg) save.position = router.seek(save.position, save.flags, save.picks);
   const settings: ReaderHooks["settings"] = {
     textSpeed: 0,
     autoDelay: 0,
@@ -893,6 +895,52 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
       expect(env.bgmAudio.src).toBe("");
     },
   );
+
+  it.runIf(!!corpus).each([
+    { script: "3907", last: 1591, next: 1592, track: 58, stopDelay: 0 },
+    { script: "2312", last: 1036, next: 1038, track: 46, stopDelay: 500, nextTrack: 41 },
+  ])("plays the $script split tail after dialogue at $last", async ({ script, last, next, track, stopDelay, nextTrack }) => {
+    const musicFile = (n: number) => `BGM_${String(n).padStart(3, "0")}.ogg`;
+    const env = await setupReaderEnv({
+      ...splitScene(script, last - 1),
+      bgm: readCorpus<BgmData>("bgm.json").cues,
+      cfg: readCorpus<CfgData>("cfg.json"),
+      manifest: { bgm: Object.fromEntries([track, ...(nextTrack === undefined ? [] : [nextTrack])]
+        .map((n) => [musicFile(n), `bgm/${musicFile(n)}`])) },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+    const plate = env.root.querySelector("#textplate")!;
+    const trackUrl = `assets/bgm/${musicFile(track)}`;
+
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(last);
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(env.bgmAudio.src).toBe(trackUrl);
+    expect(env.bgmAudio.dataset.stopCue).toBeUndefined();
+
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(next);
+    expect(plate.classList.contains("transition-hidden")).toBe(true);
+    if (stopDelay > 0) {
+      vi.advanceTimersByTime(stopDelay - 1);
+      expect(env.bgmAudio.dataset.stopCue).toBeUndefined();
+      vi.advanceTimersByTime(1);
+    }
+    expect(env.bgmAudio.dataset.stopCue).toBeTruthy();
+    expect(env.bgmAudio.src).toBe(trackUrl);
+
+    env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(env.save.bgm?.track ?? null).toBe(nextTrack ?? null);
+    env.save.position = env.hooks.router.seek({ script, event: last }, env.save.flags, env.save.picks);
+    env.render();
+    vi.advanceTimersByTime(12_100);
+    expect(env.save.position.event).toBe(last);
+    expect(plate.classList.contains("transition-hidden")).toBe(false);
+    expect(env.bgmAudio.src).toBe(trackUrl);
+    expect(env.bgmAudio.dataset.stopCue).toBeUndefined();
+  });
 
   it.runIf(!!corpus).each(["load", "error"] as const)(
     "holds the split CG fade and wait at 2504:731 until image %s",

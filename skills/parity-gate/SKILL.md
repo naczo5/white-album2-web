@@ -92,10 +92,13 @@ that iterates `.bnr` scripts, check:
   must contribute `(4,158/159/161)` BGM, `(4,164/165/166/167/168)` SE and
   ambience, `(4,194)` waits, sprites, BMP overlays, `(4,220/221)` mode toggles
   and VFX — plus its `(4,138)` voice records (`build_voice.split_voice_anchors`).
-- [ ] **Confirm the split's window is disjoint from the base's.** Across all 23
+- [ ] **Confirm the split body is disjoint from the base.** Across all 23
   merged splits the base `.bnr` emits zero records inside the split's anchored
   event range and the split's voice NNN values are the exact complement of the
-  base's. A non-zero overlap means the merge is duplicating state.
+  base's. A verified tail may share the next event with the base continuation.
+  Pin tail-before-base order in both timelines and let the reader show the
+  final line before processing the resumed event (`3907:1591–1592`,
+  `2312:1036–1037`). A tail without a later native sync stays reference-only.
 - [ ] **Skip duplicate splits.** `3901_2`'s `.txt` is byte-identical to
   `3901.txt` — a copy, not a continuation. `_same_txt` rejects it in both
   builders; merging it doubles every wait on the same events.

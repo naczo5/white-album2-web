@@ -295,8 +295,8 @@ or cancellation at `1006:1389`.
 
 Two invariants, both pinned by tests:
 
-- **The split's segment is disjoint from the base's.** Across all 23 merged
-  splits the base `.bnr` emits **zero** records inside the split's anchored
+- **The split's body is disjoint from the base's.** Across all 23 merged
+  splits the base `.bnr` emits **zero** records inside the fragment's own
   event window, and the split's voice NNN values are the exact complement of
   the base's. `dedupe_recs` cannot protect this: it only collapses
   *adjacent* identical rows and never collapses waits, so overlap would
@@ -312,12 +312,17 @@ Two invariants, both pinned by tests:
   on the same events; `_same_txt` rejects it, pinned on both the helper and
   the `main()` call site.
 
-Only a split's **mode-toggle** tail statements are emitted `conf: "hypothesis"`:
-the tail clamp cannot establish a playback boundary, and applying an exit at
-the clamped label would end the filter early (2504_2: last label stmt 716
-token 1050, exit stmt 721). BGM, SE, image, sprite and wait tail records stay
-`high`, matching how `decode_script` treats the base script's own tail, so a
-split's closing BGM stop or backdrop clear still fires.
+For a split's tail, the decoder finds the unique final split sync token in the
+unsplit JP stream and compares consecutive statement bodies up to the next
+native sync. The matching prefix executes at that next event, before the
+base continuation in both `bnr.json` and `bgm.json`. This places all 22
+displaced waits and both BGM stops after the split's final line. For example,
+`3907_3` stops BGM and waits 330 frames at `3907:1592`, after displaying
+`3907:1591`. `2312_2` waits 30 frames, stops BGM, clears the backdrop and waits
+210 frames at `2312:1037`. The same evidence places the 21 mode exits and
+other adjacent presentation cues in order. A tail without a matching native
+continuation remains `conf: "hypothesis"`. The terminal fragments `1006_2`
+and `3904_2` have no later display sync for these commands.
 
 Voice clips for split segments are resolved by `tools/build_voice.py`
 (`split_voice_anchors`), which applies the same anchoring to the split's
