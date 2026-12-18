@@ -259,15 +259,43 @@ attenuation (`voicemap.vols`, 140 attenuated lines across 45 scripts). Setting
 changes apply live mid-scene across `#bgm`, `#voice`, `ch 1..3` external voices,
 ambient channels, and the active `<video>` movie player.
 
-### MAO `_N` split image timelines
+### MAO `_N` split timelines (whole record stream)
 
-MAO's `2504_2.bnr`-style splits carry the H-scene `(4,146/147/148)`
-image/CG timeline separately from the base `.bnr`. Their `(3,X)` labels
-are JP token coordinates, so `tools/decode_bnr.py` merges the split's
-image records into the base script through the base JP spine's
-`next_event_map` (`split_image_records`). 2504's `v204900`/`v205000`/
-`v205001` CGs land at ev 730/886/973; the player's CFG executed-range
-filter keeps CGs from unchosen branches off-stage.
+MAO's `2504_2.bnr`-style splits are **not** continuation files the player
+opens: their `.txt` is absent from `script.pak`, so `build_ir` folds their
+tokens into the base and `scripts/index.json` never lists them. Everything
+the split carries therefore has to be decoded **into** the base, or it is
+lost for the whole segment the split covers.
+
+Their `(3,X)` labels are JP token coordinates, so `tools/decode_bnr.py`
+anchors the split's statement stream through the base JP spine's
+`next_event_map` (`split_records`, which shares `decode_statements` with
+`decode_script`). That carries images/CGs, BGM `(4,158/159/161)`, SE and
+ambience `(4,164/165/166/167/168)`, waits `(4,194)`, sprites, BMP overlays,
+Novel/EroMode toggles and VFX. 2504's `v204900`/`v205000`/`v205001` CGs land
+at ev 730/886/973; the player's CFG executed-range filter keeps CGs from
+unchosen branches off-stage.
+
+Two invariants are pinned by tests:
+
+- **The split's segment is disjoint from the base's.** Across all 23 merged
+  splits the base `.bnr` emits **zero** records inside the split's anchored
+  event window, and the split's voice NNN values are the exact complement of
+  the base's. Decoding images only (the previous behaviour) left every
+  H-scene split segment with no BGM cue at all — 2504 stops BGM at ev 727
+  and the split's `BGM_046` at ev 730 was dropped, so the scene played
+  silent for ~330 lines.
+- **A duplicate split is skipped.** `3901_2`'s `.txt` is byte-identical to
+  `3901.txt` (same 490 tokens) — a copy, not a continuation. Merging it
+  doubled every wait on the same events, so `_same_txt` rejects it.
+
+A statement after the split's final line label resolves only to that label,
+so its playback effect is emitted `conf: "hypothesis"` (waits stay `high`:
+they are a clock, not idempotent state).
+
+Voice clips for split segments are resolved by `tools/build_voice.py`
+(`split_voice_anchors`), which applies the same anchoring to the split's
+`(4,138)` records and fills only events the base `.bnr` never addresses.
 
 
 Archive layout (both `VOICE.PAK` and `IC/VOICE.PAK`): `LAC\0`, u32 count,

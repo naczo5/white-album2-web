@@ -586,16 +586,16 @@ def test_decode_rejects_out_of_range_channels():
     assert not [r for r in recs if "amb" in r]
 
 
-def test_split_image_records_anchor_to_base_token():
+def test_split_records_anchor_to_base_token():
     # A MAO `_N` split's (3,X) label maps through the base JP spine's
     # next_event_map. 2504_2's grp CGs must land on base 2504 ev 730 etc.
-    from decode_bnr import split_image_records
+    from decode_bnr import split_records
     payload = lscr_payload(
         stmt(pushes(1) + [4, 221])
         + stmt(pushes(1, 20490, 0, 90, 0, 0, 0) + [4, 148])
         + stmt([3, 730, 4, 144]),
     )
-    recs = split_image_records(payload, [{"tok": 730}])
+    recs = split_records(payload, [{"tok": 730}])
     assert {"ev": 0, "ero": True, "conf": "high"} in recs
     grp = [r for r in recs if r.get("layer") == "grp"]
     assert len(grp) == 1
@@ -604,20 +604,112 @@ def test_split_image_records_anchor_to_base_token():
 
 
 def test_split_trailing_ero_exit_is_not_playback_evidence():
-    from decode_bnr import split_image_records
+    from decode_bnr import split_records
     payload = lscr_payload(
         stmt(pushes(1) + [4, 221])
         + stmt([3, 10, 4, 131])
         + stmt(pushes(0, 0) + [4, 221]),
     )
-    rows = split_image_records(payload, [{"tok": 10}])
+    rows = split_records(payload, [{"tok": 10}])
     assert {"ev": 0, "ero": True, "conf": "high"} in rows
     assert {"ev": 0, "ero": False, "conf": "hypothesis"} in rows
 
 
+def test_split_records_carry_bgm_and_ambience_into_base():
+    # The split is never played on its own (no IR, absent from
+    # scripts/index.json), so everything it carries must land on the base:
+    # 2504_2's BGM play at its first line is what keeps the H scene scored
+    # after the base's ev-727 StopBGM. Merging images alone left it silent.
+    from decode_bnr import split_records
+    payload = lscr_payload(
+        stmt(pushes(1) + [4, 221])
+        + stmt(pushes(46, -2, 1, 255) + [4, 158])
+        + stmt(pushes(0, 3012, 0, 0, 120, 0) + [4, 165])
+        + stmt([3, 1, 4, 131])
+    )
+    recs = split_records(payload, [{"t": "say", "tok": 0},
+                                         {"t": "say", "tok": 1}])
+    bgm = [r for r in recs if "bgm" in r]
+    assert bgm == [{"ev": 1, "bgm": {"fade": -2, "track": 46},
+                    "conf": "high"}]
+    amb = [r for r in recs if "amb" in r]
+    assert amb and amb[0]["ev"] == 1 and amb[0]["amb"]["se"] == 3012
+
+
+def test_split_records_carry_waits_and_mode_toggles():
+    from decode_bnr import split_records
+    payload = lscr_payload(
+        stmt(pushes(30, 0, 0) + [4, 194])
+        + stmt(pushes(1) + [4, 221])
+        + stmt([3, 1, 4, 131])
+    )
+    recs = split_records(payload, [{"t": "say", "tok": 0},
+                                         {"t": "say", "tok": 1}])
+    assert {"ev": 1, "wait": 30, "conf": "high"} in recs
+    assert {"ev": 1, "ero": True, "conf": "high"} in recs
+
+
+def test_split_trailing_records_stay_reference_only():
+    # After the last line label the anchor is the label itself, so a
+    # playback effect there is not proven timing: images/mode keep
+    # conf "hypothesis". Waits are a clock, not idempotent state, so they
+    # stay evidence of the split's own timing.
+    from decode_bnr import split_records
+    payload = lscr_payload(
+        stmt([3, 0, 4, 131])
+        + stmt(pushes(0) + [4, 221])
+        + stmt(pushes(90, 0, 0) + [4, 194])
+    )
+    recs = split_records(payload, [{"t": "say", "tok": 0}])
+    assert {"ev": 0, "ero": False, "conf": "hypothesis"} in recs
+    assert {"ev": 0, "wait": 90, "conf": "high"} in recs
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_2504_split_merge_scores_the_h_scene_corpus():
+    # Regression: the base .bnr stops BGM at ev 727 and the split owns
+    # everything after it. Decoding images only left the whole 2504 H scene
+    # with no BGM cue at all (silent for ~330 lines).
+    import bnr_anchor
+    import decode_bnr
+    import kcap
+    import lzss
+    with open(SCRIPT_PAK, "rb") as f:
+        jp = f.read()
+    entry = next(e for e in kcap.read_index(jp) if e.name == "2504.txt")
+    txt = jp[entry.offset:entry.offset + entry.length]
+    if entry.is_compressed:
+        size, compressed = lzss.split_datahdr(txt)
+        txt = lzss.decompress(compressed, size)
+    with open(os.environ["WA2_EN_PAK"], "rb") as f:
+        en = f.read()
+    decode_bnr.JPGAME = jp
+    try:
+        base = decode_bnr.decode_script(en, "2504")
+        payload, _ = decode_bnr.load_bnr(en, "2504_2")
+        extra = decode_bnr.split_records(
+            payload, bnr_anchor.jp_spine_events(txt))
+    finally:
+        decode_bnr.JPGAME = None
+    # The base stops BGM at 727 and does not restart it before 1048; the
+    # split's play must fill that hole.
+    base_stop = [r["ev"] for r in base
+                 if r.get("bgm", {}).get("stop") and r["ev"] == 727]
+    assert base_stop, "fixture changed: 2504 ev-727 StopBGM missing"
+    split_play = [r for r in extra
+                  if r.get("bgm", {}).get("track") == 46]
+    assert split_play and split_play[0]["ev"] == 730
+    merged = sorted(base + extra, key=lambda r: r["ev"])
+    scored = [r for r in merged
+              if 727 < r["ev"] < 1048 and r.get("bgm", {}).get("track")]
+    assert scored, "the 2504 H-scene window has no BGM after the merge"
+
+
 @pytest.mark.skipif(not os.environ.get("WA2_EN_PAK"), reason="BYOA EN pak not provided")
 def test_2504_split_trailing_ero_exit_corpus():
-    from decode_bnr import load_bnr, split_image_records
+    from decode_bnr import load_bnr, split_records
     payload, _ = load_bnr(open(os.environ["WA2_EN_PAK"], "rb").read(), "2504_2")
     stmts = list(iter_statements(payload))
     assert stmts[716][1] == 0x7a98 and (3, 1050) in stmts[716][3]
@@ -634,7 +726,7 @@ def test_2504_split_trailing_ero_exit_corpus():
     if entry.is_compressed:
         size, compressed = lzss.split_datahdr(txt)
         txt = lzss.decompress(compressed, size)
-    rows = split_image_records(payload, bnr_anchor.jp_spine_events(txt))
+    rows = split_records(payload, bnr_anchor.jp_spine_events(txt))
     assert {"ev": 730, "ero": True, "conf": "high"} in rows
     assert {"ev": 1047, "ero": False, "conf": "hypothesis"} in rows
 

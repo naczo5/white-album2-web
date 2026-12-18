@@ -56,6 +56,7 @@ import math
 import os
 import struct
 import sys
+from collections.abc import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -978,42 +979,52 @@ def dedupe_recs(recs: list[dict]) -> list[dict]:
     return out
 
 
-def split_image_records(payload: bytes, base_events: list[dict]) -> list[dict]:
-    """Image records from a MAO `_N` split, anchored onto the base IR.
+def split_records(
+    payload: bytes,
+    base_events: list[dict],
+    base_script: str | None = None,
+) -> list[dict]:
+    """Records from a MAO `_N` split, anchored onto the base IR.
 
-    A split .bnr still carries `(3,X)` JP-token labels; X maps through the
-    base JP spine's `next_event_map`, so 2504_2's grp CGs land on 2504's
-    ev 730/886/973 instead of being dropped with the split. Image and EroMode records are merged; other split records remain separate.
+    The English patch toolchain splits long / H-scene scripts into
+    `base.bnr` + `base_2.bnr`, `base_3.bnr`, ... and the split is NOT a
+    continuation file the player ever opens: the split's `.txt` is absent
+    from `script.pak`, so `build_ir` folds its tokens into the base and
+    `scripts/index.json` never lists it. Its statement stream therefore
+    has to be decoded INTO the base script, or everything it carries is
+    lost for the whole segment it covers.
+
+    A split .bnr still labels statements with `(3,X)` JP-token
+    coordinates, and X maps through the base JP spine's
+    `next_event_map`, so 2504_2's grp CGs land on 2504's ev 730/886/973.
+    Voice clips are resolved separately (`build_voice.py`, which reads
+    every `_N` split), but BGM/SE/ambience, BMP overlays, sprites, waits,
+    mode toggles and VFX only exist here — merging images alone left every
+    H-scene split segment silent (no BGM cue, no ambient bed) and
+    unstaged.
+
+    A statement after the final line label executes at a point the label
+    cannot resolve, so its playback effect stays reference-only
+    (`conf: "hypothesis"`), except waits which are a clock and remain
+    evidence of the split's own timing.
     """
     next_ev = bnr_anchor.next_event_map(base_events)
     anchors = bnr_anchor.anchor_stmts(payload, next_ev)
-    bodies = _stmt_bodies(payload)
-    out: list[dict] = []
-    tod = 0
-    last_ev = 0
     statements = list(iter_statements(payload))
-    # A trailing statement executes after the final line label. The anchor
-    # helper clamps it to that line, which is not a proven point at which to
-    # change voice filtering; retain it as reference data only.
     labels = [idx for idx, _off, _pushes, ops, _raw, _fl in statements
               if any(o == 3 for o, _ in ops)
               and any(o == 4 and a in (131, 144) for o, a in ops)]
     last_label = labels[-1] if labels else -1
-    for idx, _off, pushes, ops, _raw, _fl in statements:
-        ev = anchors[idx]
-        if ev < last_ev:
-            ev = last_ev
-        last_ev = ev
-        s = [s32(x) for x in pushes]
-        tod = _update_tod(s, ops, tod)
-        body = bodies[idx] if idx < len(bodies) else None
-        out.extend(image_records(s, ops, ev, tod, body))
-        for r in mode_records(body, ev, True):
-            if "ero" in r or "wait" in r:
-                if idx > last_label:
-                    r["conf"] = "hypothesis"
-                out.append(r)
-    return out
+    return decode_statements(
+        payload, anchors, len(base_events),
+        conf_for=lambda idx: "hypothesis" if idx > last_label else "high",
+        base_script=base_script,
+    )
+
+
+# Historical name: the merger decoded images/mode only, which is exactly the
+# bug that left split segments silent. Kept so older callers keep working.
+split_image_records = split_records
 
 
 def inline_bgm_records(body: list[int], ev: int) -> list[dict]:
@@ -1060,46 +1071,58 @@ def inline_bgm_records(body: list[int], ev: int) -> list[dict]:
     return []
 
 
-def decode_script(data: bytes, script: str) -> list[dict]:
-    payload, _ = load_bnr(data, script)
-    bodies = _stmt_bodies(payload)
-    # Exact anchors via the JP token spine (bnr_anchor): the stream's
-    # (4,131)/(4,144) line labels carry JP token coordinates; a record
-    # belongs to the next label at-or-after it. Falls back to fractional
-    # placement when no --jp spine is available.
-    events: list[dict] = []
-    anchors: list[int] | None = None
-    txt_tokens: list[str] | None = None
-    if JPGAME is not None:
-        try:
-            e = {x.name: x for x in kcap.read_index(JPGAME)
-                 if not x.is_folder}[script + ".txt"]
-            txt = JPGAME[e.offset:e.offset + e.length]
+def _same_txt(
+    src: dict[str, bytes], base: str, split: str,
+) -> bool:
+    """True when the split's own `.txt` is byte-identical to its base's.
+
+    `3901_2` ships a verbatim copy of `3901.txt` (same 490 tokens), unlike
+    every real continuation split, whose `.txt` is a shorter re-cut of the
+    base. A duplicate split's records are already in the base stream, so
+    merging it would double every wait and re-emit the base's own rows.
+    """
+    def _txt(script: str) -> bytes | None:
+        data = src.get(script)
+        if data is None:
+            return None
+        for e in kcap.read_index(data):
+            if e.is_folder or e.name != script + ".txt":
+                continue
+            blob = data[e.offset:e.offset + e.length]
             if e.is_compressed:
-                orig, lz = lzss.split_datahdr(txt)
-                txt = lzss.decompress(lz, orig)
-            txt_tokens = [t.decode("cp932", "replace") for t in txt.split(b",")]
-            events = bnr_anchor.jp_spine_events(txt)
-        except KeyError:
-            events = []
-        if events and bnr_anchor.has_sync(payload):
-            anchors = bnr_anchor.anchor_stmts(
-                payload, bnr_anchor.next_event_map(events))
-    if anchors is None:
-        try:
-            entries = {e.name: e for e in kcap.read_index(data)
-                       if not e.is_folder}
-            tentry = entries[script + ".txt"]
-            txt = data[tentry.offset:tentry.offset + tentry.length]
-            if tentry.is_compressed:
-                orig, lz = lzss.split_datahdr(txt)
-                txt = lzss.decompress(lz, orig)
-            txt_tokens = [t.decode("cp932", "replace") for t in txt.split(b",")]
-            toks = parse_txt.split_tokens(txt)
-            events, _ = parse_txt.parse_tokens(toks)
-        except KeyError:
-            events = []
-    m = len(events)
+                orig, lz = lzss.split_datahdr(blob)
+                blob = lzss.decompress(lz, orig)
+            return blob
+        return None
+
+    split_txt = _txt(split)
+    base_txt = _txt(base)
+    if split_txt is None or base_txt is None:
+        return False
+    return split_txt == base_txt
+
+
+def decode_statements(
+    payload: bytes,
+    anchors: list[int] | None,
+    n_events: int,
+    txt_tokens: list[str] | None = None,
+    conf_for: Callable[[int], str] | None = None,
+    base_script: str | None = None,
+) -> list[dict]:
+    """Decode one .bnr statement stream into per-event records.
+
+    Shared by `decode_script` (a script's own `.bnr`) and the MAO `_N` split
+    merger (`split_records`), so a split contributes exactly the same record
+    families as a base file. `anchors[i]` is the event index statement `i`
+    belongs to; without anchors the fractional `stmt/n * events` guess is
+    used. `conf_for(i)` may downgrade a statement's confidence (the split
+    merger marks statements after the last line label as reference-only).
+    `base_script` feeds the (4,139) VX voice-key prefix when the record
+    carries no chapter id (upstream `presentation_records` contract).
+    """
+    bodies = _stmt_bodies(payload)
+    m = n_events
     recs: list[dict] = []
     tod = 0
     last_ev = 0
@@ -1107,7 +1130,6 @@ def decode_script(data: bytes, script: str) -> list[dict]:
     se_by_stmt = {r["stmt"]: r["se"] for r in find_se(payload)}
     stmts = list(iter_statements(payload))
     n = len(stmts)
-    base_script = script.split("_")[0]
     for idx, off, pushes, ops, _raw, fl in stmts:
         op_set = set(ops)
         if anchors is not None:
@@ -1125,6 +1147,7 @@ def decode_script(data: bytes, script: str) -> list[dict]:
         s = [s32(x) for x in pushes]
         tod = _update_tod(s, ops, tod)
         body = bodies[idx] if idx < len(bodies) else []
+        n_before = len(recs)
         recs.extend(presentation_records(body, ev, txt_tokens, base_script))
         recs.extend(bmp_records(body, txt_tokens, ev))
         recs.extend(mode_records(body, ev, True))
@@ -1277,7 +1300,57 @@ def decode_script(data: bytes, script: str) -> list[dict]:
                              "cam": {"zoom": round(zoom, 2),
                                      "dur": round(dur, 1) if dur else 1.0},
                              "conf": "hypothesis"})
+        if conf_for is not None:
+            conf = conf_for(idx)
+            if conf != "high":
+                for r in recs[n_before:]:
+                    if "wait" in r or "ambWait" in r:
+                        continue
+                    r["conf"] = conf
     return dedupe_recs(recs)
+
+
+def decode_script(data: bytes, script: str) -> list[dict]:
+    """Decode one script's own `.bnr` into per-event records."""
+    payload, _ = load_bnr(data, script)
+    # Exact anchors via the JP token spine (bnr_anchor): the stream's
+    # (4,131)/(4,144) line labels carry JP token coordinates; a record
+    # belongs to the next label at-or-after it. Falls back to fractional
+    # placement when no --jp spine is available.
+    events: list[dict] = []
+    anchors: list[int] | None = None
+    txt_tokens: list[str] | None = None
+    if JPGAME is not None:
+        try:
+            e = {x.name: x for x in kcap.read_index(JPGAME)
+                 if not x.is_folder}[script + ".txt"]
+            txt = JPGAME[e.offset:e.offset + e.length]
+            if e.is_compressed:
+                orig, lz = lzss.split_datahdr(txt)
+                txt = lzss.decompress(lz, orig)
+            txt_tokens = [t.decode("cp932", "replace") for t in txt.split(b",")]
+            events = bnr_anchor.jp_spine_events(txt)
+        except KeyError:
+            events = []
+        if events and bnr_anchor.has_sync(payload):
+            anchors = bnr_anchor.anchor_stmts(
+                payload, bnr_anchor.next_event_map(events))
+    if anchors is None:
+        try:
+            entries = {e.name: e for e in kcap.read_index(data)
+                       if not e.is_folder}
+            tentry = entries[script + ".txt"]
+            txt = data[tentry.offset:tentry.offset + tentry.length]
+            if tentry.is_compressed:
+                orig, lz = lzss.split_datahdr(txt)
+                txt = lzss.decompress(lz, orig)
+            txt_tokens = [t.decode("cp932", "replace") for t in txt.split(b",")]
+            toks = parse_txt.split_tokens(txt)
+            events, _ = parse_txt.parse_tokens(toks)
+        except KeyError:
+            events = []
+    return decode_statements(payload, anchors, len(events), txt_tokens,
+                             base_script=script.split("_")[0])
 
 
 # Standing-sprite prefix table, proven from WA2.exe .rdata strings
@@ -1339,10 +1412,11 @@ def main() -> None:
         rows = decode_script(src[script], script)
         if rows:
             recs[script] = rows
-    # MAO `_N` splits carry the H-scene image/CG timeline for a few scripts
-    # (e.g. 2504_2 -> 2504). Their (3,X) labels are JP token coordinates, so
-    # map them through the base JP spine and merge image and EroMode records; voices,
-    # sprites and ambience already come from the base .bnr.
+    # MAO `_N` splits carry the H-scene timeline (CGs, BGM/SE, waits, mode
+    # toggles) for a few scripts (e.g. 2504_2 -> 2504). Their (3,X) labels
+    # are JP token coordinates, so map them through the base JP spine and
+    # merge the whole record stream; the split is never played on its own
+    # (it has no IR of its own), so anything left out is lost outright.
     if JPGAME is not None:
         jp_entries = {x.name: x for x in kcap.read_index(JPGAME)
                       if not x.is_folder}
@@ -1369,11 +1443,17 @@ def main() -> None:
                 payload, _ = load_bnr(src[split], split)
             except KeyError:
                 continue
-            extra = split_image_records(payload, base_events)
+            # A split whose .txt is byte-identical to its base is a duplicate
+            # copy, not a continuation (3901_2 == 3901): its records are
+            # already in the base stream, and merging would double every
+            # wait on the same events.
+            if _same_txt(src, base, split):
+                continue
+            extra = split_records(payload, base_events, base)
             if extra:
                 merged = sorted(recs[base] + extra, key=lambda r: r["ev"])
                 recs[base] = dedupe_recs(merged)
-                print(f"bnr: merged {len(extra)} image/mode recs "
+                print(f"bnr: merged {len(extra)} recs "
                       f"from {split} into {base}")
     n_high = sum(1 for v in recs.values() for r in v if r["conf"] == "high")
     n_hyp = sum(1 for v in recs.values() for r in v if r["conf"] != "high")

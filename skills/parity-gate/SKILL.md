@@ -72,3 +72,38 @@ overlays, movies, or saves, add **reader-level fake-clock tests** (following
   including `_N` split `.bnr` files (`3904_2.bnr`).
 - Mega-token resplits and `CATCH,<speaker>` latching must preserve exact event
   indices and voice targets (`parse_txt.py` + `tests/test_parse_txt.py`).
+
+## MAO `_N` split timelines (the silent-H-scene class of bug)
+
+`base_2.bnr` / `base_3.bnr` / `base_4.bnr` are **not** continuation files the
+player opens: their `.txt` is absent from `script.pak`, so `build_ir` folds
+their tokens into the base and `scripts/index.json` never lists them. Anything
+a builder fails to merge is lost outright for that whole segment — this is how
+every H scene ended up with no voice, no BGM cue and no ambient bed.
+
+When touching `decode_bnr.py`, `build_voice.py`, `build_ir.py`, or anything
+that iterates `.bnr` scripts, check:
+
+- [ ] **Never skip a `_N` split for lack of `ir/<split>.json`.** The split has
+  no IR of its own by design. Anchor it onto the base JP spine instead
+  (`bnr_anchor.next_event_map` + `anchor_stmts`).
+- [ ] **Merge the whole record stream, not just images.** `decode_statements`
+  is the single shared decoder for `decode_script` and `split_records`; a split
+  must contribute `(4,158/159/161)` BGM, `(4,164/165/166/167/168)` SE and
+  ambience, `(4,194)` waits, sprites, BMP overlays, `(4,220/221)` mode toggles
+  and VFX — plus its `(4,138)` voice records (`build_voice.split_voice_anchors`).
+- [ ] **Confirm the split's window is disjoint from the base's.** Across all 23
+  merged splits the base `.bnr` emits zero records inside the split's anchored
+  event range and the split's voice NNN values are the exact complement of the
+  base's. A non-zero overlap means the merge is duplicating state.
+- [ ] **Skip duplicate splits.** `3901_2`'s `.txt` is byte-identical to
+  `3901.txt` — a copy, not a continuation. `_same_txt` rejects it in both
+  builders; merging it doubles every wait on the same events.
+- [ ] **Spot-check a real H scene end to end.** For `2504`, the base stops BGM
+  at ev 727 and the split owns `BGM_046` at ev 730; `bnr.json` must carry that
+  play, and `voicemap.json` must resolve the 731..1044 segment.
+- [ ] Corpus pins: `test_2504_split_merge_scores_the_h_scene_corpus`,
+  `test_2504_split_voice_covers_h_scene_segment_corpus`,
+  `test_split_records_carry_bgm_and_ambience_into_base`.
+- [ ] Decoder/parser changes do not reach live users until `data/bundle.json`
+  is rebuilt and uploaded to R2 (`r2-deploy` skill).

@@ -3,6 +3,8 @@
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
 
 from build_voice import (  # noqa: E402
@@ -224,3 +226,113 @@ def test_voice_anchors_beyond_3_stmts_144_130_and_vols(monkeypatch):
     assert build_voice.anchor_toks(b"", "syn") == [0, 1]
     assert build_voice.voice_vols(b"", "syn") == [128, 80]
     assert build_voice.chars_from_payload(payload, [0, 1]) == {"0": 2, "1": 15}
+
+
+# ------------------------------- MAO `_N` split voice records ---
+
+
+def _lscr(words: list[int]) -> bytes:
+    import struct
+    return (b"LSCR" + struct.pack("<II", 0x14, 0) + b"\x00" * 16
+            + struct.pack(f"<{len(words)}I", *words))
+
+
+def _stmt(words: list[int]) -> list[int]:
+    return words + [6, 30]
+
+
+def _pak(entries: dict[str, bytes]) -> bytes:
+    """Minimal uncompressed KCAP archive holding `entries`."""
+    import struct
+    names = list(entries)
+    header = b"KCAP" + struct.pack("<III", 0, 0, len(names))
+    table = b""
+    payload = b""
+    off = 16 + 44 * len(names)
+    for name in names:
+        data = entries[name]
+        raw = name.encode("cp932")
+        table += struct.pack("<I", 0) + raw.ljust(24, b"\x00")[:24]
+        table += struct.pack("<IIII", 0xFFFFFFFF, 0x0000FFFF, off + len(payload),
+                             len(data))
+        payload += data
+    return header + table + payload
+
+
+def test_split_voice_anchors_merges_mao_only_split_into_base():
+    # A MAO `_N` split has no IR of its own (its .txt is absent from
+    # script.pak), so its (4,138) stream must be anchored onto the base
+    # spine. 2504_2's voice records cover the segment the base never
+    # addresses; dropping them silences the whole H scene.
+    from build_voice import split_voice_anchors
+
+    base_bnr = _lscr(_stmt([5, 3, 0, 4, 131]))
+    split_bnr = _lscr(
+        # chr 2, vol 256, pad 0, pad 0, NNN 900 -> label token 2 (2nd line)
+        _stmt([5, 3, 2, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 900, 4, 138])
+        + _stmt([3, 2, 4, 131])
+    )
+    src = {"2504": _pak({"2504.bnr": base_bnr, "2504.txt": b",x"}),
+           "2504_2": _pak({"2504_2.bnr": split_bnr,
+                           "2504_2.txt": b",shorter"})}
+    # base spine: two display lines -> token 2 is the SECOND event
+    jp = _pak({"2504.txt": b",First.,Second."})
+    got = split_voice_anchors(src, jp)
+    assert got["2504"]["map"] == {"1": 900}
+    assert got["2504"]["chars"] == {"1": 2}
+
+
+def test_split_voice_anchors_skips_duplicate_split_copy():
+    # 3901_2 ships a verbatim copy of 3901.txt. Its voice records repeat
+    # the base's own, so merging would re-voice the same lines.
+    from build_voice import split_voice_anchors
+
+    same = b",B990000.tga,,bak,Kazusa"
+    base_bnr = _lscr(_stmt([5, 3, 0, 4, 131]))
+    split_bnr = _lscr(
+        _stmt([5, 3, 0, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 3, 4, 138])
+        + _stmt([3, 1, 4, 131])
+    )
+    src = {"3901": _pak({"3901.bnr": base_bnr, "3901.txt": same}),
+           "3901_2": _pak({"3901_2.bnr": split_bnr, "3901_2.txt": same})}
+    assert split_voice_anchors(src, _pak({"3901.txt": b",x"})) == {}
+
+
+def test_split_voice_anchors_ignores_standalone_jp_split():
+    # 1012_030_2 exists in script.pak and owns its own timeline; it must
+    # not be folded into 1012_030.
+    from build_voice import split_voice_anchors
+
+    src = {"1012_030": _pak({"1012_030.bnr": _lscr(_stmt([3, 0, 4, 131]))}),
+           "1012_030_2": _pak({"1012_030_2.bnr": _lscr(
+               _stmt([5, 3, 0, 5, 3, 256, 5, 3, 0, 5, 3, 0, 5, 3, 5, 4, 138])
+               + _stmt([3, 0, 4, 131]))})}
+    jp = _pak({"1012_030.txt": b",x", "1012_030_2.txt": b",y"})
+    assert split_voice_anchors(src, jp) == {}
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(
+        os.environ.get("WA2_SCRIPT_PAK", ""))),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_2504_split_voice_covers_h_scene_segment_corpus():
+    # Regression: build_voice skipped `_N` splits (no ir/<split>.json), so
+    # the 109 voice records the split owns never reached voicemap.json and
+    # the whole 2504 H-scene segment played silent.
+    import kcap
+    from build_voice import split_voice_anchors
+
+    with open(os.environ["WA2_SCRIPT_PAK"], "rb") as f:
+        jp = f.read()
+    with open(os.environ["WA2_EN_PAK"], "rb") as f:
+        en = f.read()
+    src = {"2504": en, "2504_2": en}
+    got = split_voice_anchors(src, jp)
+    rows = got["2504"]["map"]
+    assert len(rows) == 109
+    assert min(int(e) for e in rows) == 731
+    assert max(int(e) for e in rows) == 1044
+    # Every anchored event is a hole the base .bnr's NNN values never
+    # address: the split's records are the complement, not duplicates.
+    assert len(set(rows.values())) == 109
+    assert kcap.read_index(jp)

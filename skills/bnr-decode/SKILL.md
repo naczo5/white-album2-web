@@ -51,3 +51,14 @@ Full table + evidence: `wa2-web/docs/PARSING.md`. Open parity items:
   player ignores `"hypothesis"` rows.
 - **Never shift event indices:** Anchoring maps `.bnr` statements onto the
   existing JP-spine event indices so player saves stay compatible across builds.
+- **Decode `_N` splits into their base — the whole stream, not just images.**
+  A MAO `base_2.bnr`/`base_3.bnr` has no IR of its own (its `.txt` is absent
+  from `script.pak`, so `build_ir` folds it into the base and
+  `scripts/index.json` never lists it). Whatever a builder fails to merge is
+  lost for that entire segment: decoding images only left every H scene with no
+  voice, no BGM cue and no ambient bed. Use the shared `decode_statements` (the
+  same decoder `decode_script` runs) via `split_records`, and
+  `build_voice.split_voice_anchors` for `(4,138)`. The split's anchored window
+  is disjoint from the base's (verified: zero base records inside it across all
+  23 merged splits), so nothing is duplicated. Skip a split whose `.txt` is
+  byte-identical to its base (`3901_2`) — that is a copy, not a continuation.

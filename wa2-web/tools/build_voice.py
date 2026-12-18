@@ -713,7 +713,15 @@ def main() -> None:
     cmap: dict[str, dict[str, int]] = {}
     volmap: dict[str, dict[str, int]] = {}
     smap: dict[str, dict[str, str]] = {}
-    n_exact = n_frac = n_rec = n_spk = 0
+    n_exact = n_frac = n_rec = n_spk = n_split = 0
+    # MAO `_N` splits (`2504_2`, `2031_3`, ...) are merged into their base
+    # by build_ir/decode_bnr and are NOT in scripts/index.json, so the IR
+    # has no `ir/<split>.json` and this loop would skip them. Their voice
+    # records are real: the split owns the H-scene segment's (4,138)
+    # stream, and the base .bnr's NNN values are the complement of the
+    # split's. Without this pass every split segment plays silent
+    # (2,600+ lines across 24 files).
+    split_voice = split_voice_anchors(src, jp_data)
     for script in sorted(src):
         fn = os.path.join(ir_dir, script + ".json")
         if not os.path.isfile(fn):
@@ -735,6 +743,12 @@ def main() -> None:
         # Character slot per voiced event (EroMode voice filtering). Only
         # exact JP-spine anchors are emitted; unknown lines stay unfiltered.
         chars = voice_chars_exact(src[script], script, jp_data)
+        split_chars = split_voice.get(script)
+        if split_chars:
+            # Split records share the base JP spine's tokens, so their
+            # character slots land on base events directly.
+            for ev, ch in split_chars["chars"].items():
+                chars.setdefault(ev, ch)
         if chars:
             cmap[script] = chars
         rows: dict[str, object] = {}
@@ -841,6 +855,10 @@ def main() -> None:
                     smap.setdefault(script, {})[str(i)] = name_map[sp]
                     n_spk += 1
             if vmap.get(script):
+                # Split rows still apply: the base .bnr's NNN values never
+                # address the split's own segment.
+                n_split += _apply_split_rows(
+                    script, vmap[script], split_voice, main_keys, ic_keys)
                 continue
         elif global_spk:
             for i, _t in voiced:
@@ -868,6 +886,11 @@ def main() -> None:
             if 0 <= v < 256:
                 vol_rows[str(ev)] = v
             n_frac += 1
+        # Split records last: they cover events the base .bnr's NNN values
+        # never address (the split owns that segment's stream), so they fill
+        # holes rather than overwriting base assignments.
+        n_split += _apply_split_rows(
+            script, rows, split_voice, main_keys, ic_keys)
         if rows:
             vmap[script] = rows
         if vol_rows:
@@ -883,9 +906,33 @@ def main() -> None:
     with open(sp_path, "w", encoding="utf-8") as f:
         json.dump({"version": 1, "speakers": smap}, f)
     print(f"voice: {len(vmap)} scripts, {n_exact} exact + {n_frac} fractional "
+          f"+ {n_split} from MAO splits "
           f"of {n_rec} records; character ids for {len(cmap)} scripts, "
           f"attenuated vols for {sum(len(v) for v in volmap.values())} lines -> {out_path}")
     print(f"speakers: {len(smap)} scripts, {n_spk} overrides -> {sp_path}")
+
+
+def _apply_split_rows(
+    script: str,
+    rows: dict[str, object],
+    split_voice: dict[str, dict[str, dict]],
+    main_keys: set[str],
+    ic_keys: set[str],
+) -> int:
+    """Fill `rows` with the split's voice keys, never overwriting base rows."""
+    split_rows = split_voice.get(script)
+    if not split_rows:
+        return 0
+    added = 0
+    for ev, nnn in split_rows["map"].items():
+        if ev in rows:
+            continue
+        key = resolve_voice_key(script, nnn, main_keys, ic_keys)
+        if key is None:
+            continue
+        rows[ev] = key
+        added += 1
+    return added
 
 
 def _jp_events(jp_data: bytes, script: str) -> list[dict]:
@@ -898,6 +945,94 @@ def _jp_events(jp_data: bytes, script: str) -> list[dict]:
                 blob = lzss.decompress(lz, orig)
             return parse_txt.parse_tokens(parse_txt.split_tokens(blob))[0]
     raise KeyError(script + ".txt")
+
+
+def split_voice_anchors(
+    src: dict[str, bytes], jp_data: bytes | None,
+) -> dict[str, dict[str, dict]]:
+    """Voice records of MAO `_N` splits, anchored onto their base script.
+
+    A split `.bnr` (e.g. `2504_2`) is not a script the player opens: its
+    `.txt` is absent from `script.pak`, so `build_ir` folds its tokens into
+    the base and `scripts/index.json` never lists it. Its `(4,138)` voice
+    stream is the H-scene segment's, and the base `.bnr`'s NNN values are
+    exactly the complement of the split's, so a split record is NOT a
+    duplicate of a base record.
+
+    The split's `(3,X)` labels are JP-token coordinates on the base spine,
+    so X resolves through `bnr_anchor.next_event_map` to a base IR event
+    index. Statements after the split's final line label resolve only to
+    that label and are dropped (the same reference-only rule
+    `decode_bnr.split_records` applies).
+
+    Returns `{base: {"map": {ev: nnn}, "chars": {ev: chr}}}`. Pure
+    apart from reading the caller's already-loaded pak bytes.
+    """
+    out: dict[str, dict[str, dict]] = {}
+    if jp_data is None:
+        return out
+    jp_names = {e.name for e in kcap.read_index(jp_data) if not e.is_folder}
+
+    def _txt(script: str) -> bytes | None:
+        data = src.get(script)
+        if data is None:
+            return None
+        for e in kcap.read_index(data):
+            if e.is_folder or e.name != script + ".txt":
+                continue
+            blob = data[e.offset:e.offset + e.length]
+            if e.is_compressed:
+                orig, lz = lzss.split_datahdr(blob)
+                blob = lzss.decompress(lz, orig)
+            return blob
+        return None
+
+    base_of: dict[str, str] = {}
+    for split in sorted(src):
+        if "_" not in split:
+            continue
+        # Standalone JP scripts (1008_020..1012_030, 3014_2/_3) exist in
+        # script.pak and own their own timelines; only MAO-only `_N`
+        # splits merge into a base.
+        if (split + ".txt") in jp_names:
+            continue
+        base = split.rsplit("_", 1)[0]
+        if base not in src or (base + ".txt") not in jp_names:
+            continue
+        # A split whose .txt is byte-identical to its base is a duplicate
+        # copy (3901_2 == 3901), not a continuation: its voice records
+        # repeat the base's own, so merging would re-voice the same lines.
+        split_txt, base_txt = _txt(split), _txt(base)
+        if split_txt is not None and split_txt == base_txt:
+            continue
+        base_of[split] = base
+    for split, base in base_of.items():
+        try:
+            base_events = _jp_events(jp_data, base)
+            payload, _ = load_bnr(src[split], split)
+        except KeyError:
+            continue
+        next_ev = bnr_anchor.next_event_map(base_events)
+        anchors = bnr_anchor.anchor_stmts(payload, next_ev)
+        statements = list(iter_statements(payload))
+        labels = [i for i, _o, _p, ops, _r, _f in statements
+                  if any(o == 3 for o, _ in ops)
+                  and any(o == 4 and a in (131, 144) for o, a in ops)]
+        last_label = labels[-1] if labels else -1
+        entry = out.setdefault(base, {"map": {}, "chars": {}})
+        for idx, _o, pushes, ops, _r, _f in statements:
+            if idx > last_label:
+                continue
+            if not any(o == 4 and a == 138 for o, a in ops) or len(pushes) < 5:
+                continue
+            ev = anchors[idx]
+            nnn = s32(pushes[4])
+            chr_slot = s32(pushes[0])
+            # First record wins: a split cannot override the base .bnr's
+            # own resolution for an event it also covers.
+            entry["map"].setdefault(str(ev), nnn)
+            entry["chars"].setdefault(str(ev), chr_slot)
+    return out
 
 
 if __name__ == "__main__":
