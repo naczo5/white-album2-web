@@ -1640,7 +1640,7 @@ def test_split_prelude_reanchors_to_entry_and_fails_closed():
 
 
 def test_unresumed_split_prelude_reanchors_and_fails_closed():
-    """Splits without a proven resume (like 3015_2/3904_2) re-anchor their entry prelude."""
+    """Splits missed by `(4,132)/(4,143)` cleanup (3904_2/3015_2) re-anchor."""
     import decode_bnr
 
     def words(seq):

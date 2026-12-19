@@ -1352,10 +1352,12 @@ def iter_decoded_splits(
                         replaced = _base_split_call_stmts(
                             base_payload, base_txt, split, next_ev, resume, prefix)
                     split_anchors = bnr_anchor.anchor_stmts(payload, next_ev)
+                    fallback = False
                     if not replaced and native_payload is not None and split_anchors:
                         replaced = _base_entry_prelude_stmts(
                             base_payload, base_txt, split, payload,
                             native_payload, next_ev, split_anchors[0])
+                        fallback = bool(replaced)
                     if replaced and native_payload is not None and split_anchors:
                         entry_ev = split_anchors[0]
                         entry_tod = _initial_tod_before(native_payload, next_ev, entry_ev)
@@ -1365,6 +1367,8 @@ def iter_decoded_splits(
                         )
                         if prelude:
                             rows = prelude + rows
+                        elif fallback:
+                            replaced = range(0)
                 yield split, base, rows, replaced
 
 
