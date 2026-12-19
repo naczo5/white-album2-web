@@ -70,13 +70,19 @@ Full table + evidence: `wa2-web/docs/PARSING.md`. Open parity items:
   statement bodies and use the next proven sync. Play the matching prefix
   before the base continuation at that event. Keep unplaced tails as evidence.
   At a proven resume event, match the EN call prelude's opening dialogue
-  cleanup to the native gap and resolve `SCall` through the EN text token.
-  Omit those prelude statements from the base stream at `resume_ev` in both
-  builders, and re-anchor them via `_decode_split_prelude` onto the split's
-  `entry_ev` ahead of the split's opening records whenever the exact native
-  sequence matches uniquely (otherwise fail closed). Never drop entry cues
-  like `2031_2`'s `effct ""`/`chroma 255` (`ev 917`) or `3906_2`'s `bgm 8`
-  (`ev 613`). Keep all post-call waits in order, including repeated durations.
+  cleanup to the native gap and resolve `SCall` through the EN text token;
+  for splits missed by that cleanup match (terminal `3904_2` and
+  script-opening `3015_2`), match the
+  unique `SCall` against the unique split opening in native `script.pak`
+  via `_base_entry_prelude_stmts`. Omit those prelude statements from the
+  base stream in both builders, and re-anchor them via
+  `_decode_split_prelude` onto the split's `entry_ev` ahead of the split's
+  opening records whenever the exact native sequence matches uniquely
+  (otherwise fail closed). Never drop entry cues like `2031_2`'s
+  `effct ""`/`chroma 255` (`ev 917`), `3906_2`'s `bgm 8` (`ev 613`),
+  `3904_2`'s `bgmStop`/`bakClear`/`amb 8246` (`ev 321`), or `3015_2`'s
+  `bgmStop`/`tod`/`bakClear`/`amb 1908` (`ev 2`). Keep all post-call waits
+  in order, including repeated durations.
   When native bytecode proves a wait precedes a real SCall before the next
   sync, mark it `beforeCall` at the matching bare jump. The reader runs it
   on the caller-to-callee advance, as in `3015:737` to `3014_3`.

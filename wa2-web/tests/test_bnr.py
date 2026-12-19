@@ -1551,10 +1551,10 @@ def test_split_tails_match_unsplit_jp_corpus(monkeypatch):
                 return [r for r in rows if r["ev"] == resume and r["conf"] == "high"
                         and any(k in r for k in ("wait", "bgm", "amb", "ambWait"))]
 
-            assert timed(tail + base_rows) == timed(native_rows), split
+            assert timed(projected + base_rows) == timed(native_rows), split
             checked_resumes += 1
     assert (waits, stops) == (22, 2)
-    assert checked_resumes == 20
+    assert checked_resumes == 21
     assert waits_before_calls == [("3015", 737, 360)]
 
 
@@ -1639,6 +1639,60 @@ def test_split_prelude_reanchors_to_entry_and_fails_closed():
     assert [r for r in bad_rows if "effct" in r or "chroma" in r or "bgm" in r] == []
 
 
+def test_unresumed_split_prelude_reanchors_and_fails_closed():
+    """Splits missed by `(4,132)/(4,143)` cleanup (3904_2/3015_2) re-anchor."""
+    import decode_bnr
+
+    def words(seq):
+        return [w for s in seq for w in s]
+
+    prelude = [
+        stmt(pushes(0) + [4, 159]),              # bgm stop 0
+        stmt(pushes(0) + [4, 170]),              # tod 0
+        stmt(pushes(60, 0, 0) + [4, 194]),       # wait 60
+    ]
+    split_open = [
+        stmt(pushes(1, 0) + [4, 221]),           # ero 1
+        stmt(pushes(47, -2, 1, 255) + [4, 158]), # bgm 47
+    ]
+    split_line = [stmt([3, 1, 4, 131])]
+    call = [stmt([3, 3, 5, 3, 0, 4, 1])]
+    en_base = lscr_payload(words(prelude) + words(call) + stmt([3, 2, 4, 131]))
+    en_split = lscr_payload(words(split_open) + words(split_line))
+    native = lscr_payload(words(prelude) + words(split_open) + words(split_line) + stmt([3, 2, 4, 131]))
+    en_txt = b"Opening.,Inside.,After.,3015_2"
+    jp_txt = b"Opening.,Inside.,After."
+    en_pak = _kcap({
+        "3015.bnr": en_base, "3015.txt": en_txt,
+        "3015_2.bnr": en_split, "3015_2.txt": b"Inside.",
+    })
+    jp_pak = _kcap({"3015.bnr": native, "3015.txt": jp_txt})
+
+    [(_, base, rows, replaced)] = list(
+        decode_bnr.iter_decoded_splits({"3015": en_pak, "3015_2": en_pak}, jp_pak)
+    )
+    assert base == "3015"
+    assert list(replaced) == [0, 1, 2]
+    assert [r for r in rows if r["ev"] == 1 and r["conf"] == "high"] == [
+        {"ev": 1, "bgm": {"stop": True, "fade": 0}, "conf": "high"},
+        {"ev": 1, "tod": 0, "conf": "high"},
+        {"ev": 1, "wait": 60, "conf": "high"},
+        {"ev": 1, "ero": True, "conf": "high"},
+        {"ev": 1, "bgm": {"fade": -2, "track": 47}, "conf": "high"},
+    ]
+    base_rows = decode_bnr.decode_script(en_pak, "3015", skip_stmts=set(replaced))
+    assert base_rows == []
+
+    # Fail closed if native lacks the matching split opening at entry_ev.
+    bad_native = lscr_payload(words(prelude) + words(split_line) + stmt([3, 2, 4, 131]))
+    bad_jp_pak = _kcap({"3015.bnr": bad_native, "3015.txt": jp_txt})
+    [(_, _, bad_rows, bad_replaced)] = list(
+        decode_bnr.iter_decoded_splits({"3015": en_pak, "3015_2": en_pak}, bad_jp_pak)
+    )
+    assert not bad_replaced
+    assert [r for r in bad_rows if r.get("wait") == 60 or r.get("bgm", {}).get("stop")] == []
+
+
 @pytest.mark.skipif(
     not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
     reason="BYOA EN pak + JP script.pak not provided")
@@ -1656,12 +1710,20 @@ def test_split_preludes_match_unsplit_jp_corpus(monkeypatch):
     checked = 0
     seen_2031_entry = []
     seen_3906_entry = []
+    seen_3015_entry = []
+    seen_3904_entry = []
     skip_2031 = set()
+    skip_3015 = set()
+    skip_3904 = set()
     for split, base, rows, replaced in decode_bnr.iter_decoded_splits(sources, jp):
         if not replaced:
             continue
         if base == "2031":
             skip_2031.update(replaced)
+        elif base == "3015":
+            skip_3015.update(replaced)
+        elif base == "3904":
+            skip_3904.update(replaced)
         native, _ = decode_bnr.load_bnr(jp, base)
         split_p, _ = decode_bnr.load_bnr(en, split)
         jp_txt = decode_bnr.load_txt(jp, base)
@@ -1677,18 +1739,30 @@ def test_split_preludes_match_unsplit_jp_corpus(monkeypatch):
         assert got_entry == nat_entry, split
         if split == "2031_2":
             seen_2031_entry = got_entry
-        if split == "3906_2":
+        elif split == "3906_2":
             seen_3906_entry = got_entry
+        elif split == "3015_2":
+            seen_3015_entry = got_entry
+        elif split == "3904_2":
+            seen_3904_entry = got_entry
         checked += 1
-    assert checked == 20
+    assert checked == 22
     assert {"ev": 917, "effct": {"file": "", "selector": 0}, "conf": "high"} in seen_2031_entry
     assert {"ev": 917, "chroma": {"value": 255, "selector": 0}, "conf": "high"} in seen_2031_entry
     assert seen_2031_entry.index({"ev": 917, "bgm": {"stop": True, "fade": 120, "fadeMs": 2000}, "conf": "high"}) < \
         seen_2031_entry.index({"ev": 917, "bgm": {"fade": -2, "track": 50}, "conf": "high"})
     assert {"ev": 613, "bgm": {"fade": -2, "track": 8}, "conf": "high"} in seen_3906_entry
-    # Base 2031 must NOT replay the sepia exit at resume event 1442.
+    assert seen_3015_entry.index({"ev": 2, "bgm": {"stop": True, "fade": 0}, "conf": "high"}) < \
+        seen_3015_entry.index({"ev": 2, "bgm": {"fade": -2, "track": 47}, "conf": "high"})
+    assert seen_3904_entry.index({"ev": 321, "bgm": {"stop": True, "fade": 150, "fadeMs": 2500}, "conf": "high"}) < \
+        seen_3904_entry.index({"ev": 321, "bgm": {"fade": -2, "track": 9}, "conf": "high"})
+    # Base scripts must NOT replay the re-anchored preludes at their old events.
     base_2031 = decode_bnr.decode_script(en, "2031", skip_stmts=skip_2031)
     assert [r for r in base_2031 if r["ev"] == 1442 and ("effct" in r or "chroma" in r)] == []
+    base_3015 = decode_bnr.decode_script(en, "3015", skip_stmts=skip_3015)
+    assert [r for r in base_3015 if r["ev"] == 738 and r.get("bgm", {}).get("stop")] == []
+    base_3904 = decode_bnr.decode_script(en, "3904", skip_stmts=skip_3904)
+    assert [r for r in base_3904 if r["ev"] == 320 and r.get("bgm", {}).get("stop")] == []
 
 
 def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):
