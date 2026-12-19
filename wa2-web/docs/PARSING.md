@@ -325,16 +325,21 @@ continuation remains `conf: "hypothesis"`. The terminal fragments `1006_2`
 and `3904_2` have no later display sync for these commands.
 
 The EN base contains a prelude to `SCall(split, 0)` at these boundaries.
-At 20 split boundaries, that prelude matches the exact native statement
-sequence at the split's entry event (`entry_ev`), immediately followed by
-the split's first statement. Because the next sync token in the EN base
-lies after the call, forward anchoring had pinned those statements to the
-post-split resume event instead of `entry_ev`, and omitting them outright
-dropped real native entry cues (notably `2031_2`'s `effct ""` and
-`chroma 255` sepia exit at `ev 917`, `2401_2`'s `amb 8404` at `ev 249`,
-`2402_3`'s `ambStop`/`bakClear` at `ev 2430`, `3902_2`'s `vs` at `ev 342`,
-and `3906_2`'s `bgm 8` at `ev 613`). Both timeline builders omit the
-mis-anchored prelude from the base stream at `resume_ev`, and
+At 22 split boundaries (the 20 resumed `(4,132)/(4,143)` preludes plus
+terminal `3904_2` and script-opening `3015_2`), that prelude matches the exact native
+statement sequence at the split's entry event (`entry_ev`), immediately
+followed by the split's first statement. Because the next sync token in
+the EN base lies after the call, forward anchoring had pinned those
+statements to the wrong event (`resume_ev`, `3904:320`, or `3015:738`)
+instead of `entry_ev`, and omitting them outright dropped real native
+entry cues (notably `2031_2`'s `effct ""` and `chroma 255` sepia exit at
+`ev 917`, `2401_2`'s `amb 8404` at `ev 249`, `2402_3`'s
+`ambStop`/`bakClear` at `ev 2430`, `3902_2`'s `vs` at `ev 342`, `3906_2`'s
+`bgm 8` at `ev 613`, `3904_2`'s `bgmStop`/`bakClear`/`amb 8246` at
+`ev 321`, and `3015_2`'s `bgmStop`/`tod`/`bakClear`/`amb 1908` at `ev 2`).
+Both timeline builders omit the mis-anchored prelude from the base stream
+(`_base_split_call_stmts` for the 20 resumed splits;
+`_base_entry_prelude_stmts` for `3904_2` and `3015_2`), and
 `_decode_split_prelude` re-anchors it verbatim onto `entry_ev` ahead of
 the split's opening records whenever the native match is unique (failing
 closed otherwise). Post-call statements remain in order, including

@@ -1013,6 +1013,59 @@ def _initial_tod_before(
     return initial_tod
 
 
+def _base_entry_prelude_stmts(
+    base_payload: bytes,
+    base_txt: bytes,
+    split: str,
+    split_payload: bytes,
+    native_payload: bytes,
+    next_ev: list[int],
+    entry_ev: int,
+) -> range:
+    """Find an EN split-call prelude at `entry_ev` when `_base_split_call_stmts` misses.
+
+    Covers splits without a `(4,132)/(4,143)` dialogue-cleanup prelude match
+    (such as terminal `3904_2` without a `proven_resume`, and opening `3015_2`
+    at the start of its script) by anchoring the unique `SCall(split, 0)`
+    against the unique start of the split inside native `script.pak` at
+    `entry_ev`, then walking backward while statement bodies match verbatim
+    within `entry_ev`.
+    """
+    tokens = base_txt.split(b",")
+    targets = {i for i, tok in enumerate(tokens) if tok.strip() == split.encode("ascii")}
+    base_bodies = _stmt_bodies(base_payload)
+    calls = [
+        i for i, body in enumerate(base_bodies)
+        if len(body) == 7 and body[0] == 3 and body[1] in targets
+        and body[2:] == [5, 3, 0, 4, 1]
+    ]
+    if len(calls) != 1:
+        return range(0)
+    call_idx = calls[0]
+
+    split_bodies = _stmt_bodies(split_payload)
+    split_start = 1 if split_bodies and not split_bodies[0] else 0
+    if split_start >= len(split_bodies):
+        return range(0)
+    head = split_bodies[split_start:split_start + 2]
+    native_bodies = _stmt_bodies(native_payload)
+    native_anchors = bnr_anchor.anchor_stmts(native_payload, next_ev)
+    nat_starts = [
+        i for i in range(len(native_bodies) - len(head) + 1)
+        if native_bodies[i:i + len(head)] == head and native_anchors[i] == entry_ev
+    ]
+    if len(nat_starts) != 1:
+        return range(0)
+
+    b = call_idx - 1
+    n = nat_starts[0] - 1
+    while b >= 0 and n >= 0 and native_anchors[n] == entry_ev and base_bodies[b] == native_bodies[n]:
+        b -= 1
+        n -= 1
+    start = b + 1
+    return range(start, call_idx) if start < call_idx else range(0)
+
+
 def _decode_split_prelude(
     base_payload: bytes,
     base_txt: bytes,
@@ -1292,22 +1345,26 @@ def iter_decoded_splits(
             rows, resume, prefix = _decode_split(payload, events, base, base_payload, native_payload)
             if rows:
                 replaced = range(0)
-                base_txt = load_txt(src[base], base) if resume is not None else None
-                if resume is not None and base_txt is not None:
+                base_txt = load_txt(src[base], base)
+                if base_txt is not None:
                     next_ev = bnr_anchor.next_event_map(events)
-                    replaced = _base_split_call_stmts(
-                        base_payload, base_txt, split, next_ev, resume, prefix)
-                    if replaced and native_payload is not None:
-                        split_anchors = bnr_anchor.anchor_stmts(payload, next_ev)
-                        if split_anchors:
-                            entry_ev = split_anchors[0]
-                            entry_tod = _initial_tod_before(native_payload, next_ev, entry_ev)
-                            prelude = _decode_split_prelude(
-                                base_payload, base_txt, payload, replaced, entry_ev,
-                                native_payload, next_ev, len(events), base, entry_tod,
-                            )
-                            if prelude:
-                                rows = prelude + rows
+                    if resume is not None:
+                        replaced = _base_split_call_stmts(
+                            base_payload, base_txt, split, next_ev, resume, prefix)
+                    split_anchors = bnr_anchor.anchor_stmts(payload, next_ev)
+                    if not replaced and native_payload is not None and split_anchors:
+                        replaced = _base_entry_prelude_stmts(
+                            base_payload, base_txt, split, payload,
+                            native_payload, next_ev, split_anchors[0])
+                    if replaced and native_payload is not None and split_anchors:
+                        entry_ev = split_anchors[0]
+                        entry_tod = _initial_tod_before(native_payload, next_ev, entry_ev)
+                        prelude = _decode_split_prelude(
+                            base_payload, base_txt, payload, replaced, entry_ev,
+                            native_payload, next_ev, len(events), base, entry_tod,
+                        )
+                        if prelude:
+                            rows = prelude + rows
                 yield split, base, rows, replaced
 
 

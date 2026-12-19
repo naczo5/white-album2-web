@@ -1288,6 +1288,12 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     expect(bed()).toBeUndefined();
     stepForward(env.hooks);
     expect(env.save.position.event).toBe(322);
+    // 3904_2's restored native entry prelude (bakClear 2500 + wait 60/90/90)
+    // runs at ev 321 before SE_3002 starts.
+    expect(bed()).toBeUndefined();
+    vi.advanceTimersByTime(6499);
+    expect(bed()).toBeUndefined();
+    vi.advanceTimersByTime(1);
     expect(bed()?.loop).toBe(true);
     expect(bed()?.play).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(500);
