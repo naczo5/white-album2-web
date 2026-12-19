@@ -1558,6 +1558,139 @@ def test_split_tails_match_unsplit_jp_corpus(monkeypatch):
     assert waits_before_calls == [("3015", 737, 360)]
 
 
+def test_split_prelude_reanchors_to_entry_and_fails_closed():
+    """EN pre-SCall statements matching native entry_ev run before the split."""
+    import decode_bnr
+
+    opening = [
+        stmt(pushes(1) + [4, 132]),
+        stmt(pushes(-1, 0) + [4, 143]),
+    ]
+    prelude = opening + [
+        stmt([3, 1] + pushes(0) + [4, 172]),    # effct ""
+        stmt(pushes(255, 0) + [4, 171]),        # chroma 255
+        stmt(pushes(120) + [4, 159]),           # bgm stop 120
+    ]
+    split_open = [stmt(pushes(1, 0) + [4, 221])]
+    split_line = [stmt([3, 2, 4, 131])]
+    tail = opening + [stmt(pushes(180, 0, 0) + [4, 194])]
+    call = [stmt([3, 4, 5, 3, 0, 4, 1])]
+
+    def words(seq):
+        return [w for s in seq for w in s]
+
+    en_base = lscr_payload(
+        stmt([3, 0, 4, 131])
+        + words(prelude)
+        + words(call)
+        + stmt([3, 3, 4, 131])
+    )
+    en_split = lscr_payload(
+        words(split_open)
+        + words(split_line)
+        + words(tail)
+    )
+    native = lscr_payload(
+        stmt([3, 0, 4, 131])
+        + words(prelude)
+        + words(split_open)
+        + words(split_line)
+        + words(tail)
+        + stmt([3, 3, 4, 131])
+    )
+    en_txt = b"One.,,Two.,Three.,2031_2"
+    jp_txt = b"One.,,Two.,Three."
+    en_pak = _kcap({
+        "2031.bnr": en_base, "2031.txt": en_txt,
+        "2031_2.bnr": en_split, "2031_2.txt": b"Two.",
+    })
+    jp_pak = _kcap({"2031.bnr": native, "2031.txt": jp_txt})
+
+    [(_, base, rows, replaced)] = list(
+        decode_bnr.iter_decoded_splits({"2031": en_pak, "2031_2": en_pak}, jp_pak)
+    )
+    assert base == "2031"
+    assert list(replaced) == [1, 2, 3, 4, 5]
+    # Entry event is 1 (Two.); prelude must precede split's EroMode(1).
+    entry_rows = [r for r in rows if r["ev"] == 1 and r["conf"] == "high"]
+    assert entry_rows == [
+        {"ev": 1, "effct": {"file": "", "selector": 0}, "conf": "high"},
+        {"ev": 1, "chroma": {"value": 255, "selector": 0}, "conf": "high"},
+        {"ev": 1, "bgm": {"stop": True, "fade": 120, "fadeMs": 2000}, "conf": "high"},
+        {"ev": 1, "ero": True, "conf": "high"},
+    ]
+    # Base stream skips the omitted prelude at resume_ev (2 = Three.).
+    base_rows = decode_bnr.decode_script(en_pak, "2031", skip_stmts=set(replaced))
+    assert [r for r in base_rows if "effct" in r or "chroma" in r or "bgm" in r] == []
+
+    # Fail closed if the native stream does not match the prelude uniquely.
+    mismatched_native = lscr_payload(
+        stmt([3, 0, 4, 131])
+        + words(opening)
+        + words(split_open)
+        + words(split_line)
+        + words(tail)
+        + stmt([3, 3, 4, 131])
+    )
+    bad_jp_pak = _kcap({"2031.bnr": mismatched_native, "2031.txt": jp_txt})
+    [(_, _, bad_rows, _)] = list(
+        decode_bnr.iter_decoded_splits({"2031": en_pak, "2031_2": en_pak}, bad_jp_pak)
+    )
+    assert [r for r in bad_rows if "effct" in r or "chroma" in r or "bgm" in r] == []
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("WA2_EN_PAK") and os.path.exists(SCRIPT_PAK)),
+    reason="BYOA EN pak + JP script.pak not provided")
+def test_split_preludes_match_unsplit_jp_corpus(monkeypatch):
+    from pathlib import Path
+    import bnr_anchor
+    import decode_bnr
+    import kcap
+
+    jp = Path(SCRIPT_PAK).read_bytes()
+    en = Path(os.environ["WA2_EN_PAK"]).read_bytes()
+    sources = {e.name[:-4]: en for e in kcap.read_index(en)
+               if not e.is_folder and e.name.endswith(".bnr")}
+    monkeypatch.setattr(decode_bnr, "JPGAME", jp)
+    checked = 0
+    seen_2031_entry = []
+    seen_3906_entry = []
+    skip_2031 = set()
+    for split, base, rows, replaced in decode_bnr.iter_decoded_splits(sources, jp):
+        if not replaced:
+            continue
+        if base == "2031":
+            skip_2031.update(replaced)
+        native, _ = decode_bnr.load_bnr(jp, base)
+        split_p, _ = decode_bnr.load_bnr(en, split)
+        jp_txt = decode_bnr.load_txt(jp, base)
+        events = bnr_anchor.jp_spine_events(jp_txt)
+        event_map = bnr_anchor.next_event_map(events)
+        entry_ev = bnr_anchor.anchor_stmts(split_p, event_map)[0]
+        native_tokens = [t.decode("cp932", "replace") for t in jp_txt.split(b",")]
+        native_rows = decode_bnr.decode_statements(
+            native, bnr_anchor.anchor_stmts(native, event_map),
+            len(events), native_tokens, base_script=base)
+        got_entry = [r for r in rows if r["ev"] == entry_ev and r["conf"] == "high"]
+        nat_entry = [r for r in native_rows if r["ev"] == entry_ev and r["conf"] == "high"]
+        assert got_entry == nat_entry, split
+        if split == "2031_2":
+            seen_2031_entry = got_entry
+        if split == "3906_2":
+            seen_3906_entry = got_entry
+        checked += 1
+    assert checked == 20
+    assert {"ev": 917, "effct": {"file": "", "selector": 0}, "conf": "high"} in seen_2031_entry
+    assert {"ev": 917, "chroma": {"value": 255, "selector": 0}, "conf": "high"} in seen_2031_entry
+    assert seen_2031_entry.index({"ev": 917, "bgm": {"stop": True, "fade": 120, "fadeMs": 2000}, "conf": "high"}) < \
+        seen_2031_entry.index({"ev": 917, "bgm": {"fade": -2, "track": 50}, "conf": "high"})
+    assert {"ev": 613, "bgm": {"fade": -2, "track": 8}, "conf": "high"} in seen_3906_entry
+    # Base 2031 must NOT replay the sepia exit at resume event 1442.
+    base_2031 = decode_bnr.decode_script(en, "2031", skip_stmts=skip_2031)
+    assert [r for r in base_2031 if r["ev"] == 1442 and ("effct" in r or "chroma" in r)] == []
+
+
 def test_merge_skips_duplicate_split_and_keeps_real_one(tmp_path, monkeypatch):
     # Both CLI outputs must skip the duplicate and carry the real split.
     import build_bgm

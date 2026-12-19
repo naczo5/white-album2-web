@@ -71,8 +71,12 @@ Full table + evidence: `wa2-web/docs/PARSING.md`. Open parity items:
   before the base continuation at that event. Keep unplaced tails as evidence.
   At a proven resume event, match the EN call prelude's opening dialogue
   cleanup to the native gap and resolve `SCall` through the EN text token.
-  Omit those prelude statements in both builders. Keep all post-call waits
-  in order, including repeated durations.
+  Omit those prelude statements from the base stream at `resume_ev` in both
+  builders, and re-anchor them via `_decode_split_prelude` onto the split's
+  `entry_ev` ahead of the split's opening records whenever the exact native
+  sequence matches uniquely (otherwise fail closed). Never drop entry cues
+  like `2031_2`'s `effct ""`/`chroma 255` (`ev 917`) or `3906_2`'s `bgm 8`
+  (`ev 613`). Keep all post-call waits in order, including repeated durations.
   When native bytecode proves a wait precedes a real SCall before the next
   sync, mark it `beforeCall` at the matching bare jump. The reader runs it
   on the caller-to-callee advance, as in `3015:737` to `3014_3`.
