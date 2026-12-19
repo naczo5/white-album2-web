@@ -1065,8 +1065,44 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     expect(postImg?.style.filter).not.toContain("wa2lut-sepia");
     expect(postImg?.style.filter).not.toContain("wa2-image-chroma-0");
 
+    // Skip through 2031:917 settles the sepia/chroma exit immediately too.
+    postEnv.cleanup();
+    const skipEnv = await setupReaderEnv({
+      ...splitScene("2031", 916),
+      cfg: readCorpus<CfgData>("cfg.json"),
+      luts: { sepia: { r: [0, 255], g: [0, 255], b: [0, 255] } },
+      manifest: {
+        images: {
+          "b201400.tga": "bg/b201400.webp",
+          "v200800.tga": "cg/v200800.webp",
+        },
+        sfx: { "SE_8405.ogg": "sfx/SE_8405.ogg" },
+      },
+    });
+    activeCleanup = skipEnv.cleanup;
+    skipEnv.render();
+    skipEnv.hooks.skip.active = true;
+    stepForward(skipEnv.hooks);
+    skipEnv.hooks.skip.active = false;
+    for (const img of skipEnv.createdImages) {
+      if (img.onload && !img.complete) {
+        img.complete = true;
+        img.naturalWidth = 1280;
+        img.naturalHeight = 720;
+        img.onload();
+      }
+    }
+    const skipImg =
+      skipEnv.root.querySelector('#stage > img.stage-ov[data-active="1"]')
+      ?? skipEnv.root.querySelector("#stage > img.stage-ov")
+      ?? skipEnv.root.querySelector('#stage > img.stage-bg[data-active="1"]')
+      ?? skipEnv.root.querySelector("#stage > img.stage-bg");
+    expect(skipImg?.src).toContain("v200800.webp");
+    expect(skipImg?.style.filter).not.toContain("wa2lut-sepia");
+    expect(skipImg?.style.filter).not.toContain("wa2-image-chroma-0");
+
     // Backward seek back inside the flashback restores sepia + grayscale.
-    env.cleanup();
+    skipEnv.cleanup();
     const backEnv = await setupReaderEnv({
       ...splitScene("2031", 900),
       cfg: readCorpus<CfgData>("cfg.json"),
