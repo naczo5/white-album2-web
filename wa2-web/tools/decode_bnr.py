@@ -992,6 +992,84 @@ def split_records(
     return _decode_split(payload, base_events, base_script, base_payload, native_payload)[0]
 
 
+def _initial_tod_before(
+    state_payload: bytes | None, next_ev: list[int], target_ev: int,
+) -> int:
+    """Return the last proven `(4,170)` time mode strictly before `target_ev`."""
+    initial_tod = 0
+    if state_payload is not None and bnr_anchor.has_sync(state_payload):
+        # Take only statements strictly before the first anchored event, since
+        # their relative order within a shared event cannot be inferred.
+        base_anchors = bnr_anchor.anchor_stmts(state_payload, next_ev)
+        for ev, (_idx, _off, pushes, ops, _raw, _fl) in zip(
+            base_anchors, iter_statements(state_payload),
+        ):
+            if ev >= target_ev:
+                break
+            if (4, 170) in ops:
+                tod = _update_tod([s32(x) for x in pushes], ops, initial_tod)
+                if 0 <= tod <= 3:
+                    initial_tod = tod
+    return initial_tod
+
+
+def _decode_split_prelude(
+    base_payload: bytes,
+    base_txt: bytes,
+    split_payload: bytes,
+    replaced: range,
+    entry_ev: int,
+    native_payload: bytes,
+    next_ev: list[int],
+    n_events: int,
+    base_script: str | None,
+    initial_tod: int,
+) -> list[dict]:
+    """Re-anchor a verified EN split-call prelude onto the split's entry event.
+
+    In the EN patch, statements moved immediately before `SCall(split, 0)`
+    (for example `2031_2`'s `effct ""` / `chroma 255` sepia exit, or
+    `3906_2`'s `bgm 8`) have no sync token before the call, so forward
+    anchoring pins them to the post-split resume event instead of the split's
+    opening event. When the replaced range uniquely matches the exact native
+    statement sequence at `entry_ev` and is followed directly by the split's
+    first statement, decode it at `entry_ev` via the shared `decode_statements`
+    path so it runs immediately before the split's opening records.
+    """
+    if not replaced:
+        return []
+    base_bodies = _stmt_bodies(base_payload)
+    prelude_bodies = base_bodies[replaced.start:replaced.stop]
+    native_bodies = _stmt_bodies(native_payload)
+    native_anchors = bnr_anchor.anchor_stmts(native_payload, next_ev)
+    split_bodies = _stmt_bodies(split_payload)
+    split_start = 1 if split_bodies and not split_bodies[0] else 0
+    split_first = split_bodies[split_start] if split_start < len(split_bodies) else None
+    span = len(prelude_bodies)
+    matches = [
+        i for i in range(len(native_bodies) - span + 1)
+        if native_bodies[i:i + span] == prelude_bodies
+        and all(native_anchors[j] == entry_ev for j in range(i, i + span))
+        and (
+            split_first is None
+            or (i + span < len(native_bodies) and native_bodies[i + span] == split_first)
+        )
+    ]
+    if len(matches) != 1:
+        return []
+    base_tokens = [t.decode("cp932", "replace") for t in base_txt.split(b",")]
+    skip = set(range(len(base_bodies))) - set(replaced)
+    return decode_statements(
+        base_payload,
+        [entry_ev] * len(base_bodies),
+        n_events,
+        base_tokens,
+        base_script=base_script,
+        initial_tod=initial_tod,
+        skip_stmts=skip,
+    )
+
+
 def _decode_split(
     payload: bytes,
     base_events: list[dict],
@@ -1048,22 +1126,8 @@ def _decode_split(
                 call_body = [3, call["tok"], 5, 3, 0, 4, 1]
                 if call_body in native_gap[matched:]:
                     before_call = call_ev
-    initial_tod = 0
     state_payload = native_payload if native_payload is not None else base_payload
-    if state_payload is not None and anchors and bnr_anchor.has_sync(state_payload):
-        # A fragment starts with the native scene's time mode. Take only
-        # statements strictly before the first anchored fragment event, since
-        # their relative order within a shared event cannot be inferred.
-        base_anchors = bnr_anchor.anchor_stmts(state_payload, next_ev)
-        for ev, (_idx, _off, pushes, ops, _raw, _fl) in zip(
-            base_anchors, iter_statements(state_payload),
-        ):
-            if ev >= anchors[0]:
-                break
-            if (4, 170) in ops:
-                tod = _update_tod([s32(x) for x in pushes], ops, initial_tod)
-                if 0 <= tod <= 3:
-                    initial_tod = tod
+    initial_tod = _initial_tod_before(state_payload, next_ev, anchors[0]) if anchors else 0
     rows = decode_statements(
         payload, anchors, len(base_events),
         conf_for=lambda idx: "high" if idx < proven_end else "hypothesis",
@@ -1230,8 +1294,20 @@ def iter_decoded_splits(
                 replaced = range(0)
                 base_txt = load_txt(src[base], base) if resume is not None else None
                 if resume is not None and base_txt is not None:
+                    next_ev = bnr_anchor.next_event_map(events)
                     replaced = _base_split_call_stmts(
-                        base_payload, base_txt, split, bnr_anchor.next_event_map(events), resume, prefix)
+                        base_payload, base_txt, split, next_ev, resume, prefix)
+                    if replaced and native_payload is not None:
+                        split_anchors = bnr_anchor.anchor_stmts(payload, next_ev)
+                        if split_anchors:
+                            entry_ev = split_anchors[0]
+                            entry_tod = _initial_tod_before(native_payload, next_ev, entry_ev)
+                            prelude = _decode_split_prelude(
+                                base_payload, base_txt, payload, replaced, entry_ev,
+                                native_payload, next_ev, len(events), base, entry_tod,
+                            )
+                            if prelude:
+                                rows = prelude + rows
                 yield split, base, rows, replaced
 
 

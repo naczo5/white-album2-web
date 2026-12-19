@@ -325,12 +325,20 @@ continuation remains `conf: "hypothesis"`. The terminal fragments `1006_2`
 and `3904_2` have no later display sync for these commands.
 
 The EN base contains a prelude to `SCall(split, 0)` at these boundaries.
-At 20 resume events its first two statements match native dialogue cleanup
-`(4,132)/(4,143)` and the call's EN text token resolves to the same split.
-Both timeline builders omit that verified prelude. This removes duplicate
-waits in `2031:2853`, `2031:3467`, `2401:790`, and `3902:1056` and also
-removes patch-only audio and waits from those preludes. The builders keep
-post-call statements in order, including legitimately repeated waits.
+At 20 split boundaries, that prelude matches the exact native statement
+sequence at the split's entry event (`entry_ev`), immediately followed by
+the split's first statement. Because the next sync token in the EN base
+lies after the call, forward anchoring had pinned those statements to the
+post-split resume event instead of `entry_ev`, and omitting them outright
+dropped real native entry cues (notably `2031_2`'s `effct ""` and
+`chroma 255` sepia exit at `ev 917`, `2401_2`'s `amb 8404` at `ev 249`,
+`2402_3`'s `ambStop`/`bakClear` at `ev 2430`, `3902_2`'s `vs` at `ev 342`,
+and `3906_2`'s `bgm 8` at `ev 613`). Both timeline builders omit the
+mis-anchored prelude from the base stream at `resume_ev`, and
+`_decode_split_prelude` re-anchors it verbatim onto `entry_ev` ahead of
+the split's opening records whenever the native match is unique (failing
+closed otherwise). Post-call statements remain in order, including
+legitimately repeated waits.
 
 At `3015:737`, native `Wait(360)` precedes `SCall(3014_3, 0)` and the
 next parent display sync occurs after that call returns. The decoder

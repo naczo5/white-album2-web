@@ -881,6 +881,12 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
         if (path === "skip") env.hooks.skip.active = true;
         stepForward(env.hooks);
         expect(env.save.position.event).toBe(731);
+        if (path === "forward") {
+          // 2504_2's restored native entry wait (180 frames) runs before BGM_046.
+          vi.advanceTimersByTime(2999);
+          expect(env.bgmAudio.src).toBe("");
+          vi.advanceTimersByTime(1);
+        }
         expect(env.bgmAudio.src).toBe(intro);
         env.hooks.skip.active = false;
         await vi.advanceTimersByTimeAsync(15_000);
@@ -960,6 +966,131 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     expect(started()).toBe(true);
   });
 
+  it.runIf(!!corpus)("clears sepia and chroma at 2031:917 before the CGs at 2031:1026", async () => {
+    const env = await setupReaderEnv({
+      ...splitScene("2031", 916),
+      cfg: readCorpus<CfgData>("cfg.json"),
+      luts: { sepia: { r: [0, 255], g: [0, 255], b: [0, 255] } },
+      manifest: {
+        images: {
+          "b201400.tga": "bg/b201400.webp",
+          "v200800.tga": "cg/v200800.webp",
+          "v200802.tga": "cg/v200802.webp",
+          "v201101.tga": "cg/v201101.webp",
+        },
+        sfx: { "SE_8405.ogg": "sfx/SE_8405.ogg" },
+      },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+    const loadAllPendingImages = () => {
+      for (const img of env.createdImages) {
+        if (img.onload && !img.complete) {
+          img.complete = true;
+          img.naturalWidth = 1280;
+          img.naturalHeight = 720;
+          img.onload();
+        }
+      }
+    };
+    loadAllPendingImages();
+    const bg = () =>
+      env.root.querySelector('#stage > img.stage-bg[data-active="1"]')
+      ?? env.root.querySelector("#stage > img.stage-bg");
+    const stageImg = () =>
+      env.root.querySelector('#stage > img.stage-ov[data-active="1"]')
+      ?? env.root.querySelector("#stage > img.stage-ov")
+      ?? bg();
+    expect(bg()?.style.filter).toContain("wa2lut-sepia");
+    expect(bg()?.style.filter).toContain("wa2-image-chroma-0");
+
+    // Advance into the 2031_2 split: the re-anchored prelude clears sepia and
+    // chroma, waits on SE_8405, then opens v200800 in full color.
+    stepForward(env.hooks);
+    expect(env.save.position.event).toBe(918);
+    // Click settles the current phase until SE_8405 starts and finishes, then
+    // loads v200800 in full color.
+    for (let i = 0; i < 6 && !env.createdImages.some((img) => img.src.includes("v200800")); i++) {
+      env.root.dispatch("click", { target: env.root.querySelector("#stage") });
+      const se8405 = env.createdAudios.find((a) => a.src.includes("SE_8405"));
+      se8405?.dispatch("ended");
+      vi.advanceTimersByTime(2500);
+    }
+    loadAllPendingImages();
+    vi.advanceTimersByTime(2500);
+    expect(env.createdImages.map((i) => i.src)).toContain("assets/cg/v200800.webp");
+    expect(stageImg()?.src).toContain("v200800.webp");
+    expect(stageImg()?.style.filter).not.toContain("wa2lut-sepia");
+    expect(stageImg()?.style.filter).not.toContain("wa2-image-chroma-0");
+
+    // Direct jump/load at 2031:1026 (CG 200802) must stay full color.
+    env.save.position.event = 1026;
+    resetPaintState();
+    resetAudioCursors();
+    env.render();
+    loadAllPendingImages();
+    expect(stageImg()?.src).toContain("v200802.webp");
+    expect(stageImg()?.style.filter).not.toContain("wa2lut-sepia");
+    expect(stageImg()?.style.filter).not.toContain("wa2-image-chroma-0");
+
+    // Post-split continuation at 2031:1445 must also stay full color.
+    env.cleanup();
+    const postEnv = await setupReaderEnv({
+      ...splitScene("2031", 1445),
+      cfg: readCorpus<CfgData>("cfg.json"),
+      luts: { sepia: { r: [0, 255], g: [0, 255], b: [0, 255] } },
+      manifest: {
+        images: {
+          "b213502.tga": "bg/b213502.webp",
+          "v201101.tga": "cg/v201101.webp",
+        },
+      },
+    });
+    activeCleanup = postEnv.cleanup;
+    postEnv.render();
+    for (const img of postEnv.createdImages) {
+      if (img.onload && !img.complete) {
+        img.complete = true;
+        img.naturalWidth = 1280;
+        img.naturalHeight = 720;
+        img.onload();
+      }
+    }
+    const postImg =
+      postEnv.root.querySelector('#stage > img.stage-ov[data-active="1"]')
+      ?? postEnv.root.querySelector("#stage > img.stage-ov")
+      ?? postEnv.root.querySelector('#stage > img.stage-bg[data-active="1"]')
+      ?? postEnv.root.querySelector("#stage > img.stage-bg");
+    expect(postImg?.src).toContain("v201101.webp");
+    expect(postImg?.style.filter).not.toContain("wa2lut-sepia");
+    expect(postImg?.style.filter).not.toContain("wa2-image-chroma-0");
+
+    // Backward seek back inside the flashback restores sepia + grayscale.
+    env.cleanup();
+    const backEnv = await setupReaderEnv({
+      ...splitScene("2031", 900),
+      cfg: readCorpus<CfgData>("cfg.json"),
+      luts: { sepia: { r: [0, 255], g: [0, 255], b: [0, 255] } },
+      manifest: { images: { "b201400.tga": "bg/b201400.webp" } },
+    });
+    activeCleanup = backEnv.cleanup;
+    backEnv.render();
+    for (const img of backEnv.createdImages) {
+      if (img.onload && !img.complete) {
+        img.complete = true;
+        img.naturalWidth = 1280;
+        img.naturalHeight = 720;
+        img.onload();
+      }
+    }
+    const backImg =
+      backEnv.root.querySelector('#stage > img.stage-bg[data-active="1"]')
+      ?? backEnv.root.querySelector("#stage > img.stage-bg");
+    expect(backImg?.src).toContain("b201400.webp");
+    expect(backImg?.style.filter).toContain("wa2lut-sepia");
+    expect(backImg?.style.filter).toContain("wa2-image-chroma-0");
+  });
+
   it.runIf(!!corpus).each(["clock", "click", "menu"] as const)(
     "settles the wait leaving 3015 before showing the called scene on %s",
     async (finish) => {
@@ -1012,6 +1143,10 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
       const plate = env.root.querySelector("#textplate")!;
       stepForward(env.hooks);
       expect(env.save.position.event).toBe(731);
+      // 2504_2's restored native entry wait (180 frames) runs before loading v204900.
+      vi.advanceTimersByTime(2999);
+      expect(env.createdImages.find((img) => img.src === "assets/cg/v204900.webp")).toBeUndefined();
+      vi.advanceTimersByTime(1);
       const cg = env.createdImages.find((img) => img.src === "assets/cg/v204900.webp");
       expect(cg?.onload).toBeTypeOf("function");
       vi.advanceTimersByTime(2500);
