@@ -1208,6 +1208,8 @@ function localizeReaderHud(reader: HTMLElement): void {
   };
   set(".hud-btns", t("hudGroup"), "aria-label");
   set('[data-act="auto"]', t("hudAuto"), "title");
+  set('[data-act="skip"]', t("hudSkip"));
+  set('[data-act="skip"]', t("hudSkipTitle"), "title");
   set('[data-act="log"]', t("hudLog"));
   set('.hud-quick[data-quick="save"]', t("hudQuickSave"));
   set('.hud-quick[data-quick="save"]', t("hudQuickSaveTitle"), "title");
@@ -1224,6 +1226,7 @@ function localizeReaderHud(reader: HTMLElement): void {
   set('.hud-more-quick[data-quick="load"]', t("hudQuickLoadTitle"), "title");
   set('.hud-more [data-act="hide"]', t("hudHide"));
   set('.hud-more [data-act="hide"]', t("hudHideTitle"), "title");
+  set('.hud-more [data-act="fullscreen"]', t("hudFullscreen"));
   set('.hud-more [data-act="title"]', t("hudTitle"));
   set('[data-act="more"]', t("hudMore"));
   set('[data-act="more"]', t("hudMoreMenu"), "aria-label");
@@ -1612,7 +1615,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
 
   if (waitingForColour) {
     box.innerHTML = `<div class="narrate dim beat"></div>`;
-    hint.textContent = "Finishing scene transition…";
+    hint.textContent = t("finishingTransition");
     hint.classList.add("loading");
     return;
   }

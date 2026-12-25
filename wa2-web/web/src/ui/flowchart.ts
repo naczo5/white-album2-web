@@ -512,11 +512,11 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
     )} ${escapeHtml(t("fcSubPath"))} ${
       escapeHtml(h.spoiler ? t("flowSpoilerOn") : t("flowSpoilerOff"))
     }</p></div></header>
-    <div class="fc-toolbar" role="group" aria-label="Chart zoom">
-      <button type="button" data-fc-zoom="out" aria-label="Zoom out">−</button>
-      <button type="button" data-fc-zoom="reset" aria-label="Reset zoom"><span class="fc-zoom-val">100%</span></button>
-      <button type="button" data-fc-zoom="in" aria-label="Zoom in">+</button>
-      <button type="button" data-fc-center aria-label="Center on current scene">${escapeHtml(t("flowNow"))}</button>
+    <div class="fc-toolbar" role="group" aria-label="${escapeHtml(t("fcZoomAria"))}">
+      <button type="button" data-fc-zoom="out" aria-label="${escapeHtml(t("fcZoomOut"))}">−</button>
+      <button type="button" data-fc-zoom="reset" aria-label="${escapeHtml(t("fcZoomReset"))}"><span class="fc-zoom-val">100%</span></button>
+      <button type="button" data-fc-zoom="in" aria-label="${escapeHtml(t("fcZoomIn"))}">+</button>
+      <button type="button" data-fc-center aria-label="${escapeHtml(t("fcCenterCurrent"))}">${escapeHtml(t("flowNow"))}</button>
     </div>
     <div class="fc-wrap"><svg class="fc-svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
       <defs>

@@ -984,20 +984,20 @@ function screenHead(title: string, sub: string): string {
  * nothing at all. */
 function pwaInstallBlock(): string {
   if (swUpdateReady) {
-    return `<div class="pwa-status"><b class="pwa-ok">An app update is ready.</b><span>Reload when you are at a stopping point; the open scene is not resumed for you.</span></div>
-      <div class="pwa-actions"><button type="button" id="pwa-update" class="primary">Reload to update</button></div>`;
+    return `<div class="pwa-status"><b class="pwa-ok">${escapeHtml(t("pwaUpdateReady"))}</b><span>${escapeHtml(t("pwaUpdateNote"))}</span></div>
+      <div class="pwa-actions"><button type="button" id="pwa-update" class="primary">${escapeHtml(t("pwaReloadUpdate"))}</button></div>`;
   }
   if (canInstall()) {
-    return `<div class="pwa-status"><b>Install as an app.</b><span>Full screen, its own icon, and — once the story text is cached below — playable offline.</span></div>
-      <div class="pwa-actions"><button type="button" id="pwa-install" class="primary">Install app</button></div>`;
+    return `<div class="pwa-status"><b>${escapeHtml(t("pwaInstallTitle"))}</b><span>${escapeHtml(t("pwaInstallNote"))}</span></div>
+      <div class="pwa-actions"><button type="button" id="pwa-install" class="primary">${escapeHtml(t("pwaInstallBtn"))}</button></div>`;
   }
   if (isStandalone()) {
-    return `<div class="pwa-status"><b class="pwa-ok">Running as an installed app.</b></div>`;
+    return `<div class="pwa-status"><b class="pwa-ok">${escapeHtml(t("pwaRunningStandalone"))}</b></div>`;
   }
   if (isIosSafari()) {
-    return `<p class="setting-note pwa-ios-note">To install on iOS, tap Share → Add to Home Screen.</p>`;
+    return `<p class="setting-note pwa-ios-note">${escapeHtml(t("pwaIosNote"))}</p>`;
   }
-  return `<div class="pwa-status"><span>This browser offers no install prompt. Use its own menu action to install the page as an app (Chrome / Edge: <b>⋮ → Install app</b>).</span></div>`;
+  return `<div class="pwa-status"><span>${t("pwaNoPrompt", { menu: `<b>⋮ → ${escapeHtml(t("pwaInstallBtn"))}</b>` })}</span></div>`;
 }
 
 /** Every screen change goes through here: leaving the reader pauses Auto,
@@ -1260,14 +1260,14 @@ function render(): void {
     const groupOf = (category: string) => groups.find((g) => g.category === category);
     const blurNote = settings.spoiler
       ? ""
-      : " Titles you have not reached yet are blurred.";
-    const section = (category: string, extraHtml = ""): string => {
+      : t("specialBlurNote");
+    const section = (category: string, extraHtml = "", heading = category): string => {
       const g = groupOf(category);
       if (!g && !extraHtml) return "";
       const grid = g
         ? `<ul class="novel-list novel-grid" data-spec-grid="${escapeAttr(category)}"></ul>`
         : "";
-      return `<h3>${escapeHtml(category)}</h3>${extraHtml}${grid}`;
+      return `<h3>${escapeHtml(heading)}</h3>${extraHtml}${grid}`;
     };
     const novelList = data.demo
       ? `<p class="dim">${escapeHtml(t("demoNoNovels"))}</p>`
@@ -1280,7 +1280,7 @@ function render(): void {
         const inner = blurred
           ? `<span class="spoiler-body" aria-hidden="true" inert>${title}</span>`
           : title;
-        return `<li><a href="${escapeAttr(novelBase + name)}" target="_blank" rel="noopener" data-novel-script="${script}"${blurred ? ' data-spoiler aria-expanded="false" aria-label="Hidden novel. Activate to reveal."' : ""}>${inner}</a></li>`;
+        return `<li><a href="${escapeAttr(novelBase + name)}" target="_blank" rel="noopener" data-novel-script="${script}"${blurred ? ` data-spoiler aria-expanded="false" aria-label="${escapeAttr(t("specialHiddenNovelAria"))}"` : ""}>${inner}</a></li>`;
       }).join("")}</ul>`;
     const hasPlayable = groups.length > 0;
     app.innerHTML = `<div class="screen">
@@ -1293,7 +1293,7 @@ function render(): void {
       ${section("Mini AfterStory")}
       ${section("Extra Episode")}
       ${section(t("novelsHeading"), novelList)}
-      ${section("More extra scenarios")}
+      ${section("More extra scenarios", "", t("specialMoreHeading"))}
       ${!hasPlayable ? `<p class="dim">${escapeHtml(t("noExtraScenarios"))}</p>` : ""}
       <button class="back" data-back>${escapeHtml(t("back"))}</button>
     </div>`;
@@ -1354,7 +1354,7 @@ function render(): void {
         const devIds = settings.dev && entry.known
           ? ` <small class="spec-ids dim">${escapeHtml(ids)}</small>`
           : "";
-        const played = seen ? ' <span class="badge ok">played</span>' : "";
+        const played = seen ? ` <span class="badge ok">${escapeHtml(t("specialPlayed"))}</span>` : "";
         const hint = entry.hint
           ? `<small class="spec-hint dim">${escapeHtml(entry.hint)}</small>`
           : "";
@@ -1367,7 +1367,7 @@ function render(): void {
             `<span class="spoiler-body" aria-hidden="true" inert>${titleHtml}</span>`;
           b.setAttribute("data-spoiler", "");
           b.setAttribute("aria-expanded", "false");
-          b.setAttribute("aria-label", "Hidden special story. Activate to reveal.");
+          b.setAttribute("aria-label", t("specialHiddenStoryAria"));
         } else {
           b.innerHTML = titleHtml;
         }
@@ -1526,7 +1526,7 @@ function render(): void {
         <section class="settings-group">
           <h3>${escapeHtml(t("settingsAudioGroup"))}</h3>
           <label class="setting">
-            <span class="setting-label">Master volume<small>Scales voice, sound effects, music and movies together. The original default is 77% (all_vol 195/255).</small></span>
+            <span class="setting-label">${escapeHtml(t("settingsMasterVol"))}<small>${escapeHtml(t("settingsMasterVolDesc"))}</small></span>
             <span class="range-row"><input type="range" id="mv" min="0" max="100" value="${Math.round(settings.allVol * 100)}"> <span class="range-out" id="mv-val">${t("pct", { n: Math.round(settings.allVol * 100) })}</span></span>
           </label>
           <label class="setting">
@@ -1542,11 +1542,11 @@ function render(): void {
             <span class="range-row"><input type="range" id="bv" min="0" max="100" value="${Math.round(settings.bgmVol * 100)}"> <span class="range-out" id="bv-val">${t("pct", { n: Math.round(settings.bgmVol * 100) })}</span></span>
           </label>
           <label class="setting">
-            <span class="setting-label">Movie quality<small>Chooses the preferred mvNN encode when the pack includes multiple tiers (falls back automatically).</small></span>
+            <span class="setting-label">${escapeHtml(t("settingsMovieQuality"))}<small>${escapeHtml(t("settingsMovieQualityDesc"))}</small></span>
             <select id="mq">
-              <option value="0" ${settings.movieQuality === 0 ? "selected" : ""}>High (mvNN0)</option>
-              <option value="2" ${settings.movieQuality === 2 ? "selected" : ""}>Medium (mvNN2)</option>
-              <option value="1" ${settings.movieQuality === 1 ? "selected" : ""}>Low / fast (mvNN1)</option>
+              <option value="0" ${settings.movieQuality === 0 ? "selected" : ""}>${escapeHtml(t("movieQualityHigh"))}</option>
+              <option value="2" ${settings.movieQuality === 2 ? "selected" : ""}>${escapeHtml(t("movieQualityMed"))}</option>
+              <option value="1" ${settings.movieQuality === 1 ? "selected" : ""}>${escapeHtml(t("movieQualityLow"))}</option>
             </select>
           </label>
           <label class="setting">
@@ -1586,16 +1586,16 @@ function render(): void {
         </section>
 
         <section class="settings-group">
-          <h3>App &amp; offline</h3>
+          <h3>${escapeHtml(t("pwaGroup"))}</h3>
           ${pwaInstallBlock()}
-          ${data.demo ? `<p class="setting-note">The engine demo loads no story data, so there is nothing to cache for offline play.</p>` : `
-          <div class="pwa-status" id="pwa-cache-status"><span>Checking the offline story cache…</span></div>
+          ${data.demo ? `<p class="setting-note">${escapeHtml(t("pwaDemoNoCache"))}</p>` : `
+          <div class="pwa-status" id="pwa-cache-status"><span>${escapeHtml(t("pwaCheckingCache"))}</span></div>
           <div class="pwa-actions">
-            <button type="button" id="pwa-cache-data">Cache story text for offline</button>
-            <button type="button" id="pwa-cache-clear">Clear offline cache</button>
+            <button type="button" id="pwa-cache-data">${escapeHtml(t("pwaCacheBtn"))}</button>
+            <button type="button" id="pwa-cache-clear">${escapeHtml(t("pwaClearCacheBtn"))}</button>
           </div>
           <div class="pwa-progress" id="pwa-cache-progress" hidden aria-hidden="true"><i></i></div>
-          <p class="setting-note">Only the story text is stored — scripts and timelines, a few MB. Art, voice and movies stay online; a full install is several GB.</p>`}
+          <p class="setting-note">${escapeHtml(t("pwaCacheNote"))}</p>`}
         </section>
 
         <section class="settings-group">
@@ -1634,8 +1634,8 @@ function render(): void {
               <dd>${kbds("Esc", "Backspace")} ${escapeHtml(t("kbdBack"))} · ${escapeHtml(t("kbdAlsoBacklog"))}</dd>
             </div>
             <div class="control-row">
-              <dt>Touch</dt>
-              <dd><kbd>Tap</kbd> advance / next page · <kbd>Hold</kbd> skip · <kbd>Swipe ↓ / →</kbd> backlog · <kbd>Swipe ↑ / 2-finger tap</kbd> hide text · <kbd>Swipe ←</kbd> advance</dd>
+              <dt>${escapeHtml(t("ctlTouch"))}</dt>
+              <dd>${t("ctlTouchDesc", { tap: kbds(t("kbdTap")), hold: kbds(t("kbdHold")), log: kbds(t("kbdSwipeLog")), hide: kbds(t("kbdSwipeHide")), adv: kbds(t("kbdSwipeAdvance")) })}</dd>
             </div>
           </dl>
         </section>
@@ -1789,7 +1789,7 @@ function render(): void {
     // shows no button.
     app.querySelector("#pwa-install")?.addEventListener("click", () => {
       void promptInstall().then((outcome) => {
-        if (outcome === "accepted") notify("Installing the app…");
+        if (outcome === "accepted") notify(t("pwaInstalling"));
         render();
       });
     });
@@ -1813,13 +1813,13 @@ function render(): void {
         const clear = app.querySelector("#pwa-cache-clear") as HTMLButtonElement | null;
         const status = app.querySelector("#pwa-cache-status") as HTMLElement | null;
         const running = cacheRun !== null;
-        if (btn) btn.textContent = running ? "Cancel" : "Cache story text for offline";
+        if (btn) btn.textContent = running ? t("pwaCancelCache") : t("pwaCacheBtn");
         if (clear) clear.disabled = running;
         if (running && cacheRunProgress) {
           const p = cacheRunProgress;
           const pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : 0;
           setCacheBar(pct, { show: true, done: false });
-          if (status) status.innerHTML = `<span>Caching story text (${p.done} / ${p.total})…</span>`;
+          if (status) status.innerHTML = `<span>${escapeHtml(t("pwaCachingProgress", { done: p.done, total: p.total }))}</span>`;
         }
       };
       const applyCacheStats = async () => {
@@ -1833,15 +1833,17 @@ function render(): void {
         const liveStatus = app.querySelector("#pwa-cache-status") as HTMLElement | null;
         if (!liveStatus || cacheRun) return;
         if (!stats.supported) {
-          liveStatus.innerHTML = `<span class="pwa-warn">This browser cannot store the story text offline.</span>`;
+          liveStatus.innerHTML = `<span class="pwa-warn">${escapeHtml(t("pwaUnsupported"))}</span>`;
         } else if (stats.cachedCount === 0) {
-          liveStatus.innerHTML = `<span>No story text is cached yet.</span>`;
+          liveStatus.innerHTML = `<span>${escapeHtml(t("pwaNoneCached"))}</span>`;
         } else {
           const usage = stats.usageBytes !== null
-            ? ` · ${formatBytes(stats.usageBytes)}${stats.quotaBytes !== null ? ` of ${formatBytes(stats.quotaBytes)}` : ""} site storage used`
+            ? (stats.quotaBytes !== null
+              ? t("pwaUsageQuotaPart", { used: formatBytes(stats.usageBytes), quota: formatBytes(stats.quotaBytes) })
+              : t("pwaUsagePart", { used: formatBytes(stats.usageBytes) }))
             : "";
-          const kept = stats.persisted ? " · kept on this device" : "";
-          liveStatus.innerHTML = `<b class="pwa-ok">${stats.cachedCount}</b> story files cached${usage}${kept}`;
+          const kept = stats.persisted ? t("pwaPersistedPart") : "";
+          liveStatus.innerHTML = `${t("pwaCachedFiles", { n: `<b class="pwa-ok">${stats.cachedCount}</b>` })}${escapeHtml(usage)}${escapeHtml(kept)}`;
         }
       };
 
@@ -1878,13 +1880,13 @@ function render(): void {
           syncCacheControls();
           if (result.aborted) {
             setCacheBar(0, { show: false, done: false });
-            notify("Offline caching cancelled.");
+            notify(t("pwaCacheCancelled"));
           } else if (result.cached === 0) {
             setCacheBar(0, { show: false, done: false });
-            notify("Could not cache the story text; storage is unavailable here.");
+            notify(t("pwaCacheFailed"));
           } else {
             setCacheBar(100, { show: true, done: true });
-            notify(`Cached ${result.cached} story files for offline reading.`);
+            notify(t("pwaCacheDone", { n: result.cached }));
           }
           await applyCacheStats();
         });
@@ -1893,7 +1895,7 @@ function render(): void {
         if (cacheRun) return;
         void clearOfflineDataCache().then(async (ok) => {
           setCacheBar(0, { show: false, done: false });
-          notify(ok ? "Offline story cache cleared." : "This browser refused to clear the offline cache.");
+          notify(ok ? t("pwaClearDone") : t("pwaClearFail"));
           await applyCacheStats();
         });
       });
@@ -1940,7 +1942,7 @@ function syncLogVoiceButtons(): void {
     const on = !!url && current === url;
     btn.textContent = on ? "■" : "▶";
     btn.setAttribute("aria-pressed", String(on));
-    btn.setAttribute("aria-label", on ? "Stop voice clip" : "Play voice clip");
+    btn.setAttribute("aria-label", on ? t("stopVoiceAria") : t("playVoiceAria"));
   });
 }
 

@@ -263,7 +263,7 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
     <button type="button" class="extras-tab" role="tab" data-tab="music" aria-controls="extras-panel"
       aria-selected="${activeTab === "music"}">${escapeHtml(t("exTabMusic"))}<span class="extras-tab-count">${musicCount}/${MUSIC_BAND_LAST - MUSIC_BAND_FIRST + 1}</span></button>
     <button type="button" class="extras-tab" role="tab" data-tab="movies" aria-controls="extras-panel"
-      aria-selected="${activeTab === "movies"}">Movies<span class="extras-tab-count">${movieCount}/${MOVIE_SLOTS.length}</span></button>
+      aria-selected="${activeTab === "movies"}">${escapeHtml(t("exTabMovies"))}<span class="extras-tab-count">${movieCount}/${MOVIE_SLOTS.length}</span></button>
     ${hasScenes ? `<button type="button" class="extras-tab" role="tab" data-tab="scenes" aria-controls="extras-panel"
       aria-selected="${activeTab === "scenes"}">${escapeHtml(t("exTabScenes"))}<span class="extras-tab-count">${sceneCount}/${scenes.length}</span></button>` : ""}
   </div>
@@ -320,19 +320,19 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
       const no = String(i + 1).padStart(2, "0");
       if (!movieUnlocked(mv, h.profile)) {
         return `<li class="scene-row locked"><span class="scene-no">${no}</span>
-          <span class="scene-name">Locked</span></li>`;
+          <span class="scene-name">${escapeHtml(t("exLocked"))}</span></li>`;
       }
       const url = movieUrl(mv.id, quality);
       if (!url) {
         return `<li class="scene-row"><span class="scene-no">${no}</span>
-          <span class="scene-name">${escapeHtml(mv.title)}</span><span class="dim">Asset not installed</span></li>`;
+          <span class="scene-name">${escapeHtml(mv.title)}</span><span class="dim">${escapeHtml(t("exAssetMissing"))}</span></li>`;
       }
       return `<li class="scene-row"><span class="scene-no">${no}</span>
-        <button type="button" class="scene-play movie-gallery-play" data-movie="${i}">Play ${escapeHtml(mv.title)}</button>
+        <button type="button" class="scene-play movie-gallery-play" data-movie="${i}">${escapeHtml(t("exPlayMovie", { title: mv.title }))}</button>
         <span class="scene-meta">${mv.chapter}</span></li>`;
     }).join("");
-    panel.innerHTML = `<p class="extras-count">${movieCount} / ${MOVIE_SLOTS.length} movies unlocked</p>
-      <p class="extras-note">Movies unlock when played in the story or imported from a system save (flags 200–224).</p>
+    panel.innerHTML = `<p class="extras-count">${escapeHtml(t("exMoviesUnlocked", { a: movieCount, b: MOVIE_SLOTS.length }))}</p>
+      <p class="extras-note">${escapeHtml(t("exMoviesNote"))}</p>
       <ol class="scene-list">${rows}</ol>`;
     panel.querySelectorAll<HTMLButtonElement>("[data-movie]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -426,7 +426,7 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
       }
       if (!h.replayAvailable?.(scene)) {
         return `<li class="scene-row"><span class="scene-no">${n}</span>
-          <span class="scene-name">Replay unavailable in this pack. Rebuild the pack to enable it.</span></li>`;
+          <span class="scene-name">${escapeHtml(t("exReplayUnavailable"))}</span></li>`;
       }
       const dev = h.settings.dev ? ` · <code>${escapeHtml(scene.script)}</code>` : "";
       return `<li class="scene-row"><span class="scene-no">${n}</span>

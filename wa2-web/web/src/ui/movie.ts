@@ -672,7 +672,7 @@ export function openMovie(reader: HTMLElement, opts: MovieOptions): void {
   s.muteBtn.hidden = false;
   const skip = s.layer.querySelector('[data-m="skip"]') as HTMLButtonElement;
   skip.hidden = !s.canSkip;
-  s.hint.textContent = s.canSkip ? PLAY_HINT() : "M mutes · C toggles subtitles";
+  s.hint.textContent = s.canSkip ? PLAY_HINT() : t("playHintNoSkip");
   const hasSubs = !!opts.subtitleUrl;
   s.ccBtn.hidden = !hasSubs;
   // Button state must mirror the stored preference from the first frame.
