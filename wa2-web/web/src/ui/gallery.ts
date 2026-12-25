@@ -5,6 +5,7 @@
 // from game text. Locked entries deliberately carry no image URL, CG id or
 // script id in the DOM so a menu screenshot cannot spoil a scene.
 
+import { t } from "./i18n";
 import { bgmTrackUrl, imageUrl, movieUrl, type MovieQuality } from "../engine/assets";
 import type { SysProfile, SysSlotsTable } from "../engine/types";
 
@@ -256,15 +257,15 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
   let sceneCount = 0;
   for (const scene of scenes) if (sceneUnlocked(scene, h.profile, h.introAvailable)) sceneCount++;
 
-  el.innerHTML = `<div class="extras-tabs" role="tablist" aria-label="Extras">
+  el.innerHTML = `<div class="extras-tabs" role="tablist" aria-label="${escapeAttr(t("extrasTitle"))}">
     <button type="button" class="extras-tab" role="tab" data-tab="cg" aria-controls="extras-panel"
-      aria-selected="${activeTab === "cg"}">CG gallery<span class="extras-tab-count">${counts.unlocked}/${counts.total}</span></button>
+      aria-selected="${activeTab === "cg"}">${escapeHtml(t("exTabCg"))}<span class="extras-tab-count">${counts.unlocked}/${counts.total}</span></button>
     <button type="button" class="extras-tab" role="tab" data-tab="music" aria-controls="extras-panel"
-      aria-selected="${activeTab === "music"}">Music<span class="extras-tab-count">${musicCount}/${MUSIC_BAND_LAST - MUSIC_BAND_FIRST + 1}</span></button>
+      aria-selected="${activeTab === "music"}">${escapeHtml(t("exTabMusic"))}<span class="extras-tab-count">${musicCount}/${MUSIC_BAND_LAST - MUSIC_BAND_FIRST + 1}</span></button>
     <button type="button" class="extras-tab" role="tab" data-tab="movies" aria-controls="extras-panel"
-      aria-selected="${activeTab === "movies"}">Movies<span class="extras-tab-count">${movieCount}/${MOVIE_SLOTS.length}</span></button>
+      aria-selected="${activeTab === "movies"}">${escapeHtml(t("exTabMovies"))}<span class="extras-tab-count">${movieCount}/${MOVIE_SLOTS.length}</span></button>
     ${hasScenes ? `<button type="button" class="extras-tab" role="tab" data-tab="scenes" aria-controls="extras-panel"
-      aria-selected="${activeTab === "scenes"}">Scenes<span class="extras-tab-count">${sceneCount}/${scenes.length}</span></button>` : ""}
+      aria-selected="${activeTab === "scenes"}">${escapeHtml(t("exTabScenes"))}<span class="extras-tab-count">${sceneCount}/${scenes.length}</span></button>` : ""}
   </div>
   <div class="extras-panel" id="extras-panel" role="tabpanel"></div>`;
 
@@ -300,7 +301,7 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
   const syncMusicButtons = (): void => {
     panel.querySelectorAll<HTMLButtonElement>("[data-track]").forEach((btn) => {
       const on = previewPlayingUrl() === btn.dataset.url;
-      btn.textContent = on ? "Stop" : "Play";
+      btn.textContent = on ? t("exStop") : t("exPlay");
       btn.setAttribute("aria-pressed", String(on));
       btn.closest(".music-row")?.classList.toggle("playing", on);
     });
@@ -319,19 +320,20 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
       const no = String(i + 1).padStart(2, "0");
       if (!movieUnlocked(mv, h.profile)) {
         return `<li class="scene-row locked"><span class="scene-no">${no}</span>
-          <span class="scene-name">Locked</span></li>`;
+          <span class="scene-name">${escapeHtml(t("exLocked"))}</span></li>`;
       }
       const url = movieUrl(mv.id, quality);
       if (!url) {
         return `<li class="scene-row"><span class="scene-no">${no}</span>
-          <span class="scene-name">${escapeHtml(mv.title)}</span><span class="dim">Asset not installed</span></li>`;
+          <span class="scene-name">${escapeHtml(mv.title)}</span><span class="dim">${escapeHtml(t("exAssetMissing"))}</span></li>`;
       }
+      const movieChapter = mv.chapter === "Intro" ? t("chIntro") : mv.chapter === "Closing" ? t("chClosing") : mv.chapter === "Coda" ? t("chCoda") : mv.chapter;
       return `<li class="scene-row"><span class="scene-no">${no}</span>
-        <button type="button" class="scene-play movie-gallery-play" data-movie="${i}">Play ${escapeHtml(mv.title)}</button>
-        <span class="scene-meta">${mv.chapter}</span></li>`;
+        <button type="button" class="scene-play movie-gallery-play" data-movie="${i}">${escapeHtml(t("exPlayMovie", { title: mv.title }))}</button>
+        <span class="scene-meta">${escapeHtml(movieChapter)}</span></li>`;
     }).join("");
-    panel.innerHTML = `<p class="extras-count">${movieCount} / ${MOVIE_SLOTS.length} movies unlocked</p>
-      <p class="extras-note">Movies unlock when played in the story or imported from a system save (flags 200–224).</p>
+    panel.innerHTML = `<p class="extras-count">${escapeHtml(t("exMoviesUnlocked", { a: movieCount, b: MOVIE_SLOTS.length }))}</p>
+      <p class="extras-note">${escapeHtml(t("exMoviesNote"))}</p>
       <ol class="scene-list">${rows}</ol>`;
     panel.querySelectorAll<HTMLButtonElement>("[data-movie]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -360,7 +362,7 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
         break;
       }
       if (id === undefined || url === null) {
-        return `<div class="cg-cell missing" data-row="${i}" title="Asset not installed">
+        return `<div class="cg-cell missing" data-row="${i}" title="${escapeAttr(t("exAssetMissing"))}">
           <span aria-hidden="true">—</span></div>`;
       }
       return `<button type="button" class="cg-cell" data-row="${i}" data-cg="${id}"
@@ -368,11 +370,11 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
         <img src="${escapeAttr(url)}" alt="" loading="lazy" decoding="async">
       </button>`;
     }).join("");
-    panel.innerHTML = `<p class="extras-count">${counts.unlocked} / ${counts.total} rows unlocked</p>
-      <p class="extras-note">Gallery unlocks come from the imported system profile. Locked rows stay hidden until the CG is seen.</p>
+    panel.innerHTML = `<p class="extras-count">${escapeHtml(t("exRowsUnlocked", { a: counts.unlocked, b: counts.total }))}</p>
+      <p class="extras-note">${escapeHtml(t("exCgNote"))}</p>
       ${h.cgRows.length > 0
         ? `<div class="cg-grid">${cells}</div>`
-        : `<p class="dim">This build has no gallery table.</p>`}`;
+        : `<p class="dim">${escapeHtml(t("exNoGalleryTable"))}</p>`}`;
     panel.querySelectorAll<HTMLButtonElement>(".cg-cell[data-full]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const url = btn.dataset.full;
@@ -386,23 +388,23 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
     const rows = musicBandIds().map((band) => {
       const track = musicBandTrack(band);
       const no = String(track).padStart(3, "0");
-      const label = `Track ${no}`;
+      const label = t("exTrack", { no });
       if (!musicUnlocked(h.profile?.music ?? [], band)) {
         return `<li class="music-row locked"><span class="music-no">${no}</span>
-          <span class="music-name">${label}</span><span class="dim">Locked</span></li>`;
+          <span class="music-name">${escapeHtml(label)}</span><span class="dim">${escapeHtml(t("exLocked"))}</span></li>`;
       }
       const url = bgmTrackUrl(track);
       if (!url) {
         return `<li class="music-row"><span class="music-no">${no}</span>
-          <span class="music-name">${label}</span><span class="dim">Asset not installed</span></li>`;
+          <span class="music-name">${escapeHtml(label)}</span><span class="dim">${escapeHtml(t("exAssetMissing"))}</span></li>`;
       }
       return `<li class="music-row"><span class="music-no">${no}</span>
-        <span class="music-name">${label}</span>
+        <span class="music-name">${escapeHtml(label)}</span>
         <button type="button" class="track-play" data-track="${track}"
-          data-url="${escapeAttr(url)}" aria-pressed="false">Play</button></li>`;
+          data-url="${escapeAttr(url)}" aria-pressed="false">${escapeHtml(t("exPlay"))}</button></li>`;
     }).join("");
-    panel.innerHTML = `<p class="extras-count">${musicCount} / ${MUSIC_BAND_LAST - MUSIC_BAND_FIRST + 1} tracks unlocked</p>
-      <p class="extras-note">One shared preview player; switching tracks stops the previous one.</p>
+    panel.innerHTML = `<p class="extras-count">${escapeHtml(t("exTracksUnlocked", { a: musicCount, b: MUSIC_BAND_LAST - MUSIC_BAND_FIRST + 1 }))}</p>
+      <p class="extras-note">${escapeHtml(t("exMusicNote"))}</p>
       <ol class="music-list">${rows}</ol>`;
     panel.querySelectorAll<HTMLButtonElement>("[data-track]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -421,19 +423,19 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
       const n = String(i + 1).padStart(2, "0");
       if (!sceneUnlocked(scene, h.profile, h.introAvailable)) {
         return `<li class="scene-row locked"><span class="scene-no">${n}</span>
-          <span class="scene-name">Locked</span></li>`;
+          <span class="scene-name">${escapeHtml(t("exLocked"))}</span></li>`;
       }
       if (!h.replayAvailable?.(scene)) {
         return `<li class="scene-row"><span class="scene-no">${n}</span>
-          <span class="scene-name">Replay unavailable in this pack. Rebuild the pack to enable it.</span></li>`;
+          <span class="scene-name">${escapeHtml(t("exReplayUnavailable"))}</span></li>`;
       }
       const dev = h.settings.dev ? ` · <code>${escapeHtml(scene.script)}</code>` : "";
       return `<li class="scene-row"><span class="scene-no">${n}</span>
-        <button type="button" class="scene-play" data-scene="${i}">Play scene ${n}</button>
-        <span class="scene-meta">CG ${scene.cg} · Chapter ${scene.chapter + 1}${dev}</span></li>`;
+        <button type="button" class="scene-play" data-scene="${i}">${escapeHtml(t("exPlayScene", { n }))}</button>
+        <span class="scene-meta">${escapeHtml(t("exSceneMeta", { cg: scene.cg, ch: scene.chapter + 1 }))}${dev}</span></li>`;
     }).join("");
-    panel.innerHTML = `<p class="extras-warning">Story progress from a replay is discarded; unlocks still count.</p>
-      <p class="extras-note">Scene replays start from the beginning of the scene.</p>
+    panel.innerHTML = `<p class="extras-warning">${escapeHtml(t("exReplayWarning"))}</p>
+      <p class="extras-note">${escapeHtml(t("exReplayNote"))}</p>
       <ol class="scene-list">${rows}</ol>`;
     panel.querySelectorAll<HTMLButtonElement>("[data-scene]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -478,8 +480,8 @@ function openGalleryOverlay(url: string, cg: string, opener: HTMLElement): void 
   overlay.className = "cg-overlay";
   overlay.setAttribute("role", "dialog");
   overlay.setAttribute("aria-modal", "true");
-  overlay.setAttribute("aria-label", cg ? `CG ${cg}` : "CG preview");
-  overlay.innerHTML = `<button type="button" class="cg-overlay-close" aria-label="Close">×</button>
+  overlay.setAttribute("aria-label", cg ? `CG ${cg}` : t("cgPreview"));
+  overlay.innerHTML = `<button type="button" class="cg-overlay-close" aria-label="${escapeAttr(t("close"))}">×</button>
     <img src="${escapeAttr(url)}" alt="">`;
   const closeBtn = overlay.querySelector(".cg-overlay-close") as HTMLButtonElement;
   const img = overlay.querySelector("img") as HTMLImageElement;
@@ -512,7 +514,7 @@ function openGalleryOverlay(url: string, cg: string, opener: HTMLElement): void 
   img.addEventListener("error", () => {
     img.replaceWith(Object.assign(document.createElement("p"), {
       className: "dim cg-overlay-missing",
-      textContent: "This image is not in the installed asset pack.",
+      textContent: t("galleryMissing"),
     }));
   });
   document.addEventListener("keydown", onKey, true);

@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { newSave } from "../engine/save";
 import type { SysProfile } from "../engine/types";
 import {
+  SPECIAL_CATEGORY_ORDER,
   SPECIAL_STORIES,
   specialEntries,
   specialEntrySeen,
@@ -105,5 +108,13 @@ describe("specialEntrySeen", () => {
     };
     expect(specialEntrySeen(entry, specialProgress(save, profile))).toBe(true);
     expect(specialEntrySeen(entry, specialProgress(save))).toBe(false);
+  });
+
+  it("keeps every canonical SPECIAL_CATEGORY_ORDER key intact in main.ts (localized headings only)", () => {
+    const src = readFileSync(fileURLToPath(new URL("../main.ts", import.meta.url)), "utf8");
+    for (const category of SPECIAL_CATEGORY_ORDER) {
+      expect(src).toContain(`section("${category}"`);
+    }
+    expect(src).toContain('section("More extra scenarios"');
   });
 });

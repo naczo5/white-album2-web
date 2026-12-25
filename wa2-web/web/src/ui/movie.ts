@@ -12,6 +12,7 @@
 // an error state, so retry muted and offer "Tap to unmute" instead of
 // stalling on a black frame.
 
+import { t } from "./i18n";
 import { activeCuesAt, parseVtt, regionBlocksHtml, regionSignature, type VttCue } from "../engine/vtt";
 import { syncWakeLock } from "../engine/pwa";
 
@@ -114,20 +115,42 @@ const TEMPLATE = `
   <div class="movie-subs movie-subs-top" role="status" aria-live="polite" aria-atomic="false"></div>
   <div class="movie-subs movie-subs-bottom" role="status" aria-live="polite" aria-atomic="false"></div>
   <div class="movie-missing" hidden>
-    <p class="movie-missing-title">Movie asset not installed</p>
-    <p class="movie-missing-note">Install the movie files in your pack to watch this scene.</p>
-    <button class="movie-continue" data-m="continue">Continue</button>
+    <p class="movie-missing-title"></p>
+    <p class="movie-missing-note"></p>
+    <button class="movie-continue" data-m="continue"></button>
   </div>
-  <button class="movie-unmute" data-m="unmute" hidden>Tap to unmute</button>
+  <button class="movie-unmute" data-m="unmute" hidden></button>
   <div class="movie-hud">
     <div class="movie-bar"><i></i></div>
     <div class="movie-ctl">
-      <button data-m="mute" aria-pressed="false">Mute</button>
-      <button data-m="cc" aria-pressed="true" aria-label="Subtitles">CC</button>
-      <button data-m="skip" class="movie-skip">Skip</button>
+      <button data-m="mute" aria-pressed="false"></button>
+      <button data-m="cc" aria-pressed="true" aria-label=""></button>
+      <button data-m="skip" class="movie-skip"></button>
     </div>
-    <p class="movie-hint">Esc reveals then skips · M mutes · C toggles subtitles</p>
+    <p class="movie-hint"></p>
   </div>`;
+
+/** Fill the static HUD template with localized labels. Runs on every
+ * ensureLayer so a language change is picked up without a reload. */
+function localizeMovieLayer(layer: HTMLElement): void {
+  const set = (sel: string, text: string, attr?: string) => {
+    const el = layer.querySelector(sel) as HTMLElement | null;
+    if (!el) return;
+    if (attr) el.setAttribute(attr, text);
+    else el.textContent = text;
+  };
+  set(".movie-missing-title", t("movieMissingTitle"));
+  set(".movie-missing-note", t("movieMissingNote"));
+  set('[data-m="continue"]', t("movieContinue"));
+  set('[data-m="unmute"]', t("tapUnmute"));
+  set('[data-m="mute"]', t("mute"));
+  // Visible label stays "CC" (the same chip in every language); the spoken
+  // name is the localized "Subtitles".
+  set('[data-m="cc"]', "CC");
+  set('[data-m="cc"]', t("subtitles"), "aria-label");
+  set('[data-m="skip"]', t("skip"));
+  set(".movie-hint", t("playHint"));
+}
 
 function q<T extends HTMLElement>(layer: HTMLElement, sel: string): T {
   return layer.querySelector(sel) as T;
@@ -154,6 +177,7 @@ function ensureLayer(reader: HTMLElement): {
     layer.innerHTML = TEMPLATE;
     reader.appendChild(layer);
   }
+  localizeMovieLayer(layer);
   return {
     layer,
     video: q<HTMLVideoElement>(layer, "video.movie-video"),
@@ -170,8 +194,8 @@ function ensureLayer(reader: HTMLElement): {
 }
 
 /** The HUD hint line: what the keyboard actually does right now. */
-const PLAY_HINT = "Esc reveals then skips · M mutes · C toggles subtitles";
-const MISSING_HINT = "Press Space or Enter to continue";
+const PLAY_HINT = () => t("playHint");
+const MISSING_HINT = () => t("missingHint");
 
 export function moviePlaying(): boolean {
   return cur !== null && !cur.done;
@@ -223,7 +247,7 @@ function showHud(s: MovieState): void {
 function syncMuteUi(s: MovieState): void {
   const v = s.video;
   const silent = v.muted || v.volume === 0;
-  s.muteBtn.textContent = silent ? "Unmute" : "Mute";
+  s.muteBtn.textContent = silent ? t("unmute") : t("mute");
   s.muteBtn.setAttribute("aria-pressed", String(silent));
   s.pill.hidden = !(silent && !s.done && s.missing.hidden);
 }
@@ -630,7 +654,7 @@ export function openMovie(reader: HTMLElement, opts: MovieOptions): void {
     s.bar.style.width = "0%";
     s.ccBtn.hidden = true;
     s.muteBtn.hidden = true;
-    s.hint.textContent = MISSING_HINT;
+    s.hint.textContent = MISSING_HINT();
     s.layer.dataset.hud = "1";
     if (s.hudTimer !== null) {
       clearTimeout(s.hudTimer);
@@ -648,7 +672,7 @@ export function openMovie(reader: HTMLElement, opts: MovieOptions): void {
   s.muteBtn.hidden = false;
   const skip = s.layer.querySelector('[data-m="skip"]') as HTMLButtonElement;
   skip.hidden = !s.canSkip;
-  s.hint.textContent = s.canSkip ? PLAY_HINT : "M mutes · C toggles subtitles";
+  s.hint.textContent = s.canSkip ? PLAY_HINT() : t("playHintNoSkip");
   const hasSubs = !!opts.subtitleUrl;
   s.ccBtn.hidden = !hasSubs;
   // Button state must mirror the stored preference from the first frame.

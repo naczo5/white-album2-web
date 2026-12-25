@@ -475,6 +475,40 @@ code {
   color: var(--ink-dim);
 }
 
+/* Corner language switcher on the title screen. Visually quiet (matches the
+ * title-foot chrome) but always reachable: first-run users land on an
+ * English menu and need a one-gesture way to their language. */
+.title-lang {
+  position: absolute;
+  top: calc(var(--safe-t) + clamp(1rem, 3vh, 2rem));
+  right: calc(var(--safe-r) + clamp(1.2rem, 4vw, 3rem));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  letter-spacing: 0.03em;
+  color: var(--ink-dim);
+}
+
+.title-lang select {
+  appearance: none;
+  background: transparent;
+  color: var(--ink-soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.25rem 0.8rem;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.title-lang select:hover,
+.title-lang select:focus-visible {
+  border-color: var(--ink-soft);
+  outline: none;
+}
+
 .title-foot a {
   color: var(--ink-soft);
   text-decoration: underline;

@@ -10,6 +10,7 @@ import { effectiveChannelGain, getBrowserStorage, storageKey, writeAutosave } fr
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelState } from "../engine/wheel";
 import { createTouchTracker, type TouchAction } from "../engine/touch";
 import { isFullscreenAvailable, syncWakeLock } from "../engine/pwa";
+import { t, type UiKey } from "./i18n";
 import { movieCanSkip, moviePlaying, openMovie, preloadMovieAhead } from "./movie";
 import { calendarPopupAction, applyShake, clearShake, disposeWeather, hasShakeStop, hasWeatherBackdropReset, hasWeatherStop, hideCalendar, mountWeather, pauseWeather, resolveActiveShake, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
 import { clearBmp, paintBmp, paintBmpPhase, pauseBmp, stageWorldZ } from "./bmp";
@@ -573,7 +574,7 @@ function persistAutosave(save: SaveData, notify?: (msg: string) => void): boolea
     autosaveWarned = false;
   } else if (!autosaveWarned && notify) {
     autosaveWarned = true;
-    notify("Browser storage is full or unavailable; autosave failed. Export a full backup to keep your progress.");
+    notify(t("autosaveFail"));
   }
   return ok;
 }
@@ -1195,6 +1196,41 @@ function renderDialogueMarkup(
 
 let novelShowPrePopulatedKey: string | null = null;
 
+/** Reader HUD dock. `renderReader` builds this markup once and reuses the node
+ * for later lines, so every string has to be (re)applied on each render or a
+ * language change leaves the dock in the previous language. */
+function localizeReaderHud(reader: HTMLElement): void {
+  const set = (sel: string, text: string, attr?: "title" | "aria-label") => {
+    const node = reader.querySelector(sel) as HTMLElement | null;
+    if (!node) return;
+    if (attr) node.setAttribute(attr, text);
+    else node.textContent = text;
+  };
+  set(".hud-btns", t("hudGroup"), "aria-label");
+  set('[data-act="auto"]', t("hudAuto"), "title");
+  set('[data-act="skip"]', t("hudSkip"));
+  set('[data-act="skip"]', t("hudSkipTitle"), "title");
+  set('[data-act="log"]', t("hudLog"));
+  set('.hud-quick[data-quick="save"]', t("hudQuickSave"));
+  set('.hud-quick[data-quick="save"]', t("hudQuickSaveTitle"), "title");
+  set('.hud-quick[data-quick="load"]', t("hudQuickLoad"));
+  set('.hud-quick[data-quick="load"]', t("hudQuickLoadTitle"), "title");
+  set('[data-act="saves"]', t("hudSave"));
+  set(".hud-more", t("hudMoreActions"), "aria-label");
+  set('.hud-more [data-act="settings"]', t("menuSettings"));
+  set('.hud-more [data-act="flow"]', t("hudChart"));
+  set('.hud-more [data-act="guide"]', t("hudGuide"));
+  set('.hud-more-quick[data-quick="save"]', t("hudQuickSaveTitle"));
+  set('.hud-more-quick[data-quick="save"]', t("hudQuickSaveTitle"), "title");
+  set('.hud-more-quick[data-quick="load"]', t("hudQuickLoadTitle"));
+  set('.hud-more-quick[data-quick="load"]', t("hudQuickLoadTitle"), "title");
+  set('.hud-more [data-act="hide"]', t("hudHide"));
+  set('.hud-more [data-act="hide"]', t("hudHideTitle"), "title");
+  set('.hud-more [data-act="fullscreen"]', t("hudFullscreen"));
+  set('.hud-more [data-act="title"]', t("hudTitle"));
+  set('[data-act="more"]', t("hudMore"));
+  set('[data-act="more"]', t("hudMoreMenu"), "aria-label");
+}
 export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   clearTimers();
   curHooks = h;
@@ -1226,12 +1262,12 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     : `unknown position ${pos.script}:${pos.event}`;
   const sceneDate = displayDate(router.flowNode(pos)?.date, !!h.settings.dev);
 
-  const chapter = pos.script.startsWith("demo") ? "Demo" : {
-    intro: "Introductory chapter",
-    closing: "Closing chapter",
-    coda: "Coda",
-    special: "Special",
-  }[chapterOfScript(pos.script)] ?? "Special";
+  const chapter = pos.script.startsWith("demo") ? t("chDemo") : {
+    intro: t("chIntro"),
+    closing: t("chClosing"),
+    coda: t("chCoda"),
+    special: t("chSpecial"),
+  }[chapterOfScript(pos.script)] ?? t("chSpecial");
 
   if (!el.firstElementChild?.classList.contains("reader")) {
     el.innerHTML = `
@@ -1243,24 +1279,24 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
             <span class="chapter"></span>
             <span class="place"></span>
           </div>
-          <span class="hud-btns" role="group" aria-label="Reader menu">
-            <button data-act="auto" title="Auto-play"></button>
+          <span class="hud-btns" role="group">
+            <button data-act="auto"></button>
             <button data-act="skip" title="Skip (Ctrl / Shift)">Skip</button>
-            <button data-act="log">Log</button>
-            <button data-quick="save" class="hud-quick" title="Quick save">Q.Save</button>
-            <button data-quick="load" class="hud-quick" title="Quick load">Q.Load</button>
-            <button data-act="saves">Save</button>
-            <span class="hud-more" role="menu" aria-label="More actions">
-              <button data-act="settings" role="menuitem">Settings</button>
-              <button data-act="flow" role="menuitem">Chart</button>
-              <button data-act="guide" role="menuitem">Guide</button>
-              <button data-quick="save" class="hud-more-quick" role="menuitem" title="Quick save">Quick save</button>
-              <button data-quick="load" class="hud-more-quick" role="menuitem" title="Quick load">Quick load</button>
-              <button data-act="hide" role="menuitem" title="Hide text (H)">Hide text</button>
+            <button data-act="log"></button>
+            <button data-quick="save" class="hud-quick"></button>
+            <button data-quick="load" class="hud-quick"></button>
+            <button data-act="saves"></button>
+            <span class="hud-more" role="menu">
+              <button data-act="settings" role="menuitem"></button>
+              <button data-act="flow" role="menuitem"></button>
+              <button data-act="guide" role="menuitem"></button>
+              <button data-quick="save" class="hud-more-quick" role="menuitem"></button>
+              <button data-quick="load" class="hud-more-quick" role="menuitem"></button>
+              <button data-act="hide" role="menuitem"></button>
               <button data-act="fullscreen" role="menuitem" hidden>Fullscreen</button>
-              <button data-act="title" role="menuitem">Title</button>
+              <button data-act="title" role="menuitem"></button>
             </span>
-            <button data-act="more" class="hud-expand" aria-haspopup="true" aria-expanded="false" aria-label="More menu">More</button>
+            <button data-act="more" class="hud-expand" aria-haspopup="true" aria-expanded="false"></button>
           </span>
         </div>
         <div class="reader-bottom">
@@ -1421,14 +1457,15 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   (whereEl.querySelector(".chapter") as HTMLElement).textContent = chapter;
   (whereEl.querySelector(".place") as HTMLElement).textContent =
     `${sceneDate ? ` · ${sceneDate}` : ""} · ${pct}%`;
+  localizeReaderHud(el);
   const autoBtn = el.querySelector('[data-act="auto"]') as HTMLButtonElement;
   const autoOn = h.settings.autoDelay > 0;
   autoBtn.setAttribute("aria-pressed", String(autoOn));
   autoBtn.classList.toggle("active", autoOn);
-  // Constant short label: the gold .active state plus aria-pressed carry
-  // the on/off meaning, and the dock stays narrow on phones.
-  autoBtn.textContent = "Auto";
-  autoBtn.title = autoOn ? "Auto-play on (click to pause)" : "Auto-play off";
+  // Short constant label: the gold .active state plus aria-pressed carry the
+  // on/off meaning, and the dock stays narrow on phones.
+  autoBtn.textContent = t("hudAutoLabel");
+  autoBtn.title = autoOn ? t("autoOnTitle") : t("autoOffTitle");
 
   // Skip is a state chip: the dock reflects Ctrl/Shift/touch hold live (see
   // setSkipping, which updates it without re-rendering the line).
@@ -1573,24 +1610,24 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   ch.innerHTML = "";
   hint.style.display = "";
   hint.classList.remove("loading");
-  hint.textContent = "Click, Enter or Space to continue · Ctrl / Shift to skip · H / Right-click hides text · Scroll up / PgUp for backlog";
+  hint.textContent = t("readerHint");
   advanceHandler = null;
 
   if (waitingForColour) {
     box.innerHTML = `<div class="narrate dim beat"></div>`;
-    hint.textContent = "Finishing scene transition…";
+    hint.textContent = t("finishingTransition");
     hint.classList.add("loading");
     return;
   }
 
-  const recordEndings = (unlocked?: readonly string[], ending?: string, verb = "Ending recorded"): boolean => {
+  const recordEndings = (unlocked?: readonly string[], ending?: string, verbKey: UiKey = "endingRecorded"): boolean => {
     if (router.replay !== 0) return false;
     const ids = [...(unlocked ?? []), ...(ending ? [ending] : [])];
     let added = false;
     for (const id of ids) {
       if (!id || save.endings.includes(id)) continue;
       save.endings.push(id);
-      h.notify(`${verb}: ${id}`);
+      h.notify(t(verbKey, { id }));
       added = true;
     }
     return added;
@@ -1610,12 +1647,12 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       return;
     }
     if (added) persistAutosave(save, h.notify);
-    box.innerHTML = `<div class="narrate">End of ${escapeAttr(pos.script)}</div>
-      <div class="dim">The story continues in another file; use the chart or title.</div>`;
+    box.innerHTML = `<div class="narrate">${escapeAttr(t("endOfScript", { script: pos.script }))}</div>
+      <div class="dim">${escapeAttr(t("endOfScriptNote"))}</div>`;
     hint.style.display = "none";
     const back = document.createElement("button");
     back.className = "choice-btn";
-    back.textContent = "← Back to title";
+    back.textContent = t("backToTitle");
     back.onclick = (e) => {
       e.stopPropagation();
       h.open("title");
@@ -1668,7 +1705,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         recordEndings(r.unlockedEndings, r.ending);
         if (r.ended) {
           persistAutosave(save, h.notify);
-          if (router.replay === 0) h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
+          if (router.replay === 0) h.notify(r.ending ? t("endingReached", { id: r.ending }) : t("routeEnd"));
           h.open("title");
           return;
         }
@@ -1704,10 +1741,10 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
         lastPainted = null;
         const who = ev.t === "say" && displaySpeaker(save, ev)
           ? `<div class="speaker">${escapeAttr(displaySpeaker(save, ev))}</div>` : "";
-        box.innerHTML = `${who}<div class="narrate line-loading" role="status" aria-live="polite"><i class="spinner" aria-hidden="true"></i> Loading voice…</div>`;
+        box.innerHTML = `${who}<div class="narrate line-loading" role="status" aria-live="polite"><i class="spinner" aria-hidden="true"></i> ${t("loadingVoice")}</div>`;
         plate.setAttribute("aria-busy", "true");
         advanceHandler = null;
-        hint.textContent = "Loading voice…";
+        hint.textContent = t("loadingVoice");
         hint.classList.add("loading");
         return;
       }
@@ -2133,19 +2170,19 @@ export function stepForward(h: ReaderHooks): void {
     stopAllNonLoopVoiceChannels();
   }
   lastPainted = null;
-  const recordEnding = (id: string, verb = "Ending recorded") => {
+  const recordEnding = (id: string, verbKey: UiKey = "endingRecorded") => {
     if (router.replay !== 0 || !id || save.endings.includes(id)) return;
     save.endings.push(id);
-    h.notify(`${verb}: ${id}`);
+    h.notify(t(verbKey, { id }));
   };
   const r = router.advance(save.position, save.flags);
   if (r.ended) {
-    for (const id of r.unlockedEndings ?? []) recordEnding(id, "Ending reached");
+    for (const id of r.unlockedEndings ?? []) recordEnding(id, "endingReached");
     if (router.replay === 0 && r.ending && !save.endings.includes(r.ending)) {
       save.endings.push(r.ending);
     }
     persistAutosave(save, h.notify);
-    if (router.replay === 0) h.notify(r.ending ? `Ending reached: ${r.ending}` : "Route end reached.");
+    if (router.replay === 0) h.notify(r.ending ? t("endingReached", { id: r.ending }) : t("routeEnd"));
     h.open("title");
     return;
   }
@@ -2787,7 +2824,7 @@ let stageBusySeq = 0;
 function setStageBusy(
   stage: HTMLElement,
   busy: boolean,
-  label = "Loading scene…",
+  label = t("loadingScene"),
   delay = 0,
 ): string | null {
   const pending = stageBusyTimers.get(stage);
@@ -3476,7 +3513,7 @@ function paintBackdrop(
     reveal();
   } else {
     busyToken = setStageBusy(
-      stage, true, active ? "Loading next scene…" : "Loading scene…", active ? 350 : 0,
+      stage, true, active ? t("loadingNext") : t("loadingScene"), active ? 350 : 0,
     );
   }
 }
@@ -5731,7 +5768,7 @@ function startActiveTransition(
   ch.innerHTML = "";
   hint.style.display = "";
   hint.classList.add("loading");
-  hint.textContent = "Scene transition… (click or Skip to continue)";
+  hint.textContent = t("trWaitClickOrSkip");
   advanceHandler = () => settleActiveTransition(false);
   runTransitionPhase(tr);
 }
@@ -5928,7 +5965,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
 
     // Blocking scene colour command in this phase: tick at 60 Hz until done.
     if (phase.waitsForColour && sceneVfxPlayback?.colour.active) {
-      hint.textContent = "Scene transition… (click or Skip to continue)";
+      hint.textContent = t("trWaitClickOrSkip");
       syncSceneColourTimer(stage, false, () => {
         if (activeTransition === tr) runTransitionPhase(tr);
       });
@@ -5936,7 +5973,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     }
 
     if (phase.waitsForCamera && (sceneCameraBusy(sceneVfxPlayback?.camera) || sceneVfxPlayback?.camera.paused)) {
-      hint.textContent = "Scene transition… (click or Skip to continue)";
+      hint.textContent = t("trWaitClickOrSkip");
       syncSceneCameraTimer(stage, false, () => {
         if (activeTransition === tr) runTransitionPhase(tr);
       });
@@ -5944,7 +5981,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     }
 
     if (phase.waitVoiceCh !== undefined && voiceMixLevel > 0 && isVoiceChannelActive(phase.waitVoiceCh)) {
-      hint.textContent = "Waiting for voice… (click or Skip to continue)";
+      hint.textContent = t("trWaitVoice");
       const waitVCh = phase.waitVoiceCh;
       let woken = false;
       const wake = () => {
@@ -5973,7 +6010,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     }
 
     if (phase.waitKey) {
-      hint.textContent = "Click, Enter or Space to continue…";
+      hint.textContent = t("trWaitKey");
       let advanced = false;
       const stepKey = () => {
         if (advanced || activeTransition !== tr) return;
@@ -6006,7 +6043,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     }
 
     if (phase.waitAmbCh !== undefined && seMixLevel > 0 && isAmbChannelActive(phase.waitAmbCh)) {
-      hint.textContent = "Waiting for audio… (click or Skip to continue)";
+      hint.textContent = t("trWaitAudio");
       const waitCh = phase.waitAmbCh;
       let woken = false;
       const wake = () => {
@@ -6049,7 +6086,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     };
 
     if (!imageReady) {
-      hint.textContent = "Loading next scene…";
+      hint.textContent = t("loadingNext");
       let readyFired = false;
       const onReady = () => {
         if (readyFired || activeTransition !== tr) return;
@@ -6096,8 +6133,8 @@ function delayTransitionPhase(
 ): void {
   advanceHandler = readableClickLocked ? null : () => settleActiveTransition(false);
   hint.textContent = readableClickLocked
-    ? "Scene transition… (Ctrl to skip)"
-    : "Scene transition… (click or Skip to continue)";
+    ? t("trWaitCtrlSkip")
+    : t("trWaitClickOrSkip");
   tr.timer = window.setTimeout(() => {
     tr.timer = null;
     if (activeTransition === tr) runTransitionPhase(tr);

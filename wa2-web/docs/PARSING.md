@@ -21,7 +21,7 @@ Source: 205 + 49 Shift-JIS token streams from KCAP `en.pak` archives
 | `<F16"...">`, `[F16...]` | whisper-size line/span (italic, MAO v2.1.0 reader parity) |
 | other `<F..>`/`[S..]` | stripped, text kept |
 | `<Wn>`/`[Wn]` | per-char timing, stripped |
-| `[Rbase^reading]`, `[Rbase\|reading]` | ruby (both separators occur) |
+| `[Rbase^reading]`, `[Rbase\|reading]`, `<Rbase\|reading>` | ruby (all three forms occur; the angle form is what the engine's JP lines carry) |
 
 ## Speaker latch validation (`valid_name`)
 

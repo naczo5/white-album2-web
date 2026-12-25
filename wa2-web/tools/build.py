@@ -206,6 +206,29 @@ def build_translation(alt_id: str, alt_paks: list[str], jp_pak: str,
     os.makedirs(scripts_out, exist_ok=True)
     with open(os.path.join(alt_ir, "index.json"), encoding="utf-8") as f:
         index = json.load(f)
+    base_ir = os.path.join(out, "ir")
+    # If building JP from main script.pak alone (no Japanese special_script.pak),
+    # backfill Special Contents / Tokuten scripts from base IR so the 221-script
+    # set and terminals stay complete. NOTE: the base IR carries the MAO EN
+    # payload, so backfilled special scripts display ENGLISH inside the
+    # otherwise-Japanese translation. Warn loudly so the mixed pack is never
+    # mistaken for a clean one.
+    if alt_id == "jp" and not alt_paks and os.path.exists(os.path.join(base_ir, "index.json")):
+        with open(os.path.join(base_ir, "index.json"), encoding="utf-8") as f:
+            base_index = json.load(f)
+        missing = [s for s in base_index if s not in index]
+        if missing:
+            for s in missing:
+                shutil.copy(os.path.join(base_ir, s + ".json"),
+                            os.path.join(alt_ir, s + ".json"))
+            index = sorted(set(index) | set(missing))
+            with open(os.path.join(alt_ir, "index.json"), "w", encoding="utf-8") as f:
+                json.dump(index, f)
+            print(f"[alt:{alt_id}] backfilled {len(missing)} special scripts from base IR")
+            print(f"[alt:{alt_id}] WARNING: backfilled special scripts carry the "
+                  "base (English) payload; Special Contents will show English "
+                  "text inside the jp translation. Supply a Japanese "
+                  "special_script.pak via --jp-special for a clean JP build.")
     for s in index:
         shutil.copy(os.path.join(alt_ir, s + ".json"),
                     os.path.join(scripts_out, s + ".json"))
@@ -222,7 +245,6 @@ def build_translation(alt_id: str, alt_paks: list[str], jp_pak: str,
     # silent instead of the wrong clip (docs/QA.md rule: a wrong sound is
     # worse than a missing one).
     base_vm_path = os.path.join(data_dir, "voicemap.json")
-    base_ir = os.path.join(out, "ir")
     if os.path.exists(base_vm_path):
         with open(base_vm_path, encoding="utf-8") as f:
             vm = json.load(f)
@@ -264,6 +286,8 @@ def main() -> None:
     paks = []
     game = None
     mao = None
+    build_jp = False
+    jp_special = None
     alts: list[tuple[str, list[str]]] = []
     out = os.path.join(HERE, "..", "build")
     args = sys.argv[1:]
@@ -274,6 +298,17 @@ def main() -> None:
             i += 2
         elif args[i] == "--mao":
             mao = args[i + 1]
+            i += 2
+        elif args[i] == "--jp":
+            build_jp = True
+            i += 1
+        elif args[i] == "--jp-special":
+            if i + 1 >= len(args):
+                raise SystemExit("ERROR: --jp-special requires a path to an existing .pak")
+            jp_special = args[i + 1]
+            if not jp_special.endswith(".pak") or not os.path.isfile(jp_special):
+                raise SystemExit(f"ERROR: --jp-special wants an existing .pak, got {jp_special!r}")
+            build_jp = True
             i += 2
         elif args[i] == "--alt":
             alts.append(parse_alt(args[i + 1]))
@@ -437,14 +472,24 @@ def main() -> None:
     if r.returncode != 0:
         print("BUILD FAILED: translation integrity gate")
         sys.exit(1)
-    if alts:
-        if not (spak and os.path.isfile(spak)):
-            print("WARNING: --alt needs --game (JP spine); skipping alt translations")
-        else:
-            for alt_id, alt_paks in alts:
-                build_translation(alt_id, alt_paks, spak, out, data_dir)
-            write_translations_index(data_dir, [a for a, _ in alts])
-    else:
+    built_alts: list[str] = []
+    if spak and os.path.isfile(spak):
+        if build_jp and any(a == "jp" for a, _ in alts):
+            if jp_special:
+                print("WARNING: --jp-special ignored because --alt jp:... overrides --jp")
+        elif build_jp:
+            build_translation("jp", [jp_special] if jp_special else [], spak, out, data_dir)
+            built_alts.append("jp")
+        for alt_id, alt_paks in alts:
+            build_translation(alt_id, alt_paks, spak, out, data_dir)
+            built_alts.append(alt_id)
+    elif build_jp or alts:
+        print("WARNING: --alt/--jp need --game (JP spine); skipping translation builds")
+    if built_alts:
+        write_translations_index(data_dir, built_alts)
+    elif not (build_jp or alts):
+        # Nothing was requested: drop an index left over from a previous build.
+        # A requested-but-skipped build must not delete it.
         tx_idx = os.path.join(data_dir, "translations", "index.json")
         if os.path.isfile(tx_idx):
             os.unlink(tx_idx)
