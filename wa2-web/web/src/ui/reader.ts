@@ -5768,7 +5768,7 @@ function startActiveTransition(
   ch.innerHTML = "";
   hint.style.display = "";
   hint.classList.add("loading");
-  hint.textContent = "Scene transition… (click or Skip to continue)";
+  hint.textContent = t("trWaitClickOrSkip");
   advanceHandler = () => settleActiveTransition(false);
   runTransitionPhase(tr);
 }
@@ -5965,7 +5965,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
 
     // Blocking scene colour command in this phase: tick at 60 Hz until done.
     if (phase.waitsForColour && sceneVfxPlayback?.colour.active) {
-      hint.textContent = "Scene transition… (click or Skip to continue)";
+      hint.textContent = t("trWaitClickOrSkip");
       syncSceneColourTimer(stage, false, () => {
         if (activeTransition === tr) runTransitionPhase(tr);
       });
@@ -5973,7 +5973,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     }
 
     if (phase.waitsForCamera && (sceneCameraBusy(sceneVfxPlayback?.camera) || sceneVfxPlayback?.camera.paused)) {
-      hint.textContent = "Scene transition… (click or Skip to continue)";
+      hint.textContent = t("trWaitClickOrSkip");
       syncSceneCameraTimer(stage, false, () => {
         if (activeTransition === tr) runTransitionPhase(tr);
       });
@@ -5981,7 +5981,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     }
 
     if (phase.waitVoiceCh !== undefined && voiceMixLevel > 0 && isVoiceChannelActive(phase.waitVoiceCh)) {
-      hint.textContent = "Waiting for voice… (click or Skip to continue)";
+      hint.textContent = t("trWaitVoice");
       const waitVCh = phase.waitVoiceCh;
       let woken = false;
       const wake = () => {
@@ -6010,7 +6010,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     }
 
     if (phase.waitKey) {
-      hint.textContent = "Click, Enter or Space to continue…";
+      hint.textContent = t("trWaitKey");
       let advanced = false;
       const stepKey = () => {
         if (advanced || activeTransition !== tr) return;
@@ -6043,7 +6043,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     }
 
     if (phase.waitAmbCh !== undefined && seMixLevel > 0 && isAmbChannelActive(phase.waitAmbCh)) {
-      hint.textContent = "Waiting for audio… (click or Skip to continue)";
+      hint.textContent = t("trWaitAudio");
       const waitCh = phase.waitAmbCh;
       let woken = false;
       const wake = () => {
@@ -6086,7 +6086,7 @@ function runTransitionPhase(tr: ActiveTransition): void {
     };
 
     if (!imageReady) {
-      hint.textContent = "Loading next scene…";
+      hint.textContent = t("loadingNext");
       let readyFired = false;
       const onReady = () => {
         if (readyFired || activeTransition !== tr) return;
@@ -6133,8 +6133,8 @@ function delayTransitionPhase(
 ): void {
   advanceHandler = readableClickLocked ? null : () => settleActiveTransition(false);
   hint.textContent = readableClickLocked
-    ? "Scene transition… (Ctrl to skip)"
-    : "Scene transition… (click or Skip to continue)";
+    ? t("trWaitCtrlSkip")
+    : t("trWaitClickOrSkip");
   tr.timer = window.setTimeout(() => {
     tr.timer = null;
     if (activeTransition === tr) runTransitionPhase(tr);

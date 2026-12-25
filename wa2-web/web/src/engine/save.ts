@@ -873,7 +873,7 @@ function validateBackup(raw: Record<string, unknown>): FullBackupData {
     readKeys,
     nativeImports,
     settings,
-    ...(isPlainObject(raw.settings) && raw.settings.uiLang !== undefined ? { uiLangKnown: true } : {}),
+    ...(isPlainObject(raw.settings) && isUiLang(raw.settings.uiLang) ? { uiLangKnown: true } : {}),
   };
 }
 

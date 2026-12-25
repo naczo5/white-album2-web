@@ -682,6 +682,34 @@ describe("saves", () => {
     expect(readStoredSettings(storage).uiLang).toBe("ja");
   });
 
+  it("ignores invalid uiLang values in imported backups instead of resetting to en", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() { return store.size; },
+    } as Storage;
+    writeStoredSettings(storage, { uiLang: "ja" });
+    for (const bad of [null, "fr", 42]) {
+      const parsed = parseJsonImport(JSON.stringify({
+        kind: BACKUP_KIND,
+        version: 1,
+        exportedAt: "2026-12-25T00:00:00.000Z",
+        slots: [],
+        settings: { uiLang: bad },
+      }));
+      expect(parsed.kind).toBe("backup");
+      if (parsed.kind === "backup") {
+        expect(parsed.backup.uiLangKnown).toBeUndefined();
+        restoreFullBackup(storage, parsed.backup);
+      }
+      expect(readStoredSettings(storage).uiLang).toBe("ja");
+    }
+  });
+
   it("auto-detects legacy single-save JSON files alongside full backups", () => {
     const single = newSave("OldSingle", { script: "2019", event: 100 });
     const parsed = parseJsonImport(serialize(single));

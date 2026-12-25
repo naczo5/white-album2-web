@@ -752,14 +752,15 @@ async function runNativeSaveImportBatch(
     }
   }
   const sysNote = sysImported
-    ? `Sys.sav imported: ${sysImported.readKeys.length.toLocaleString("en-US")} read lines ` +
-      `(${sysImported.addedReadKeys.toLocaleString("en-US")} new), ` +
-      `${sysImported.profile.visited.length} visited scripts, ` +
-      `${sysImported.profile.endings.length} endings, ` +
-      `${sysImported.profile.cg.length} gallery CGs, ` +
-      `${sysImported.profile.music.length} music tracks, ` +
-      `${profileMovieLabel(sysImported.profile)}; ` +
-      `reading position unchanged`
+    ? t("sysImportedNote", {
+      r: sysImported.readKeys.length.toLocaleString("en-US"),
+      n: sysImported.addedReadKeys.toLocaleString("en-US"),
+      v: sysImported.profile.visited.length,
+      e: sysImported.profile.endings.length,
+      c: sysImported.profile.cg.length,
+      m: sysImported.profile.music.length,
+      mv: profileMovieLabel(sysImported.profile),
+    })
     : "";
   const storageNote = sysImported
     ? sysStorageNote(sysImported.profileSaved, sysImported.readKeysPersisted)
@@ -773,40 +774,37 @@ async function runNativeSaveImportBatch(
   if (added > 0) {
     const persisted = writeNativeImportsToStorage(storage, imported);
     const extra = [
-      !persisted ? "browser storage is full, so the list could not be persisted" : "",
-      matchedAltTx.size > 0 ? `matched via ${[...matchedAltTx].join(", ")}` : "",
+      !persisted ? t("storageFullNote") : "",
+      matchedAltTx.size > 0 ? t("matchedVia", { list: [...matchedAltTx].join(t("listSep")) }) : "",
       storageNote,
       sysNote,
       sysSizeNotes,
-      japanese ? `${japanese} Japanese-language save(s) could not be matched to the English script` : "",
-      skipped && !japanese ? `${skipped} file(s) skipped` : "",
-    ].filter(Boolean).join("; ");
-    h.notify(`Imported ${added} native save option${added === 1 ? "" : "s"}${extra ? `; ${extra}` : ""}.`);
+      japanese ? t("jpSavesNote", { n: japanese }) : "",
+      skipped && !japanese ? t("skippedFiles", { n: skipped }) : "",
+    ].filter(Boolean).join(t("clauseSep"));
+    h.notify(extra ? t("importedNative", { n: added, extra }) : t("importedNativePlain", { n: added }));
   } else if (sysNote) {
     const trailer = [
       storageNote,
       sysSizeNotes,
-      skipped && !japanese ? `${skipped} other file(s) skipped` : "",
-    ].filter(Boolean).join("; ");
-    h.notify(`${sysNote}${trailer ? `; ${trailer}` : ""}.`);
+      skipped && !japanese ? t("skippedFiles", { n: skipped }) : "",
+    ].filter(Boolean).join(t("clauseSep"));
+    h.notify(`${sysNote}${trailer ? `${t("clauseSep")}${trailer}` : ""}${t("sentenceEnd")}`);
   } else if (sysWrongSize.length > 0) {
-    h.notify(
-      `That file is ${sysWrongSize[0]!.toLocaleString("en-US")} bytes; a Sys.sav is exactly ` +
-      `${NATIVE_SYS_SIZE.toLocaleString("en-US")} bytes, so it was not imported.`,
-    );
+    h.notify(t("sysWrongSizeMsg", {
+      got: sysWrongSize[0]!.toLocaleString("en-US"),
+      want: NATIVE_SYS_SIZE.toLocaleString("en-US"),
+    }));
   } else if (sysTruncated.length > 0) {
-    h.notify(
-      `Sys.sav is shorter than the expected ${NATIVE_SYS_SIZE.toLocaleString("en-US")} bytes; ` +
-      "the copy is truncated, so nothing was imported.",
-    );
+    h.notify(t("sysTruncatedMsg", { want: NATIVE_SYS_SIZE.toLocaleString("en-US") }));
   } else if (sysUnreadable > 0) {
-    h.notify("Sys.sav could not be decoded; nothing was imported.");
+    h.notify(t("tNativeDecode"));
   } else if (systems > 0) {
-    h.notify("Sys.sav was recognized, but this build has no slot table to decode it with.");
+    h.notify(t("tNoSlotTable"));
   } else if (japanese > 0) {
-    h.notify("Native saves were read, but their text is Japanese; this build matches English-patched saves only.");
+    h.notify(t("tJapaneseSaves"));
   } else {
-    h.notify(`No native saves matched this build (${skipped} skipped).`);
+    h.notify(t("noNativeMatch", { n: skipped }));
   }
   return profile;
 }
@@ -893,7 +891,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
       pageCorrupt[p] ? "has-corrupt" : "",
     ].filter(Boolean).join(" ");
     const tip = count > 0 ? t("slotsTipSaved", { a: lo, b: hi, n: count }) : t("slotsTipEmpty", { a: lo, b: hi });
-    return `<button type="button" role="tab" aria-selected="${active}" class="${cls}" data-slot-page="${p}" title="${tip}">${p + 1}</button>`;
+    return `<button type="button" role="tab" aria-selected="${active}" class="${cls}" data-slot-page="${p}" title="${escapeHtml(tip).replace(/"/g, "&quot;")}">${p + 1}</button>`;
   }).join("");
   const rangeLabel = t("slotsRange", { a: String(pageStart + 1).padStart(2, "0"), b: String(pageEnd).padStart(2, "0"), n: SLOT_COUNT });
 
@@ -1036,8 +1034,8 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     b.addEventListener("click", () => {
       const idx = Number((b as HTMLElement).dataset.del);
       const label = String(idx + 1).padStart(2, "0");
-      if (!confirm(`Delete Slot ${label}? This cannot be undone.`)) return;
-      if (deleteSlot(storage, idx)) h.notify(`Deleted Slot ${label}.`);
+      if (!confirm(t("confirmDeleteSlot", { id: label }))) return;
+      if (deleteSlot(storage, idx)) h.notify(t("tDeletedSlot", { id: label }));
       else h.notify(t("tDeleteFail"));
       renderSaves(el, { ...h, profile });
     }),
@@ -1046,7 +1044,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     b.addEventListener("click", () => {
       const idx = Number((b as HTMLElement).dataset.delCorrupt);
       const label = String(idx + 1).padStart(2, "0");
-      if (deleteSlot(storage, idx)) h.notify(`Cleared corrupt Slot ${label}.`);
+      if (deleteSlot(storage, idx)) h.notify(t("tClearedCorruptSlot", { id: label }));
       else h.notify(t("tClearFail"));
       renderSaves(el, { ...h, profile });
     }),

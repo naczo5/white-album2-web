@@ -245,7 +245,6 @@ def build_translation(alt_id: str, alt_paks: list[str], jp_pak: str,
     # silent instead of the wrong clip (docs/QA.md rule: a wrong sound is
     # worse than a missing one).
     base_vm_path = os.path.join(data_dir, "voicemap.json")
-    base_ir = os.path.join(out, "ir")
     if os.path.exists(base_vm_path):
         with open(base_vm_path, encoding="utf-8") as f:
             vm = json.load(f)
@@ -304,6 +303,8 @@ def main() -> None:
             build_jp = True
             i += 1
         elif args[i] == "--jp-special":
+            if i + 1 >= len(args):
+                raise SystemExit("ERROR: --jp-special requires a path to an existing .pak")
             jp_special = args[i + 1]
             if not jp_special.endswith(".pak") or not os.path.isfile(jp_special):
                 raise SystemExit(f"ERROR: --jp-special wants an existing .pak, got {jp_special!r}")

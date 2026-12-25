@@ -135,4 +135,21 @@ describe("ui/i18n", () => {
       expect(tr(lang.id, "ctlMenus").length).toBeGreaterThan(1);
     }
   });
+
+  it("keeps {placeholder} names identical across EN, JA, and ZH-CN", () => {
+    const src = readFileSync(fileURLToPath(new URL("./i18n.ts", import.meta.url)), "utf8");
+    const enBlock = /const EN = \{([\s\S]*?)\n\} as const;/.exec(src)?.[1] ?? "";
+    const keys = [...enBlock.matchAll(/^  (\w+):/gm)].map((m) => m[1] as UiKey);
+    expect(keys.length).toBeGreaterThan(200);
+    const mismatches: string[] = [];
+    const ph = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(",");
+    for (const key of keys) {
+      const want = ph(tr("en", key));
+      for (const lang of ["ja", "zh-CN"] as const) {
+        const got = ph(tr(lang, key));
+        if (got !== want) mismatches.push(`${lang}.${key}: expected {${want}}, got {${got}}`);
+      }
+    }
+    expect(mismatches).toEqual([]);
+  });
 });

@@ -416,7 +416,7 @@ function recordGameFlag(id: number, val: number): void {
     if (!p.ero.includes(ero)) p.ero.push(ero);
   }
   if (!writeProfile(getBrowserStorage(), p) && isMovieFlag) {
-    notify("Browser storage is full or unavailable. Movie progress could not be saved.");
+    notify(t("movieProgressSaveFail"));
   }
   router.setProfileGameFlags(p.gameFlags);
 }
@@ -455,7 +455,7 @@ async function boot(): Promise<void> {
   });
   void registerServiceWorker(() => {
     swUpdateReady = true;
-    notify("App update ready — reload in Settings to apply.");
+    notify(t("pwaUpdateToast"));
     if (screen === "settings") render();
   });
   // Backgrounding or closing the page must release the screen lock: a
@@ -1225,7 +1225,7 @@ function render(): void {
           return;
         }
         if (!data.cfg?.scripts[scene.script]?.["0"]) {
-          notify("Scene replay needs compiled replay data from this pack.");
+          notify(t("replayNeedsCompiled"));
           return;
         }
         // The native 9999.bnr switch maps this 1-based selector to this

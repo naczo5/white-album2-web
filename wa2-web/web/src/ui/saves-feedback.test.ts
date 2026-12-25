@@ -190,12 +190,16 @@ describe("formatBackupRestoreMessage", () => {
       nativeImports: 0,
     };
     setUiLang("ja");
-    const msg = formatBackupRestoreMessage({
-      ok: false,
-      failed: ["read history", "slot 03"],
-      counts,
-    });
-    setUiLang("en");
+    let msg: string;
+    try {
+      msg = formatBackupRestoreMessage({
+        ok: false,
+        failed: ["read history", "slot 03"],
+        counts,
+      });
+    } finally {
+      setUiLang("en");
+    }
     // Engine failure ids must not leak as English inside a translated
     // sentence, and the sentence must end with the script's own full stop.
     expect(msg).toContain("既読履歴");
