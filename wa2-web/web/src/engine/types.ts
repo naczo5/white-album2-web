@@ -622,7 +622,8 @@ export interface FullBackupData {
   readKeys: string[];
   nativeImports: SaveData[];
   settings: StoredSettings;
-  /** Transient, parse-time only: true when the source JSON's settings
-   * object carried `uiLang`. Never serialized by buildFullBackup. */
+  /** Transient, runtime only: true when `wa2web.uiLang` was explicitly stored
+   * or carried by the source JSON; false when absent at export time. Stripped
+   * by `serializeBackup`. */
   uiLangKnown?: boolean;
 }

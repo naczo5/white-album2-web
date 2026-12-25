@@ -31,7 +31,7 @@ Experimental, focused on gameplay and route parity with the PC release:
 
 - Full reader: voices, intro/loop BGM, SE, CGs, sprites, `.AMP` color LUTs, weather/shake/calendar overlays, NovelMode, EroMode voice filter, and optional timed captions.
 - Interactive flowchart with calendar dates, spoiler-hidden mode, and walkthrough guide.
-- Switchable English translations (saves stay compatible across both).
+- Switchable game languages (English translations and optional original Japanese; saves stay compatible across all of them).
 - Native PC save import (`save_XX.sav`, `save_Q.sav`, and `Sys.sav` global unlocks/progress), plus browser slots, quick save/load, and JSON export/import.
 - Extras: CG gallery, music player, and 24-scene replay.
 - Portable static builds via `tools/pack_site.py` (see [PACKAGING.md](wa2-web/docs/PACKAGING.md)).

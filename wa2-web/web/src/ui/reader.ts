@@ -1647,12 +1647,12 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       return;
     }
     if (added) persistAutosave(save, h.notify);
-    box.innerHTML = `<div class="narrate">End of ${escapeAttr(pos.script)}</div>
-      <div class="dim">The story continues in another file; use the chart or title.</div>`;
+    box.innerHTML = `<div class="narrate">${escapeAttr(t("endOfScript", { script: pos.script }))}</div>
+      <div class="dim">${escapeAttr(t("endOfScriptNote"))}</div>`;
     hint.style.display = "none";
     const back = document.createElement("button");
     back.className = "choice-btn";
-    back.textContent = "← Back to title";
+    back.textContent = t("backToTitle");
     back.onclick = (e) => {
       e.stopPropagation();
       h.open("title");

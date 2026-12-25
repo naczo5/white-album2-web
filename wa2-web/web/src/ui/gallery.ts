@@ -257,7 +257,7 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
   let sceneCount = 0;
   for (const scene of scenes) if (sceneUnlocked(scene, h.profile, h.introAvailable)) sceneCount++;
 
-  el.innerHTML = `<div class="extras-tabs" role="tablist" aria-label="${escapeHtml(t("extrasTitle"))}">
+  el.innerHTML = `<div class="extras-tabs" role="tablist" aria-label="${escapeAttr(t("extrasTitle"))}">
     <button type="button" class="extras-tab" role="tab" data-tab="cg" aria-controls="extras-panel"
       aria-selected="${activeTab === "cg"}">${escapeHtml(t("exTabCg"))}<span class="extras-tab-count">${counts.unlocked}/${counts.total}</span></button>
     <button type="button" class="extras-tab" role="tab" data-tab="music" aria-controls="extras-panel"
@@ -327,9 +327,10 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
         return `<li class="scene-row"><span class="scene-no">${no}</span>
           <span class="scene-name">${escapeHtml(mv.title)}</span><span class="dim">${escapeHtml(t("exAssetMissing"))}</span></li>`;
       }
+      const movieChapter = mv.chapter === "Intro" ? t("chIntro") : mv.chapter === "Closing" ? t("chClosing") : mv.chapter === "Coda" ? t("chCoda") : mv.chapter;
       return `<li class="scene-row"><span class="scene-no">${no}</span>
         <button type="button" class="scene-play movie-gallery-play" data-movie="${i}">${escapeHtml(t("exPlayMovie", { title: mv.title }))}</button>
-        <span class="scene-meta">${mv.chapter}</span></li>`;
+        <span class="scene-meta">${escapeHtml(movieChapter)}</span></li>`;
     }).join("");
     panel.innerHTML = `<p class="extras-count">${escapeHtml(t("exMoviesUnlocked", { a: movieCount, b: MOVIE_SLOTS.length }))}</p>
       <p class="extras-note">${escapeHtml(t("exMoviesNote"))}</p>
@@ -361,7 +362,7 @@ export function renderExtras(el: HTMLElement, h: ExtrasHooks): void {
         break;
       }
       if (id === undefined || url === null) {
-        return `<div class="cg-cell missing" data-row="${i}" title="${escapeHtml(t("exAssetMissing"))}">
+        return `<div class="cg-cell missing" data-row="${i}" title="${escapeAttr(t("exAssetMissing"))}">
           <span aria-hidden="true">—</span></div>`;
       }
       return `<button type="button" class="cg-cell" data-row="${i}" data-cg="${id}"

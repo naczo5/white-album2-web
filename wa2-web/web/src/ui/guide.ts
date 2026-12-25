@@ -255,7 +255,7 @@ export function renderGuide(
   // when there is no recommended order, and no empty nav at all when the
   // guide data has no endings).
   if (ordered.length > 0) {
-    html += `<nav class="guide-nav" aria-label="${escapeHtml(t("guideNavAria"))}">`
+    html += `<nav class="guide-nav" aria-label="${escapeAttr(t("guideNavAria"))}">`
       + ordered.map((e) => `<a href="#guide-route-${escapeHtml(e.id)}">${escapeHtml(e.name)}</a>`).join("")
       + `</nav>`;
   }
@@ -268,7 +268,7 @@ export function renderGuide(
       : t("guideNeedsVerify");
     html += `<section class="guide-route" id="guide-route-${escapeHtml(e.id)}">`;
     html += `<h3>${escapeHtml(e.name)}${got ? ` <span class="badge ok">${escapeHtml(t("guideSeen"))}</span>` : ""} `
-      + `<span class="badge ${badgeCls}" title="${escapeHtml(badgeTitle)}">${escapeHtml(e.status === "EXPERT_SOURCED" ? t("guideSourced") : t("guideUnverified"))}</span></h3>`;
+      + `<span class="badge ${badgeCls}" title="${escapeAttr(badgeTitle)}">${escapeHtml(e.status === "EXPERT_SOURCED" ? t("guideSourced") : t("guideUnverified"))}</span></h3>`;
     const route = ROUTE_BY_ENDING.get(e.id);
     const rows: string[] = [];
     if (route) {
@@ -326,4 +326,8 @@ export function renderGuide(
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escapeAttr(s: string): string {
+  return escapeHtml(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }

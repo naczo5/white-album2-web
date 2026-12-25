@@ -474,7 +474,10 @@ def main() -> None:
         sys.exit(1)
     built_alts: list[str] = []
     if spak and os.path.isfile(spak):
-        if build_jp and not any(a == "jp" for a, _ in alts):
+        if build_jp and any(a == "jp" for a, _ in alts):
+            if jp_special:
+                print("WARNING: --jp-special ignored because --alt jp:... overrides --jp")
+        elif build_jp:
             build_translation("jp", [jp_special] if jp_special else [], spak, out, data_dir)
             built_alts.append("jp")
         for alt_id, alt_paks in alts:

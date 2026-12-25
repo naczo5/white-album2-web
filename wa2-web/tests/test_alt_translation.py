@@ -304,6 +304,40 @@ class TestWriteTranslationsIndex:
         assert jp["label"] == "Original Japanese"
 
 
+class TestJpBuildOptions:
+    def test_jp_special_requires_argument(self, monkeypatch):
+        monkeypatch.setattr(sys, "argv", ["build.py", "--jp-special"])
+        with pytest.raises(SystemExit, match="requires a path"):
+            B.main()
+
+    def test_jp_backfills_missing_special_scripts_from_base_ir(self, tmp_path, monkeypatch):
+        out = tmp_path / "out"
+        base_ir = out / "ir"
+        alt_ir = out / "ir_jp"
+        data_dir = out / "data"
+        base_ir.mkdir(parents=True)
+        alt_ir.mkdir(parents=True)
+        data_dir.mkdir(parents=True)
+
+        (base_ir / "index.json").write_text(json.dumps(["1001", "6001"]), encoding="utf-8")
+        (base_ir / "1001.json").write_text(json.dumps({"script": "1001", "events": []}), encoding="utf-8")
+        (base_ir / "6001.json").write_text(json.dumps({"script": "6001", "events": []}), encoding="utf-8")
+        (data_dir / "flow.json").write_text(json.dumps({"version": 1, "nodes": []}), encoding="utf-8")
+
+        def fake_run(cmd, check=False):
+            if "build_ir.py" in cmd[1]:
+                # Simulate build_ir emitting only the main script (no special script).
+                (alt_ir / "index.json").write_text(json.dumps(["1001"]), encoding="utf-8")
+                (alt_ir / "1001.json").write_text(json.dumps({"script": "1001", "events": []}), encoding="utf-8")
+            return type("R", (), {"returncode": 0})()
+
+        monkeypatch.setattr(B.subprocess, "run", fake_run)
+        B.build_translation("jp", [], "script.pak", str(out), str(data_dir))
+        copied_idx = json.loads((data_dir / "translations" / "jp" / "scripts" / "index.json").read_text())
+        assert copied_idx == ["1001", "6001"]
+        assert (data_dir / "translations" / "jp" / "scripts" / "6001.json").is_file()
+
+
 TD_EN = os.environ.get("WA2_TD_EN_PAK")
 GAME = os.environ.get("WA2_GAME")
 

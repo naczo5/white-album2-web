@@ -118,7 +118,12 @@ describe("ui/i18n", () => {
         } catch {
           continue; // a plain string, not a key
         }
-        const missing = needed.filter((name) => !new RegExp(`\\b${name}\\b`).test(args));
+        const missing = needed.filter((name) => {
+          // Match object property keys (`{ name: ... }` or shorthand `{ name, ... }`)
+          // rather than any matching identifier elsewhere in the call expression.
+          const keyRe = new RegExp(`(?:^|[{,\\s])${name}\\s*(?::|[,}])`);
+          return !keyRe.test(args);
+        });
         if (missing.length > 0) {
           problems.push(`${relative(root, file)}: t("${key}") is missing ${missing.join(", ")}`);
         }

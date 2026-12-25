@@ -451,9 +451,12 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
       spoiler: h.spoiler, dev: h.dev, visited: seen,
       bnr: h.bnr?.recs?.[n.id],
     });
+    const choiceText = nChoices
+      ? t(nChoices === 1 ? "fcChoiceCount" : "fcChoicesCount", { n: nChoices })
+      : "";
     const sub = h.dev
-      ? `${displayDate(choices.find((c) => c.date)?.date, true) || n.chapter}${nChoices ? ` · ${nChoices} choice${nChoices === 1 ? "" : "s"}` : ""}`
-      : `${nChoices ? `${nChoices} choice${nChoices === 1 ? "" : "s"}` : seen ? "Visited" : "Unvisited"}`;
+      ? `${displayDate(choices.find((c) => c.date)?.date, true) || n.chapter}${choiceText ? ` · ${choiceText}` : ""}`
+      : `${choiceText || (seen ? t("flowVisitedCap") : t("flowUnvisitedCap"))}`;
     const thumb = thumbs.get(n.id) ?? null;
     // Hidden mode: an unreached card is a black plate and its PNG is never
     // requested — no frost to see through, and nothing to decode on scroll.
@@ -512,11 +515,11 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
     )} ${escapeHtml(t("fcSubPath"))} ${
       escapeHtml(h.spoiler ? t("flowSpoilerOn") : t("flowSpoilerOff"))
     }</p></div></header>
-    <div class="fc-toolbar" role="group" aria-label="${escapeHtml(t("fcZoomAria"))}">
-      <button type="button" data-fc-zoom="out" aria-label="${escapeHtml(t("fcZoomOut"))}">−</button>
-      <button type="button" data-fc-zoom="reset" aria-label="${escapeHtml(t("fcZoomReset"))}"><span class="fc-zoom-val">100%</span></button>
-      <button type="button" data-fc-zoom="in" aria-label="${escapeHtml(t("fcZoomIn"))}">+</button>
-      <button type="button" data-fc-center aria-label="${escapeHtml(t("fcCenterCurrent"))}">${escapeHtml(t("flowNow"))}</button>
+    <div class="fc-toolbar" role="group" aria-label="${escapeAttr(t("fcZoomAria"))}">
+      <button type="button" data-fc-zoom="out" aria-label="${escapeAttr(t("fcZoomOut"))}">−</button>
+      <button type="button" data-fc-zoom="reset" aria-label="${escapeAttr(t("fcZoomReset"))}"><span class="fc-zoom-val">100%</span></button>
+      <button type="button" data-fc-zoom="in" aria-label="${escapeAttr(t("fcZoomIn"))}">+</button>
+      <button type="button" data-fc-center aria-label="${escapeAttr(t("fcCenterCurrent"))}">${escapeHtml(t("flowNow"))}</button>
     </div>
     <div class="fc-wrap"><svg class="fc-svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
       <defs>

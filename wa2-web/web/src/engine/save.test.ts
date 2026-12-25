@@ -710,6 +710,43 @@ describe("saves", () => {
     }
   });
 
+  it("omits settings.uiLang from serialized backups when wa2web.uiLang was never written", () => {
+    const srcStore = new Map<string, string>();
+    const srcStorage = {
+      getItem: (k: string) => srcStore.get(k) ?? null,
+      setItem: (k: string, v: string) => void srcStore.set(k, v),
+      removeItem: (k: string) => void srcStore.delete(k),
+      clear: () => srcStore.clear(),
+      key: (i: number) => [...srcStore.keys()][i] ?? null,
+      get length() { return srcStore.size; },
+    } as Storage;
+    const { backup } = buildFullBackup(srcStorage);
+    expect(backup.uiLangKnown).toBe(false);
+    const json = serializeBackup(backup);
+    const raw = JSON.parse(json) as { uiLangKnown?: unknown; settings: Record<string, unknown> };
+    expect("uiLangKnown" in raw).toBe(false);
+    expect("uiLang" in raw.settings).toBe(false);
+
+    // Restoring that backup onto a browser configured for Japanese must keep "ja".
+    const dstStore = new Map<string, string>();
+    const dstStorage = {
+      getItem: (k: string) => dstStore.get(k) ?? null,
+      setItem: (k: string, v: string) => void dstStore.set(k, v),
+      removeItem: (k: string) => void dstStore.delete(k),
+      clear: () => dstStore.clear(),
+      key: (i: number) => [...dstStore.keys()][i] ?? null,
+      get length() { return dstStore.size; },
+    } as Storage;
+    writeStoredSettings(dstStorage, { uiLang: "ja" });
+    const parsed = parseJsonImport(json);
+    expect(parsed.kind).toBe("backup");
+    if (parsed.kind === "backup") {
+      expect(parsed.backup.uiLangKnown).toBeUndefined();
+      restoreFullBackup(dstStorage, parsed.backup);
+    }
+    expect(readStoredSettings(dstStorage).uiLang).toBe("ja");
+  });
+
   it("auto-detects legacy single-save JSON files alongside full backups", () => {
     const single = newSave("OldSingle", { script: "2019", event: 100 });
     const parsed = parseJsonImport(serialize(single));

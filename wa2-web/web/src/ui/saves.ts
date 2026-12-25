@@ -323,7 +323,7 @@ export function exportFullBackupAction(opts: {
   opts.notify(corruptSkipped.length > 0
     ? t("exportedFullSkipped", {
       parts: parts.join(t("listSep")),
-      list: corruptSkipped.join(t("listSep")),
+      list: localizedFailedParts(corruptSkipped).join(t("listSep")),
     })
     : t("exportedFull", { parts: parts.join(t("listSep")) }));
   return backup;
@@ -535,7 +535,7 @@ export function sysSkipNote(c: SysSkipCounts, expected: number = NATIVE_SYS_SIZE
       : "",
     c.unreadable ? t("sysSkipUnreadable", { n: c.unreadable }) : "",
     c.unsupported ? t("sysSkipUnsupported", { n: c.unsupported }) : "",
-  ].filter(Boolean).join("; ");
+  ].filter(Boolean).join(t("clauseSep"));
 }
 
 /** Storage can reject the profile and/or the read set while the parse itself
@@ -891,7 +891,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
       pageCorrupt[p] ? "has-corrupt" : "",
     ].filter(Boolean).join(" ");
     const tip = count > 0 ? t("slotsTipSaved", { a: lo, b: hi, n: count }) : t("slotsTipEmpty", { a: lo, b: hi });
-    return `<button type="button" role="tab" aria-selected="${active}" class="${cls}" data-slot-page="${p}" title="${escapeHtml(tip).replace(/"/g, "&quot;")}">${p + 1}</button>`;
+    return `<button type="button" role="tab" aria-selected="${active}" class="${cls}" data-slot-page="${p}" title="${escapeAttr(tip)}">${p + 1}</button>`;
   }).join("");
   const rangeLabel = t("slotsRange", { a: String(pageStart + 1).padStart(2, "0"), b: String(pageEnd).padStart(2, "0"), n: SLOT_COUNT });
 
@@ -937,7 +937,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
         <span class="slot-no">${slotNum}</span>
         <span class="slot-main"><b>${escapeHtml(s.name)}</b>
         <span>${escapeHtml(slotPlace)} · ${escapeHtml(s.updatedAt.slice(0, 10))}</span></span>
-        <span class="slot-actions"><button data-load="${i}">${escapeHtml(t("load"))}</button> <button data-exp="${i}">${escapeHtml(t("file"))}</button> <button data-save="${i}">${escapeHtml(t("saveHere"))}</button> <button data-del="${i}" class="slot-del" aria-label="${escapeHtml(t("deleteSlotAria", { id: slotNum }))}" title="${escapeHtml(t("deleteSlotAria", { id: slotNum }))}">×</button></span>`;
+        <span class="slot-actions"><button data-load="${i}">${escapeHtml(t("load"))}</button> <button data-exp="${i}">${escapeHtml(t("file"))}</button> <button data-save="${i}">${escapeHtml(t("saveHere"))}</button> <button data-del="${i}" class="slot-del" aria-label="${escapeAttr(t("deleteSlotAria", { id: slotNum }))}" title="${escapeAttr(t("deleteSlotAria", { id: slotNum }))}">×</button></span>`;
     } else if (r.corrupt) {
       html += `<li class="corrupt">
         <span class="slot-no">${slotNum}</span>
@@ -1136,4 +1136,8 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escapeAttr(s: string): string {
+  return escapeHtml(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }

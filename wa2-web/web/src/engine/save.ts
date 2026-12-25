@@ -777,6 +777,7 @@ export function buildFullBackup(
 
   const nativeImports = readNativeImportsFromStorage(storage);
   const settings = readStoredSettings(storage);
+  const uiLangKnown = readStoredUiLang(storage) !== null;
 
   const backup: FullBackupData = {
     kind: BACKUP_KIND,
@@ -793,12 +794,19 @@ export function buildFullBackup(
     readKeys: [...readSet],
     nativeImports,
     settings,
+    uiLangKnown,
   };
   return { backup, corruptSkipped };
 }
 
 export function serializeBackup(backup: FullBackupData): string {
-  return JSON.stringify(backup);
+  const { uiLangKnown, settings, ...rest } = backup;
+  if (uiLangKnown === false) {
+    // Do not fabricate `uiLang: "en"` when the player never persisted one.
+    const { uiLang: _unset, ...withoutUiLang } = settings;
+    return JSON.stringify({ ...rest, settings: withoutUiLang });
+  }
+  return JSON.stringify({ ...rest, settings });
 }
 
 export function backupFilename(exportedAt: string = new Date().toISOString()): string {

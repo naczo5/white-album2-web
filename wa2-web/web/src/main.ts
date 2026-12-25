@@ -115,6 +115,25 @@ const settings: Settings = {
   uiLang: bootUiLang,
 };
 
+function changeUiLang(lang: UiLang): void {
+  const storage = getBrowserStorage();
+  // If the player already started reading under an auto-selected
+  // non-default translation (e.g. JP) without confirming it in Settings or
+  // the chooser, pin that script language before persisting the new menu
+  // language so the next reload does not silently flip their story to the
+  // pack default.
+  if (
+    !settings.translation &&
+    !translationPicked &&
+    overlayTranslationId(translations, activeTranslation) !== "" &&
+    readAutosave(storage) !== null
+  ) {
+    settings.translation = activeTranslation;
+  }
+  applyUiLang(lang);
+  persistSettings();
+}
+
 /** Propagate the interface language to the i18n module state, the document
  * `lang` attribute (screen readers, font selection) and re-render. */
 function applyUiLang(lang: UiLang, rerender = true): void {
@@ -261,7 +280,10 @@ function handleBackupRestored(
   replaceReadKeys(mergedRead);
 
   // Sync live settings and apply immediate DOM/audio effects.
-  const nextTx = activeTranslationId(translations, backup.settings.translation);
+  const nextLang = backup.uiLangKnown ? backup.settings.uiLang : settings.uiLang;
+  const nextAutoLang = !backup.settings.translation && !backup.settings.translationPicked ? nextLang : null;
+  const nextTx = activeTranslationId(translations, backup.settings.translation, nextAutoLang);
+  const hadBackupMatch = backup.settings.translation !== "" && translations.some((tx) => tx.id === backup.settings.translation);
   const translationChanged = nextTx !== activeTranslation && translations.length > 1;
   settings.spoiler = backup.settings.spoiler;
   settings.fontSize = backup.settings.fontSize;
@@ -281,11 +303,11 @@ function handleBackupRestored(
   // pre-i18n backup, so a zh/ja player is never reset to English.
   if (backup.uiLangKnown) applyUiLang(backup.settings.uiLang, false);
   settings.hideUnrevealed = backup.settings.hideUnrevealed;
-  settings.translation = nextTx;
+  settings.translation = hadBackupMatch ? backup.settings.translation : "";
   translationPicked = backup.settings.translationPicked;
-  if (nextTx !== backup.settings.translation) {
+  if (backup.settings.translation !== "" && !hadBackupMatch) {
     // Keep stored translation honest if the target pack does not offer the old id.
-    writeStoredSettings(storage, { translation: nextTx });
+    writeStoredSettings(storage, { translation: "" });
   }
   applySettings();
   router.setUnlockAllChoices(settings.unlockAllChoices);
@@ -481,11 +503,11 @@ async function boot(): Promise<void> {
   if (hadStoredMatch && overlayTranslationId(translations, activeTranslation) !== "") {
     markTranslationPicked();
   }
-  if (!autoSelected && settings.translation !== activeTranslation) {
-    // Stored id not offered by this pack (or a single-translation pack):
-    // fall back to the pack default and keep the store honest.
-    settings.translation = activeTranslation;
-    persistSettings();
+  if (!hadStoredMatch && settings.translation !== "") {
+    // Stored id not offered by this pack (e.g. removed/renamed): clear it
+    // without touching wa2web.uiLang or other settings.
+    settings.translation = "";
+    writeStoredSettings(getBrowserStorage(), { translation: "" });
   }
   // The pack default is the base file set; only alternatives overlay.
   data = await loadGameData(packBase, overlayTranslationId(translations, activeTranslation));
@@ -1077,7 +1099,7 @@ function render(): void {
           <div class="title-logo">
             <span class="title-over">ホワイトアルバム2</span>
             <h1><span>WHITE</span><span>ALBUM</span><b>2</b></h1>
-            <div class="title-sub">Extended Edition <span class="web">· web port${data.demo ? " · demo" : packFromQuery ? " · external pack" : ""}</span></div>
+            <div class="title-sub">Extended Edition <span class="web">· web port${data.demo ? escapeHtml(t("chDemoSuffix")) : packFromQuery ? escapeHtml(t("chExternalPackSuffix")) : ""}</span></div>
           </div>
           ${data.demo && packBase ? `<div class="warn-box">${escapeHtml(t("warnPackNotLoaded", { path: packBase }))}</div>` : ""}
           ${data.demo && !packBase ? `<div class="warn-box">${escapeHtml(t("warnEngineDemo"))}</div>` : ""}
@@ -1102,8 +1124,7 @@ function render(): void {
         </div>
       </div>`;
     app.querySelector("#uilang-corner")?.addEventListener("change", (e) => {
-      applyUiLang((e.target as HTMLSelectElement).value as UiLang);
-      persistSettings();
+      changeUiLang((e.target as HTMLSelectElement).value as UiLang);
     });
     app.querySelectorAll("[data-m]").forEach((b) =>
       b.addEventListener("click", () => {
@@ -1292,7 +1313,7 @@ function render(): void {
       )}
       ${section("Mini AfterStory")}
       ${section("Extra Episode")}
-      ${section(t("novelsHeading"), novelList)}
+      ${section("Digital novels", novelList, t("novelsHeading"))}
       ${section("More extra scenarios", "", t("specialMoreHeading"))}
       ${!hasPlayable ? `<p class="dim">${escapeHtml(t("noExtraScenarios"))}</p>` : ""}
       <button class="back" data-back>${escapeHtml(t("back"))}</button>
@@ -1432,7 +1453,7 @@ function render(): void {
       <ol class="log" id="log">${save.log.map((l, i) => {
         const canPlay = !!(l.at && logVoiceUrl(l.at));
         const btn = canPlay
-          ? `<button type="button" class="log-voice" data-log-voice="${i}" aria-label="${escapeHtml(t("playVoiceAria"))}" aria-pressed="false">▶</button>`
+          ? `<button type="button" class="log-voice" data-log-voice="${i}" aria-label="${escapeAttr(t("playVoiceAria"))}" aria-pressed="false">▶</button>`
           : "";
         return `<li${canPlay ? ` class="has-voice"` : ""}>${btn}${l.speaker ? `<b>${escapeHtml(l.speaker)}</b> ` : ""}${escapeHtml(l.text)}</li>`;
       }).join("")}
@@ -1645,8 +1666,7 @@ function render(): void {
     const uilang = app.querySelector("#uilang") as HTMLSelectElement | null;
     if (uilang) {
       uilang.onchange = () => {
-        applyUiLang(uilang.value as UiLang);
-        persistSettings();
+        changeUiLang(uilang.value as UiLang);
       };
     }
     const txsel = app.querySelector("#txsel") as HTMLSelectElement | null;
@@ -1714,7 +1734,7 @@ function render(): void {
       settings.allVol = Number(mv.value) / 100;
       syncAudioGains();
       const out = app.querySelector("#mv-val");
-      if (out) out.textContent = `${Math.round(settings.allVol * 100)}%`;
+      if (out) out.textContent = t("pct", { n: Math.round(settings.allVol * 100) });
       persistSettings();
     };
     const vv = app.querySelector("#vv") as HTMLInputElement;
@@ -1722,7 +1742,7 @@ function render(): void {
       settings.voiceVol = Number(vv.value) / 100;
       syncAudioGains();
       const out = app.querySelector("#vv-val");
-      if (out) out.textContent = `${Math.round(settings.voiceVol * 100)}%`;
+      if (out) out.textContent = t("pct", { n: Math.round(settings.voiceVol * 100) });
       persistSettings();
     };
     const sv = app.querySelector("#sv") as HTMLInputElement;
@@ -1730,7 +1750,7 @@ function render(): void {
       settings.seVol = Number(sv.value) / 100;
       syncAudioGains();
       const out = app.querySelector("#sv-val");
-      if (out) out.textContent = `${Math.round(settings.seVol * 100)}%`;
+      if (out) out.textContent = t("pct", { n: Math.round(settings.seVol * 100) });
       persistSettings();
     };
     const bv = app.querySelector("#bv") as HTMLInputElement;
@@ -1738,7 +1758,7 @@ function render(): void {
       settings.bgmVol = Number(bv.value) / 100;
       syncAudioGains();
       const out = app.querySelector("#bv-val");
-      if (out) out.textContent = `${Math.round(settings.bgmVol * 100)}%`;
+      if (out) out.textContent = t("pct", { n: Math.round(settings.bgmVol * 100) });
       persistSettings();
     };
     const mq = app.querySelector("#mq") as HTMLSelectElement | null;
