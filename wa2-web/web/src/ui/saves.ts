@@ -480,13 +480,12 @@ function profileMovieLabel(profile: SysProfile): string {
   // Old imports used 0 for an unrelated slot. A real movie 0 has GFlag 200.
   const firstMovieSeen = (profile.gameFlags?.["200"] ?? 0) > 0;
   const count = profile.movies.filter(id => id !== 0 || firstMovieSeen).length;
-  return `${count} movie${count === 1 ? "" : "s"}`;
+  return t("profileStatMovies", { n: count });
 }
 
 export function profileCard(p: SysProfile, cgRows?: number[][]): string {
   const gallery = cgRows && cgRows.length > 0 ? countGalleryRows(new Set(p.cg), cgRows) : null;
   const imported = p.importedAt ? p.importedAt.slice(0, 16).replace("T", " ") : t("profileUnknown");
-  const films = p.movies.filter((id) => id !== 0);
   // Gate flags are easy to lose in a stat strip; give them their own line
   // so a cleared Coda / Chiaki True route is actually visible.
   const gates = profileGateLabels(p.gates);
@@ -496,10 +495,7 @@ export function profileCard(p: SysProfile, cgRows?: number[][]): string {
     t("profileStatEndings", { n: p.endings.length }),
     gallery ? t("profileStatGallery", { a: gallery.unlocked, b: gallery.total }) : t("profileStatGalleryN", { n: p.cg.length }),
     t("profileStatMusic", { n: p.music.length }),
-    // Movie id 0 is the "all movies unlocked" sentinel, not a film.
-    p.movies.includes(0)
-      ? (films.length > 0 ? t("profileStatMoviesAll", { n: films.length }) : t("profileStatMoviesAllPlain"))
-      : t("profileStatMovies", { n: films.length }),
+    profileMovieLabel(p),
   ];
   const origin = p.fileName
     ? escapeHtml(t("profileOriginImported", { file: p.fileName, when: imported }))
