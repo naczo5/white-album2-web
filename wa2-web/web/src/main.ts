@@ -35,7 +35,7 @@ import {
   type OfflineCacheProgress,
 } from "./engine/pwa";
 import type { FullBackupData, SaveData, SysProfile, UiLang } from "./engine/types";
-import { detectUiLang, setUiLang, t, UI_LANGS, type UiKey } from "./ui/i18n";
+import { detectBrowserUiLang, setUiLang, t, UI_LANGS, type UiKey } from "./ui/i18n";
 import {
   activeTranslationId,
   loadGameData,
@@ -89,10 +89,11 @@ interface Settings {
 const initialSettings = readStoredSettings(getBrowserStorage());
 // `wa2web.uiLang` is written by every settings save, so its absence means the
 // player has never chosen a language: seed from the browser locale instead of
-// pretending the sanitized default ("en") was a choice.
+// pretending the sanitized default ("en") was a choice. Fall back to
+// `navigator.language` when `navigator.languages` is empty or unavailable.
 const storedUiLang = readStoredUiLang(getBrowserStorage());
-const bootUiLang: UiLang = storedUiLang ?? detectUiLang(
-  typeof navigator !== "undefined" ? navigator.languages : null,
+const bootUiLang: UiLang = storedUiLang ?? detectBrowserUiLang(
+  typeof navigator !== "undefined" ? navigator : null,
 );
 
 const settings: Settings = {
@@ -473,11 +474,14 @@ async function boot(): Promise<void> {
   packBase = resolved.packBase;
   packFromQuery = resolved.fromQuery;
   translations = await loadTranslations(packBase);
-  activeTranslation = activeTranslationId(translations, settings.translation);
-  if (overlayTranslationId(translations, activeTranslation) !== "") {
+  const hadStoredMatch = settings.translation !== "" && translations.some((tx) => tx.id === settings.translation);
+  const autoLang = !settings.translation && !translationPicked ? bootUiLang : null;
+  activeTranslation = activeTranslationId(translations, settings.translation, autoLang);
+  const autoSelected = !hadStoredMatch && overlayTranslationId(translations, activeTranslation) !== "";
+  if (hadStoredMatch && overlayTranslationId(translations, activeTranslation) !== "") {
     markTranslationPicked();
   }
-  if (settings.translation !== activeTranslation) {
+  if (!autoSelected && settings.translation !== activeTranslation) {
     // Stored id not offered by this pack (or a single-translation pack):
     // fall back to the pack default and keep the store honest.
     settings.translation = activeTranslation;
@@ -485,6 +489,11 @@ async function boot(): Promise<void> {
   }
   // The pack default is the base file set; only alternatives overlay.
   data = await loadGameData(packBase, overlayTranslationId(translations, activeTranslation));
+  if (autoSelected && data.translationFallback) {
+    // Auto-selected overlay failed to load: fall back to the pack default in
+    // memory without persisting an unchosen/broken translation id.
+    activeTranslation = activeTranslationId(translations, "");
+  }
   setBootStatus(t("bootAssets"));
   setSaveNamespace(dataNamespace());
   // Global progress (Sys.sav import) is stored under the same namespace and

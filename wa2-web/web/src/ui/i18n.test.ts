@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { detectUiLang, placeholdersOf, setUiLang, t, tr, UI_LANGS, type UiKey } from "./i18n";
+import { detectBrowserUiLang, detectUiLang, placeholdersOf, setUiLang, t, tr, UI_LANGS, type UiKey } from "./i18n";
 
 describe("ui/i18n", () => {
   it("exposes English, Japanese, and Simplified Chinese UI languages", () => {
@@ -67,6 +67,13 @@ describe("ui/i18n", () => {
     expect(detectUiLang(["fr-FR", "ja-JP", "en-US"])).toBe("ja");
     expect(detectUiLang(["de-DE", "zh-Hant-TW"])).toBe("zh-CN");
     expect(detectUiLang([])).toBe("en");
+  });
+
+  it("falls back to navigator.language when navigator.languages is empty or missing", () => {
+    expect(detectBrowserUiLang({ languages: [], language: "ja-JP" })).toBe("ja");
+    expect(detectBrowserUiLang({ languages: undefined, language: "zh-CN" })).toBe("zh-CN");
+    expect(detectBrowserUiLang({ languages: ["fr-FR", "ja-JP"], language: "en-US" })).toBe("ja");
+    expect(detectBrowserUiLang(null)).toBe("en");
   });
 
   it("passes every placeholder the dictionary expects at each call site", () => {

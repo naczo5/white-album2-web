@@ -24,6 +24,16 @@ export function detectUiLang(
   return "en";
 }
 
+/** Pick the UI language from a `Navigator`-like object, falling back to
+ * `navigator.language` when `navigator.languages` is empty or unavailable. */
+export function detectBrowserUiLang(
+  nav: { languages?: readonly string[] | null; language?: string | null } | null | undefined,
+): UiLang {
+  if (!nav) return "en";
+  const locales = nav.languages && nav.languages.length > 0 ? nav.languages : nav.language;
+  return detectUiLang(locales);
+}
+
 export type I18nParams = Record<string, string | number>;
 
 const EN = {

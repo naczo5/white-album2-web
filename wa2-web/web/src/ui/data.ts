@@ -101,13 +101,18 @@ export async function loadTranslations(base = ""): Promise<TranslationInfo[]> {
   return list;
 }
 
-/** Pure pick: the stored id when the pack offers it, otherwise the pack
+/** Pure pick: the stored id when the pack offers it, otherwise `"jp"` when
+ * `preferredLang` is Japanese and the pack ships it, otherwise the pack
  * default (first entry), otherwise "" (single-translation pack/demo). */
 export function activeTranslationId(
   list: TranslationInfo[],
   stored: string | null | undefined,
+  preferredLang?: string | null,
 ): string {
   if (stored && list.some((t) => t.id === stored)) return stored;
+  if (preferredLang && preferredLang.toLowerCase().startsWith("ja") && list.some((t) => t.id === "jp")) {
+    return "jp";
+  }
   return list.length > 0 ? list[0].id : "";
 }
 
