@@ -299,7 +299,10 @@ function handleBackupRestored(
   // Only adopt the backup's interface language when the backup actually
   // carried one; `restoreFullBackup` leaves the stored key untouched for a
   // pre-i18n backup, so a zh/ja player is never reset to English.
-  if (backup.uiLangKnown) applyUiLang(backup.settings.uiLang, false);
+  if (backup.uiLangKnown) {
+    applyUiLang(backup.settings.uiLang, false);
+    updateDocumentTitle();
+  }
   settings.hideUnrevealed = backup.settings.hideUnrevealed;
   settings.translation = hadBackupMatch ? backup.settings.translation : "";
   translationPicked = backup.settings.translationPicked;
@@ -1064,10 +1067,14 @@ const DOC_WORD: Record<Screen, UiKey> = {
   settings: "docWordSettings",
 };
 
-function render(): void {
+function updateDocumentTitle(): void {
   document.title = screen === "title"
     ? t("docWordTitle")
     : `${t(DOC_WORD[screen])}${t("docSuffix")}`;
+}
+
+function render(): void {
+  updateDocumentTitle();
   if (screen === "title") {
     const autoNow = data.demo ? null : readAutosave(getBrowserStorage());
     const autoScript = autoNow ? router.scripts.get(autoNow.position.script) : null;
@@ -1309,8 +1316,8 @@ function render(): void {
           ? t("specialSubDemo")
           : `${t("specialSubPack", { dir: novelDir })}${blurNote}`,
       )}
-      ${section("Mini AfterStory")}
-      ${section("Extra Episode")}
+      ${section("Mini AfterStory", "", t("specialMini"))}
+      ${section("Extra Episode", "", t("specialEpisode"))}
       ${section("Digital novels", novelList, t("novelsHeading"))}
       ${section("More extra scenarios", "", t("specialMoreHeading"))}
       ${!hasPlayable ? `<p class="dim">${escapeHtml(t("noExtraScenarios"))}</p>` : ""}

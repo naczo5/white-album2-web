@@ -683,7 +683,7 @@ export function renderFlowchart(el: HTMLElement, h: FlowHooks): void {
   el.querySelector("[data-back]")?.addEventListener("click", h.onBack);
 }
 
-function showDetail(
+export function showDetail(
   box: HTMLElement,
   script: string,
   h: FlowHooks,
@@ -699,10 +699,10 @@ function showDetail(
     bnr: h.bnr?.recs?.[script],
   });
   const parts: string[] = [
-    `<div class="fc-detail-h">${h.dev ? `<code>${escapeHtml(script)}</code>` : `<b>${escapeHtml(headLabel)}</b>`} <span class="dim">${g.depth[script] !== undefined ? `depth ${g.depth[script]}` : ""}</span></div>`,
+    `<div class="fc-detail-h">${h.dev ? `<code>${escapeHtml(script)}</code>` : `<b>${escapeHtml(headLabel)}</b>`} <span class="dim">${g.depth[script] !== undefined ? escapeHtml(t("fcDepth", { n: g.depth[script] })) : ""}</span></div>`,
   ];
   if (term?.action === "end" && (seenScript || h.spoiler || h.dev)) {
-    parts.push(`<div class="opt">Ending: ${escapeHtml(term.ending ?? "?")}</div>`);
+    parts.push(`<div class="opt">${escapeHtml(t("fcEnding", { id: term.ending ?? "?" }))}</div>`);
   }
   if (term?.action === "chain" && (h.dev || seenScript || h.spoiler)) {
     const targets = [...new Set([

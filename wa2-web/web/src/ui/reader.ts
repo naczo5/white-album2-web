@@ -1673,7 +1673,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     el.querySelector(".reader")?.classList.remove("stage-idle");
     const node = router.flowNode(pos);
     const choiceDate = displayDate(node?.date, !!h.settings.dev);
-    box.innerHTML = `<div class="narrate choice-prompt">Choose${
+    box.innerHTML = `<div class="narrate choice-prompt">${escapeAttr(t("choicePrompt"))}${
       choiceDate ? ` <span class="dim">${escapeAttr(choiceDate)}</span>` : ""
     }</div>`;
     const optStates = new Map(router.choiceOptions(pos, save.flags).map((s) => [s.n, s]));
@@ -1688,7 +1688,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       // `(needs ...)` is a flow-annotation gate string: mechanics, not
       // story. Hidden unless dev mode is on.
       const lockHtml = locked
-        ? ` <span class="lock">(${gate && h.settings.dev ? `Locked · ${escapeAttr(gate)}` : "Locked"})</span>`
+        ? ` <span class="lock">(${escapeAttr(t("exLocked"))}${gate && h.settings.dev ? ` · ${escapeAttr(gate)}` : ""})</span>`
         : gate && h.settings.dev
           ? ` <span class="lock">(${escapeAttr(gate)})</span>`
           : "";

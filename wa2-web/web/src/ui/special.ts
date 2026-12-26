@@ -13,6 +13,7 @@
 
 import { isExtraScenario } from "../engine/router";
 import type { SaveData, SysProfile } from "../engine/types";
+import { t, type UiKey } from "./i18n";
 
 export interface SpecialStoryDef {
   /** Entry script: launching it chains through every part of the story. */
@@ -32,7 +33,7 @@ export interface SpecialStoryDef {
    * turns). The original menu has no recommended order for the Digital
    * Novels, so they carry no hint rather than an invented one.
    */
-  hint?: string;
+  hintKey?: UiKey;
 }
 
 const range = (from: number, to: number): string[] =>
@@ -48,18 +49,18 @@ export const SPECIAL_STORIES: SpecialStoryDef[] = [
   {
     entry: "6001", parts: range(6001, 6005),
     title: "The Road Back to Happiness", category: "Mini AfterStory",
-    hint: "Kazusa · after her True End",
+    hintKey: "specialKazusa",
   },
   {
     entry: "6101", parts: range(6101, 6104),
     title: "The Road Forward to Happiness", category: "Mini AfterStory",
-    hint: "Setsuna · after her True End",
+    hintKey: "specialSetsuna",
   },
   {
     entry: "4000", parts: range(4000, 4009),
     title: "To You, My Irreconcilable", category: "Extra Episode",
     endingId: "extra-fugutaiten",
-    hint: "After the Cheating End",
+    hintKey: "specialCheating",
   },
   {
     entry: "5200", parts: range(5200, 5209),
@@ -101,7 +102,7 @@ export interface SpecialEntry {
   /** Parts of the story present in this build (play order). */
   parts: string[];
   endingId?: string;
-  /** Sequencing hint (see `SpecialStoryDef.hint`); blurred with the title. */
+  /** Sequencing hint (see `SpecialStoryDef.hintKey`); blurred with the title. */
   hint?: string;
   /** False for uncatalogued ids kept as `Extra scenario <id>` fallbacks. */
   known: boolean;
@@ -137,7 +138,7 @@ export function specialEntries(scripts: Iterable<string>): SpecialGroup[] {
       launchId: present.has(def.entry) ? def.entry : parts[0]!,
       parts,
       ...(def.endingId ? { endingId: def.endingId } : {}),
-      ...(def.hint ? { hint: def.hint } : {}),
+      ...(def.hintKey ? { hint: t(def.hintKey) } : {}),
       known: true,
     });
   }
@@ -146,7 +147,7 @@ export function specialEntries(scripts: Iterable<string>): SpecialGroup[] {
     .sort();
   for (const id of leftover) {
     push({
-      title: `Extra scenario ${id}`,
+      title: t("specialExtra", { id }),
       category: "More extra scenarios",
       launchId: id,
       parts: [id],

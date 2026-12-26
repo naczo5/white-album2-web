@@ -584,6 +584,8 @@ def build_script_ir(jp_txt: bytes | None, en_txt: bytes | None,
             stats["rejoined"] = n_fold
         events, w = parse_txt.parse_tokens(toks)
         warnings.extend(w)
+        if en_bnr is not None and any(e["t"] == "movie" for e in events):
+            annotate_movie_flags(events, en_bnr)
         if mao_lines:
             stats.update(_manuscript_pass(
                 events, [e.get("text") or "" for e in events

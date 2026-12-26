@@ -24,7 +24,7 @@
 import type { FlowData, SaveData, Scenario, SysProfile } from "../engine/types";
 import { displayDate, plainText } from "../engine/text";
 import { optionSeen } from "./flowchart";
-import { t } from "./i18n";
+import { t, type UiKey } from "./i18n";
 
 export interface GuideData {
   endings: {
@@ -64,18 +64,18 @@ export interface GuideRoute {
   /** [flow node id, option n] pairs in the order the player meets them. */
   picks: readonly (readonly [string, number])[];
   /** One-line prerequisite note shown under the ending title. */
-  note?: string;
+  noteKey?: UiKey;
 }
 
 /** Suggested save points, by flow node id (shown before that node's pick). */
-export const GUIDE_SAVES: Record<string, string> = {
-  "2003-242": "Save 1",
-  "2009-1618": "Save 2",
-  "2013-198": "Save 3",
-  "2019-1484": "Save 4",
-  "2019-1512": "Save 5",
-  "3003-1006": "Save 6",
-  "3016-822": "Save 7",
+export const GUIDE_SAVES: Record<string, number> = {
+  "2003-242": 1,
+  "2009-1618": 2,
+  "2013-198": 3,
+  "2019-1484": 4,
+  "2019-1512": 5,
+  "3003-1006": 6,
+  "3016-822": 7,
 };
 
 // Shared Closing prefix (12/1 pick through the 12/22 pick), verified to
@@ -90,7 +90,7 @@ const CC_PREFIX: readonly (readonly [string, number])[] = [
 export const GUIDE_ROUTES: GuideRoute[] = [
   {
     ending: "ic-end", picks: [],
-    note: "No choices. Play to the end — the Closing Chapter starts automatically.",
+    noteKey: "guideIntro",
   },
   {
     ending: "cc-koharu",
@@ -99,12 +99,12 @@ export const GUIDE_ROUTES: GuideRoute[] = [
   {
     ending: "cc-normal1",
     picks: [...CC_PREFIX, ["2019-1484", 3], ["2019-1512", 2]],
-    note: "Branch at Save 5, then continue with the second ending from there.",
+    noteKey: "guideBranch",
   },
   {
     ending: "cc-chiaki-normal",
     picks: [...CC_PREFIX, ["2019-1484", 1]],
-    note: "Clear this once before Chiaki's True End unlocks.",
+    noteKey: "guideChiakiNormal",
   },
   {
     ending: "cc-mari",
@@ -123,7 +123,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["2014-271", 1], ["2015-351", 2], ["2016-467", 2], ["2017-239", 1],
       ["2018-548", 1], ["2019-1484", 1],
     ],
-    note: "Requires the Chiaki Normal End cleared once (the 12/1 pick unlocks).",
+    noteKey: "guideChiakiTrue",
   },
   {
     ending: "cc-setsuna",
@@ -133,7 +133,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["2014-271", 2], ["2015-351", 1], ["2016-467", 1], ["2017-239", 1],
       ["2018-548", 1], ["2019-1484", 3], ["2019-1512", 2], ["2024-84", 2],
     ],
-    note: "After this ending the Coda starts automatically.",
+    noteKey: "guideCodaStart",
   },
   {
     ending: "coda-normal",
@@ -142,7 +142,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["3012-605", 2], ["3012-950", 1], ["3013-747", 2], ["3013-801", 2],
       ["3016-822", 2], ["3016-859", 1],
     ],
-    note: "From the Setsuna Closing End (the Coda starts automatically).",
+    noteKey: "guideSetsunaCoda",
   },
   {
     ending: "coda-cheating",
@@ -152,7 +152,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["3013-747", 2], ["3013-801", 1], ["3013-1843", 2], ["3014-376", 1],
       ["3016-822", 1], ["3904-386", 1],
     ],
-    note: "From the Setsuna Closing End. The last two picks are the branch at Save 7.",
+    noteKey: "guideSetsunaBranch",
   },
   {
     ending: "coda-kazusa-true",
@@ -162,7 +162,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["3013-747", 2], ["3013-801", 1], ["3013-1843", 2], ["3014-376", 1],
       ["3016-822", 2], ["3016-859", 2],
     ],
-    note: "From the Setsuna Closing End.",
+    noteKey: "guideSetsuna",
   },
   {
     ending: "coda-setsuna-true",
@@ -171,11 +171,11 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["3012-605", 1], ["3012-950", 2], ["3013-747", 1], ["3013-1843", 1],
       ["3014-376", 2], ["3016-822", 2], ["3016-859", 1],
     ],
-    note: "From the Setsuna Closing End.",
+    noteKey: "guideSetsuna",
   },
   {
     ending: "extra-fugutaiten", picks: [],
-    note: "No choices. Unlocked by clearing the Cheating End; open it from Special contents.",
+    noteKey: "guideCheating",
   },
 ];
 
@@ -272,12 +272,12 @@ export function renderGuide(
     const route = ROUTE_BY_ENDING.get(e.id);
     const rows: string[] = [];
     if (route) {
-      if (route.note) html += `<p class="guide-note">${escapeHtml(route.note)}</p>`;
+      if (route.noteKey) html += `<p class="guide-note">${escapeHtml(t(route.noteKey))}</p>`;
       for (const [nodeId, n] of route.picks) {
         const node = nodeById.get(nodeId);
         if (!node) continue;
         const saveMark = GUIDE_SAVES[nodeId];
-        if (saveMark) rows.push(`<li class="guide-save">◆ ${saveMark}</li>`);
+        if (saveMark) rows.push(`<li class="guide-save">◆ ${escapeHtml(t("guideSave", { n: saveMark }))}</li>`);
         const date = displayDate(node.date, dev);
         const text = guideOptionText(scenarios, node, n);
         if (!text) continue;
@@ -291,7 +291,7 @@ export function renderGuide(
           + `${date ? `<span class="date">${escapeHtml(date)}</span> ` : ""}`
           + `<b>${n}.</b> ${escapeHtml(text)}${mark}</li>`);
       }
-      if (rows.length === 0 && route.picks.length === 0 && !route.note) {
+      if (rows.length === 0 && route.picks.length === 0 && !route.noteKey) {
         html += `<p class="dim">${escapeHtml(t("guideNoChoices"))}</p>`;
       }
     } else {

@@ -44,6 +44,22 @@ describe("ui/i18n", () => {
     expect(t("menuSettings")).toBe(prev);
   });
 
+  it.each([
+    ["partSlots", "slot", "slots"],
+    ["corruptEntry", "corrupt entry", "corrupt entries"],
+    ["profileStatMovies", "movie", "movies"],
+    ["profileStatEndings", "ending", "endings"],
+    ["profileStatMusic", "music track", "music tracks"],
+    ["partNative", "imported PC save", "imported PC saves"],
+    ["skippedFiles", "file skipped", "files skipped"],
+    ["partRead", "read line", "read lines"],
+  ] as const)("uses the correct English count form for %s", (key, one, many) => {
+    expect(tr("en", key, { n: 1 })).toBe("1 " + one);
+    expect(tr("en", key, { n: "1" })).toBe("1 " + one);
+    expect(tr("en", key, { n: 0 })).toBe("0 " + many);
+    expect(tr("en", key, { n: 2 })).toBe("2 " + many);
+  });
+
   it("interpolates the last-backup timestamp (the placeholder is {when})", () => {
     // Regression: the dictionary used `{t}` while the Saves screen passed
     // `when`, so every language rendered a literal "{t}".

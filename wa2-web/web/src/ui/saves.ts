@@ -753,12 +753,12 @@ async function runNativeSaveImportBatch(
   }
   const sysNote = sysImported
     ? t("sysImportedNote", {
-      r: sysImported.readKeys.length.toLocaleString("en-US"),
+      r: t("profileStatRead", { n: sysImported.readKeys.length.toLocaleString("en-US") }),
       n: sysImported.addedReadKeys.toLocaleString("en-US"),
-      v: sysImported.profile.visited.length,
-      e: sysImported.profile.endings.length,
-      c: sysImported.profile.cg.length,
-      m: sysImported.profile.music.length,
+      v: t("profileStatVisited", { n: sysImported.profile.visited.length }),
+      e: t("profileStatEndings", { n: sysImported.profile.endings.length }),
+      c: t("profileStatGalleryN", { n: sysImported.profile.cg.length }),
+      m: t("profileStatMusic", { n: sysImported.profile.music.length }),
       mv: profileMovieLabel(sysImported.profile),
     })
     : "";
@@ -979,7 +979,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
         n.speaker,
         n.timestamp || s.updatedAt.slice(0, 10),
         n.file,
-        n.confidence && n.confidence !== "exact" ? t("nativeMatch", { c: n.confidence }) : "",
+        n.confidence === "fuzzy" ? t("nativeFuzzyMatch") : n.confidence === "choice" ? t("nativeChoiceMatch") : "",
         n.candidateCount && n.candidateCount > 1 ? t("nativeOption", { a: n.candidate ?? 0, b: n.candidateCount }) : "",
       ].filter(Boolean).map((x) => escapeHtml(String(x))).join(" · ");
       html += `<li>

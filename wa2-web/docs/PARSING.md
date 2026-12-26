@@ -924,6 +924,10 @@ so the flag must not be inferred from the movie stem.
 
 For JP-only scenarios, `build_ir.py` matches the parsed movie tokens directly
 against the same script's Japanese `.bnr`. The Japanese archive resolves
-15 of 15 movie events with high confidence. Hybrid scripts continue to use
-the overlay bytecode and verified split anchors. With `--ref`, the translation
-gate rejects changes to a verified movie ID, flag or confidence at that event.
+15 of 15 movie events with high confidence. Hybrid scripts use the overlay
+bytecode and verified split anchors. Standalone overlays, including
+`--jp-special` entries without a main-script counterpart, use their own
+`.bnr` with the same exact-token rule. The 39 available special scripts have
+no movie events, so the standalone case is tested with a synthetic archive.
+With `--ref`, the translation gate rejects changes to a verified movie ID,
+flag or confidence at that event.

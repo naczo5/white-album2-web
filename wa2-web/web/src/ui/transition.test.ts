@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BgmData, BnrData, BnrRec, CfgData, SaveData, Scenario } from "../engine/types";
 import { clearAudioPackCache, loadManifest } from "../engine/assets";
 import { Router } from "../engine/router";
+import { setUiLang, uiLang } from "./i18n";
 import { newSave, readQuicksave, writeQuicksave } from "../engine/save";
 
 const openedMovies: {
@@ -853,6 +854,36 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
   afterEach(() => {
     activeCleanup?.();
     activeCleanup = null;
+  });
+
+  it.each([
+    ["ja", "選択", "未解放", false],
+    ["zh-CN", "选择", "未解锁", true],
+  ] as const)("localizes %s replay choice locks and keeps gate details dev-only", async (lang, prompt, lock, dev) => {
+    const prev = uiLang();
+    const env = await setupReaderEnv({
+      scenarios: [{ script: "1001", tokens: 1, warnings: [], events: [
+        { t: "choice", options: [{ n: 1, text: "Story option", goto: null }] },
+      ] }],
+      bnr: {}, settings: { dev },
+    });
+    activeCleanup = env.cleanup;
+    env.hooks.router.setReplay(1);
+    env.hooks.router.flow.set("1001:0", {
+      id: "1001-0", engine: { script: "1001", event: 0 }, options: [], date: null,
+      effects: {}, gated: { "1": "<gate>" }, walkthrough: null, status: "NEEDS_REVIEW",
+    });
+    try {
+      setUiLang(lang);
+      env.render();
+      expect(env.root.querySelector("#textbox")!.innerHTML).toContain(prompt);
+      const button = env.root.querySelector("#choices")!.children[0]!;
+      expect(button.innerHTML).toContain("Story option");
+      expect(button.innerHTML).toContain(dev ? `(${lock} · &lt;gate&gt;)` : `(${lock})`);
+      expect(button.innerHTML).not.toContain("<gate>");
+    } finally {
+      setUiLang(prev);
+    }
   });
 
   const corpus = process.env.WA2_DATA_DIR;

@@ -305,6 +305,24 @@ class TestWriteTranslationsIndex:
 
 
 class TestJpBuildOptions:
+    def test_jp_without_game_preserves_translation_index(self, tmp_path, monkeypatch, capsys):
+        index = tmp_path / "data" / "translations" / "index.json"
+        index.parent.mkdir(parents=True)
+        previous = b'{"translations":[{"id":"jp"}]}'
+        index.write_bytes(previous)
+        (tmp_path / "ir").mkdir()
+        (tmp_path / "ir" / "index.json").write_text("[]")
+        # Exercise main's publication decision without running the corpus tools.
+        monkeypatch.setattr(B.subprocess, "run", lambda cmd, **kw: B.subprocess.CompletedProcess(cmd, 0))
+        monkeypatch.setattr(sys, "argv", ["build.py", str(tmp_path), "--jp"])
+        B.main()
+        assert "--alt/--jp need --game" in capsys.readouterr().out
+        assert index.read_bytes() == previous
+
+        monkeypatch.setattr(sys, "argv", ["build.py", str(tmp_path)])
+        B.main()
+        assert not index.exists()
+
     def test_jp_special_requires_argument(self, monkeypatch):
         monkeypatch.setattr(sys, "argv", ["build.py", "--jp-special"])
         with pytest.raises(SystemExit, match="requires a path"):
@@ -351,6 +369,18 @@ class TestJpBuildOptions:
         B.build_translation("jp", [str(special)], main, str(tmp_path), str(data))
         special_ir = json.loads((scripts / "6001.json").read_text(encoding="utf-8"))
         assert special_ir["events"][0]["text"] == "テスト。"
+
+        # A special-only script has no JP spine. Its own exact anchor must
+        # supply movie metadata for the translation parity gate.
+        (base / "6001.json").write_text(json.dumps({"script": "6001", "events": [movie]}))
+        pak(special, {"6001.txt": b"mv14", "6001.bnr": bnr})
+        B.build_translation("jp", [str(special)], main, str(tmp_path), str(data))
+        assert json.loads((scripts / "6001.json").read_text())["events"] == [movie]
+
+    def test_standalone_movie_requires_exact_token(self):
+        bnr = bytes(28) + struct.pack("<9I", 5, 3, 213, 3, 1, 4, 193, 6, 30)
+        ir, _ = IR.build_script_ir(None, b"mv14", None, en_bnr=bnr)
+        assert ir["events"] == [{"t": "movie", "tok": 0, "id": "mv14"}]
 
 
 @pytest.mark.skipif(not os.environ.get("WA2_SCRIPT_PAK"), reason="set WA2_SCRIPT_PAK")

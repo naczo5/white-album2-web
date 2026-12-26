@@ -269,7 +269,13 @@ async function run(url) {
     // --- export full backup, clear browser storage, re-import ------------
     await page.evaluate(() => {
       localStorage.setItem("wa2web.fontSize", "23");
+      localStorage.setItem("wa2web.uiLang", "ja");
       localStorage.setItem("wa2web.cc", "0");
+      const slot = JSON.parse(localStorage.getItem("wa2web.demo.slot.0"));
+      const imports = ["fuzzy", "choice"].map(confidence => ({
+        ...slot, native: { script: slot.position.script, confidence },
+      }));
+      localStorage.setItem("wa2web.demo.native.imports", JSON.stringify(imports));
     });
     const [dl] = await Promise.all([
       page.waitForEvent("download", { timeout: STEP_TIMEOUT }),
@@ -290,7 +296,14 @@ async function run(url) {
     await page.getByRole("button", { name: "Save / Load" }).click();
     await page.getByRole("heading", { name: "Save / Load" }).waitFor({ timeout: STEP_TIMEOUT });
     await page.locator("[data-imp]").setInputFiles(backupFile);
-    await page.getByText(/Restored full backup/).waitFor({ timeout: STEP_TIMEOUT });
+    await page.getByText(/完全バックアップを復元しました/).waitFor({ timeout: STEP_TIMEOUT });
+    await page.getByRole("heading", { name: "セーブ / ロード" }).waitFor({ timeout: STEP_TIMEOUT });
+    await page.getByText(/あいまい一致/).waitFor({ timeout: STEP_TIMEOUT });
+    await page.getByText(/選択肢で一致/).waitFor({ timeout: STEP_TIMEOUT });
+    if (await page.title() !== "セーブ / ロード — WHITE ALBUM 2 Web Port"
+        || await page.locator("html").getAttribute("lang") !== "ja") {
+      throw new Error("backup restore did not immediately localize the document title and language");
+    }
     // Restoring a backup must keep the player on Save / Load, not yank them into the reader.
     if ((await page.locator("#reader").count()) > 0) {
       throw new Error("importing full backup unexpectedly navigated into the reader");
@@ -298,8 +311,9 @@ async function run(url) {
     const restoredPrefs = await page.evaluate(() => ({
       fontSize: localStorage.getItem("wa2web.fontSize"),
       cc: localStorage.getItem("wa2web.cc"),
+      uiLang: localStorage.getItem("wa2web.uiLang"),
     }));
-    if (restoredPrefs.fontSize !== "23" || restoredPrefs.cc !== "0") {
+    if (restoredPrefs.fontSize !== "23" || restoredPrefs.cc !== "0" || restoredPrefs.uiLang !== "ja") {
       throw new Error(`settings were not restored from full backup: ${JSON.stringify(restoredPrefs)}`);
     }
     await slotRow.waitFor({ timeout: STEP_TIMEOUT });
@@ -346,14 +360,19 @@ async function run(url) {
       if (await readLine(page) !== story + "0") throw new Error("incorrect initial translation");
       await page.locator("#stage").click();
       await page.locator("#textbox").getByText(story + "1").waitFor({ timeout: STEP_TIMEOUT });
+      // Let optional pack requests finish before navigating away, so the
+      // diagnostics still catch real failures without racing the next page.
+      await page.waitForLoadState("networkidle");
       await page.goto(url);
       await page.selectOption("#uilang-corner", to);
+      await page.waitForLoadState("networkidle");
       await page.reload();
       const resume = page.locator('[data-m="read"]');
       const chapter = to === "ja" ? "序章" : "Introductory";
       if (!(await resume.innerText()).includes(chapter)) throw new Error("unlocalized Continue label");
       await resume.click();
       if (await readLine(page) !== story + "1") throw new Error("UI change switched story or position");
+      await page.waitForLoadState("networkidle");
     }
     pass("interface language", "Continue retains the default and Japanese stories after reload");
 

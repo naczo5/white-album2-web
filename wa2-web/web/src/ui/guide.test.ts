@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { setUiLang, uiLang } from "./i18n";
 import { newSave } from "../engine/save";
 import { Router } from "../engine/router";
 import type {
@@ -67,6 +68,22 @@ function fakeProfile(endings: string[]): SysProfile {
 }
 
 describe("guide walkthrough layout", () => {
+  it.each([
+    ["ja", "◆ セーブ 1", "自動的に終章が始まります"],
+    ["zh-CN", "◆ 存档 1", "自动进入终章"],
+  ] as const)("localizes the %s walkthrough without changing option text", (lang, marker, note) => {
+    const prev = uiLang();
+    try {
+      setUiLang(lang);
+      const html = render();
+      expect(html).toContain(marker);
+      expect(html).toContain(note);
+      expect(html).toContain("I feel strangely at ease with her.");
+    } finally {
+      setUiLang(prev);
+    }
+  });
+
   it("lists one section per ending in recommended order, ending title on top", () => {
     const html = render();
     const ic = html.indexOf('id="guide-route-ic-end"');

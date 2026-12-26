@@ -21,8 +21,10 @@ describe("sysSkipNote", () => {
     const wrong = sysSkipNote({ ...NONE, wrongSize: [3_000_000] });
     const short = sysSkipNote({ ...NONE, truncated: [0x1000] });
     expect(wrong).toContain("wrong size");
+    expect(wrong).toContain("1 file is not");
     expect(wrong).not.toContain("truncated");
     expect(short).toContain("truncated");
+    expect(short).toContain("1 Sys.sav copy truncated");
     expect(short).not.toContain("wrong size");
     expect(wrong).not.toBe(short);
   });
@@ -177,6 +179,7 @@ describe("formatBackupRestoreMessage", () => {
       { translationChanged: true },
     );
     expect(warnMsg).toContain("browser storage refused: read history");
+    expect(warnMsg).toContain("1 slot,");
     expect(warnMsg).toContain("reload to switch to the restored translation");
   });
 

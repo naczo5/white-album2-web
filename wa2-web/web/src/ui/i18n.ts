@@ -226,7 +226,7 @@ const EN = {
   partNative: "{n} imported PC saves",
   partSettings: "settings",
   importedNative: "Imported {n} native save options; {extra}.",
-  sysImportedNote: "Sys.sav imported: {r} read lines ({n} new), {v} visited scripts, {e} endings, {c} gallery CGs, {m} music tracks, {mv}; reading position unchanged",
+  sysImportedNote: "Sys.sav imported: {r} ({n} new), {v}, {e}, {c}, {m}, {mv}; reading position unchanged",
   storageFullNote: "browser storage is full, so the list could not be persisted",
   jpSavesNote: "{n} Japanese-language saves could not be matched to the English script",
   skippedFiles: "{n} files skipped",
@@ -329,7 +329,8 @@ const EN = {
   sysLost: "browser storage is full, so {list} could not be stored; the import holds for this session only. Free space, then re-import Sys.sav",
   lostProfile: "the profile",
   lostRead: "the imported read lines",
-  nativeMatch: "{c} match",
+  nativeFuzzyMatch: "fuzzy match",
+  nativeChoiceMatch: "choice match",
   nativeOption: "option {a}/{b}",
   and: " and ",
   importedNativePlain: "Imported {n} native save options.",
@@ -394,6 +395,9 @@ const EN = {
 
   // Flowchart node details
   fcSelectNode: "Select a node to see its choices and route evidence.",
+  choicePrompt: "Choose",
+  fcDepth: "depth {n}",
+  fcEnding: "Ending: {id}",
   fcChainsTo: "Chains to",
   fcLinksOut: "Links out",
   fcNoChoices: "No decoded choices or links here.",
@@ -459,6 +463,16 @@ const EN = {
   guidePicked: "picked",
   guideDiffPick: "different pick saved",
   guideNoChoices: "No choices on this route.",
+  guideSave: "Save {n}",
+  guideIntro: "No choices. Play to the end — the Closing Chapter starts automatically.",
+  guideBranch: "Branch at Save 5, then continue with the second ending from there.",
+  guideChiakiNormal: "Clear this once before Chiaki's True End unlocks.",
+  guideChiakiTrue: "Requires the Chiaki Normal End cleared once (the 12/1 pick unlocks).",
+  guideCodaStart: "After this ending the Coda starts automatically.",
+  guideSetsunaCoda: "From the Setsuna Closing End (the Coda starts automatically).",
+  guideSetsunaBranch: "From the Setsuna Closing End. The last two picks are the branch at Save 7.",
+  guideSetsuna: "From the Setsuna Closing End.",
+  guideCheating: "No choices. Unlocked by clearing the Cheating End; open it from Special contents.",
 
   // Movie / reader additions
   playHintNoSkip: "M mutes · C toggles subtitles",
@@ -476,6 +490,12 @@ const EN = {
   specialHiddenNovelAria: "Hidden novel. Activate to reveal.",
   specialHiddenStoryAria: "Hidden special story. Activate to reveal.",
   specialPlayed: "played",
+  specialKazusa: "Kazusa · after her True End",
+  specialSetsuna: "Setsuna · after her True End",
+  specialCheating: "After the Cheating End",
+  specialExtra: "Extra scenario {id}",
+  specialMini: "Mini AfterStory",
+  specialEpisode: "Extra Episode",
   specialMoreHeading: "More extra scenarios",
 
   // Settings: Master volume, movie quality, PWA & offline, touch
@@ -546,6 +566,33 @@ export function placeholdersOf(key: UiKey): string[] {
 }
 
 type Dict = Record<UiKey, string>;
+
+// Single-count English messages use the regular entry for zero and many.
+// Compose summaries from independently localized counts (see sysImportedNote).
+const EN_ONE: Partial<Dict> = {
+  warnDataIncomplete: "Data incomplete: {n} script failed to load, usually a stale cache. Hard-refresh with Ctrl+Shift+R. Missing: {list}.",
+  sumRead: "{n} read line",
+  sumPc: "{n} PC import",
+  corruptEntry: "{n} corrupt entry",
+  partSlots: "{n} slot",
+  partRead: "{n} read line",
+  partNative: "{n} imported PC save",
+  importedNative: "Imported {n} native save option; {extra}.",
+  importedNativePlain: "Imported {n} native save option.",
+  jpSavesNote: "{n} Japanese-language save could not be matched to the English script",
+  skippedFiles: "{n} file skipped",
+  profileStatRead: "{n} read line",
+  profileStatVisited: "{n} visited script",
+  profileStatEndings: "{n} ending",
+  profileStatGalleryN: "gallery {n} CG",
+  profileStatMusic: "{n} music track",
+  profileStatMovies: "{n} movie",
+  sysSkipWrongSize: "{n} file is not a {bytes}-byte Sys.sav (wrong size); skipped",
+  sysSkipTruncated: "{n} Sys.sav copy truncated (shorter than {bytes} bytes); nothing imported from it",
+  sysSkipUnreadable: "{n} Sys.sav file could not be decoded",
+  pwaCachedFiles: "{n} story file cached",
+  pwaCacheDone: "Cached {n} story file for offline reading.",
+};
 
 const JA: Dict = {
   back: "← 戻る",
@@ -726,7 +773,7 @@ const JA: Dict = {
   partNative: "取り込んだ PC セーブ {n} 件",
   partSettings: "設定",
   importedNative: "PC セーブの選択肢 {n} 件を取り込みました。{extra}。",
-  sysImportedNote: "Sys.sav を取り込みました: 既読 {r} 行（新規 {n} 行）、到達済みスクリプト {v}、エンディング {e}、ギャラリーCG {c}、楽曲 {m}、{mv}。閲覧位置は変更されません",
+  sysImportedNote: "Sys.sav を取り込みました: {r}（新規 {n} 行）、{v}、{e}、{c}、{m}、{mv}。閲覧位置は変更されません",
   storageFullNote: "ブラウザストレージが満杯のため、一覧を永続化できませんでした",
   jpSavesNote: "日本語テキストのセーブ {n} 件を英語スクリプトに一致させられませんでした",
   skippedFiles: "{n} 件のファイルをスキップ",
@@ -823,7 +870,8 @@ const JA: Dict = {
   sysLost: "ブラウザストレージが満杯のため {list} を保存できませんでした。今回のセッションでのみ有効です。空き容量を確保して Sys.sav を再取り込みしてください",
   lostProfile: "プロファイル",
   lostRead: "取り込んだ既読行",
-  nativeMatch: "{c} 一致",
+  nativeFuzzyMatch: "あいまい一致",
+  nativeChoiceMatch: "選択肢で一致",
   nativeOption: "候補 {a}/{b}",
   and: " と ",
   importedNativePlain: "PC セーブの選択肢 {n} 件を取り込みました。",
@@ -885,6 +933,9 @@ const JA: Dict = {
 
   // Flowchart node details
   fcSelectNode: "ノードを選ぶと、選択肢とルートの根拠が表示されます。",
+  choicePrompt: "選択",
+  fcDepth: "深度 {n}",
+  fcEnding: "エンディング：{id}",
   fcChainsTo: "つながる先",
   fcLinksOut: "リンク出力",
   fcNoChoices: "ここには解析済みの選択肢もリンクもありません。",
@@ -947,6 +998,16 @@ const JA: Dict = {
   guidePicked: "選択済み",
   guideDiffPick: "別の選択を保存済み",
   guideNoChoices: "このルートに選択肢はありません。",
+  guideSave: "セーブ {n}",
+  guideIntro: "選択肢はありません。最後まで読むと自動的に終章が始まります。",
+  guideBranch: "セーブ 5 で分岐します。そこからもう一つのエンディングに進めます。",
+  guideChiakiNormal: "このエンディングを一度クリアすると、千晶のトゥルーエンドが解放されます。",
+  guideChiakiTrue: "千晶のノーマルエンドを一度クリアすると、12月1日の選択肢が解放されます。",
+  guideCodaStart: "このエンディングの後、自動的にコーダが始まります。",
+  guideSetsunaCoda: "終章の雪菜エンドから進みます。コーダは自動的に始まります。",
+  guideSetsunaBranch: "終章の雪菜エンドから進みます。最後の二つの選択肢はセーブ 7 からの分岐です。",
+  guideSetsuna: "終章の雪菜エンドから進みます。",
+  guideCheating: "選択肢はありません。浮気エンドをクリアすると、「スペシャル」から開けます。",
 
   playHintNoSkip: "M ミュート · C 字幕切替",
   hudSkip: "スキップ",
@@ -962,6 +1023,12 @@ const JA: Dict = {
   specialHiddenNovelAria: "非表示の小説です。操作して表示します。",
   specialHiddenStoryAria: "非表示の追加ストーリーです。操作して表示します。",
   specialPlayed: "プレイ済み",
+  specialKazusa: "かずさのトゥルーエンド後",
+  specialSetsuna: "雪菜のトゥルーエンド後",
+  specialCheating: "浮気エンド後",
+  specialExtra: "追加シナリオ {id}",
+  specialMini: "ミニアフターストーリー",
+  specialEpisode: "エクストラエピソード",
   specialMoreHeading: "その他の追加シナリオ",
 
   settingsMasterVol: "マスター音量",
@@ -1200,7 +1267,7 @@ const ZH_CN: Dict = {
   partNative: "导入的 PC 存档 {n} 项",
   partSettings: "设置",
   importedNative: "已导入 {n} 项 PC 存档候选。{extra}。",
-  sysImportedNote: "Sys.sav 已导入：已读 {r} 行（新增 {n} 行）、已到达剧情 {v} 个、结局 {e} 个、鉴赏 CG {c} 张、乐曲 {m} 首、{mv}；阅读位置不变",
+  sysImportedNote: "Sys.sav 已导入：{r}（新增 {n} 行）、{v}、{e}、{c}、{m}、{mv}；阅读位置不变",
   storageFullNote: "浏览器存储已满，无法持久保存该列表",
   jpSavesNote: "{n} 个日文存档无法匹配到英文脚本",
   skippedFiles: "跳过 {n} 个文件",
@@ -1297,7 +1364,8 @@ const ZH_CN: Dict = {
   sysLost: "浏览器存储已满，{list} 未能保存；导入仅本次会话有效。请清理空间后重新导入 Sys.sav",
   lostProfile: "档案",
   lostRead: "导入的已读行",
-  nativeMatch: "{c} 匹配",
+  nativeFuzzyMatch: "模糊匹配",
+  nativeChoiceMatch: "选项匹配",
   nativeOption: "候选 {a}/{b}",
   and: " 和 ",
   importedNativePlain: "已导入 {n} 项 PC 存档候选。",
@@ -1359,6 +1427,9 @@ const ZH_CN: Dict = {
 
   // Flowchart node details
   fcSelectNode: "选择一个节点以查看其选项与路线依据。",
+  choicePrompt: "选择",
+  fcDepth: "深度 {n}",
+  fcEnding: "结局：{id}",
   fcChainsTo: "连接至",
   fcLinksOut: "输出链接",
   fcNoChoices: "此处没有已解析的选项或链接。",
@@ -1421,6 +1492,16 @@ const ZH_CN: Dict = {
   guidePicked: "已选",
   guideDiffPick: "已保存其他选择",
   guideNoChoices: "此路线没有选项。",
+  guideSave: "存档 {n}",
+  guideIntro: "没有选项。读完后会自动进入终章。",
+  guideBranch: "在存档 5 处分支。从这里可以继续走向另一个结局。",
+  guideChiakiNormal: "通关此结局一次后，即可解锁千晶的真结局。",
+  guideChiakiTrue: "需先通关一次千晶的普通结局，才能解锁 12 月 1 日的选项。",
+  guideCodaStart: "此结局结束后会自动进入尾声。",
+  guideSetsunaCoda: "从终章的雪菜结局继续，随后会自动进入尾声。",
+  guideSetsunaBranch: "从终章的雪菜结局继续。最后两个选项对应存档 7 处的分支。",
+  guideSetsuna: "从终章的雪菜结局继续。",
+  guideCheating: "没有选项。通关出轨结局后，可从“特典内容”中打开。",
 
   playHintNoSkip: "M 静音 · C 切换字幕",
   hudSkip: "快进",
@@ -1436,6 +1517,12 @@ const ZH_CN: Dict = {
   specialHiddenNovelAria: "已隐藏的小说。点击显示。",
   specialHiddenStoryAria: "已隐藏的特典故事。点击显示。",
   specialPlayed: "已游玩",
+  specialKazusa: "和纱真结局之后",
+  specialSetsuna: "雪菜真结局之后",
+  specialCheating: "出轨结局之后",
+  specialExtra: "额外剧情 {id}",
+  specialMini: "迷你后日谈",
+  specialEpisode: "额外篇章",
   specialMoreHeading: "更多附加剧情",
 
   settingsMasterVol: "主音量",
@@ -1518,7 +1605,8 @@ function interpolate(template: string, params?: I18nParams): string {
 
 /** Direct (lang-explicit) lookup. Prefer the bound `t` in render paths. */
 export function tr(lang: UiLang, key: UiKey, params?: I18nParams): string {
-  return interpolate(DICT[lang][key], params);
+  const one = lang === "en" && (params?.n === 1 || params?.n === "1");
+  return interpolate(one ? EN_ONE[key] ?? EN[key] : DICT[lang][key], params);
 }
 
 let currentLang: UiLang = "en";
@@ -1534,5 +1622,5 @@ export function uiLang(): UiLang {
 
 /** Localized UI string in the current language, with `{name}` interpolation. */
 export function t(key: UiKey, params?: I18nParams): string {
-  return interpolate(DICT[currentLang][key], params);
+  return tr(currentLang, key, params);
 }
