@@ -39,6 +39,11 @@ Emits scripts IR, flow/links, `bgm.json`, `bnr.json`, `voicemap.json`,
 Hand sources (`wa2-web/data/flow.json`, `endings.json`, `terminals.json`,
 `sprites.json`) are copied through — edit those, never the build output.
 
+Add `--jp` for original Japanese with English fallback for missing extras.
+With `--jp-special SPECIAL_SCRIPT_PAK` the Japanese archives must cover the
+base index. Validate the staged script list and verified movie flags before
+publishing `data/translations/jp/` and then `data/translations/index.json`.
+
 ## Triage order for "X doesn't show/play"
 
 1. `web/public/` staleness (rebuild + hard refresh).

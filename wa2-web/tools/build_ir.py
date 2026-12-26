@@ -872,6 +872,10 @@ def main() -> None:
                                     speaker_map=spk_map,
                                     en_bnr=en_bnrs.get(script),
                                     en_splits=en_splits)
+        # A JP-only script bypasses the hybrid pass. Its movie tokens refer
+        # directly to the matching JP bytecode, including shared unlock flags.
+        if en_txt is None and any(e["t"] == "movie" for e in ir["events"]):
+            annotate_movie_flags(ir["events"], pak_entry(jp_data, script + ".bnr"))
         ir["script"] = script
         tot_man += stats["manuscript"]
         tot_fb += stats["fallback"]

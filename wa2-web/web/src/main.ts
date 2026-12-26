@@ -117,15 +117,13 @@ const settings: Settings = {
 
 function changeUiLang(lang: UiLang): void {
   const storage = getBrowserStorage();
-  // If the player already started reading under an auto-selected
-  // non-default translation (e.g. JP) without confirming it in Settings or
-  // the chooser, pin that script language before persisting the new menu
-  // language so the next reload does not silently flip their story to the
-  // pack default.
+  // Keep the story language of an existing run, including the pack default.
+  // Otherwise the next boot could auto-select JP solely from the new UI.
   if (
+    !data.demo &&
     !settings.translation &&
     !translationPicked &&
-    overlayTranslationId(translations, activeTranslation) !== "" &&
+    activeTranslation &&
     readAutosave(storage) !== null
   ) {
     settings.translation = activeTranslation;

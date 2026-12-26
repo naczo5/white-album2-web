@@ -1,14 +1,14 @@
-"""Alternative-translation build tests (synthetic data only).
+"""Alternative-translation build tests.
 
 Covers the manuscript-less tail-fragment rejoin (pure fold + anchor
 scanning), the `--alt` spec parser, and the per-translation flow
-derivation (base routing, alt option text/goto). A single optional
-corpus test runs against the user's own TodokanaiTL paks when
-`WA2_TD_EN_PAK` + `WA2_GAME` are set (skipped otherwise).
+derivation (base routing, alt option text/goto). Optional corpus tests use
+`WA2_SCRIPT_PAK` for JP movies and `WA2_TD_EN_PAK` + `WA2_GAME` for TodokanaiTL.
 """
 
 import json
 import os
+import struct
 import sys
 
 import pytest
@@ -310,32 +310,61 @@ class TestJpBuildOptions:
         with pytest.raises(SystemExit, match="requires a path"):
             B.main()
 
-    def test_jp_backfills_missing_special_scripts_from_base_ir(self, tmp_path, monkeypatch):
-        out = tmp_path / "out"
-        base_ir = out / "ir"
-        alt_ir = out / "ir_jp"
-        data_dir = out / "data"
-        base_ir.mkdir(parents=True)
-        alt_ir.mkdir(parents=True)
-        data_dir.mkdir(parents=True)
+    def test_jp_rebuild_checks_fresh_index_and_preserves_previous_pack(self, tmp_path):
+        def pak(path, files):
+            blob = bytearray(struct.pack("<4sIII", b"KCAP", 0, 0, len(files)))
+            offset = 16 + 44 * len(files)
+            for name, payload in files.items():
+                blob.extend(struct.pack("<I24sIIII", 0, name.encode(), 0, 0, offset, len(payload)))
+                offset += len(payload)
+            path.write_bytes(blob + b"".join(files.values()))
+            return str(path)
 
-        (base_ir / "index.json").write_text(json.dumps(["1001", "6001"]), encoding="utf-8")
-        (base_ir / "1001.json").write_text(json.dumps({"script": "1001", "events": []}), encoding="utf-8")
-        (base_ir / "6001.json").write_text(json.dumps({"script": "6001", "events": []}), encoding="utf-8")
-        (data_dir / "flow.json").write_text(json.dumps({"version": 1, "nodes": []}), encoding="utf-8")
+        movie = {"t": "movie", "tok": 0, "id": "mv14", "movieFlag": 213, "movieFlagConf": "high"}
+        bnr = bytes(28) + struct.pack("<9I", 5, 3, 213, 3, 0, 4, 193, 6, 30)
+        main = pak(tmp_path / "main.pak", {"1001.txt": b"mv14", "1001.bnr": bnr})
+        special = tmp_path / "special.pak"
+        base, data = tmp_path / "ir", tmp_path / "data"
+        base.mkdir()
+        data.mkdir()
+        (data / "flow.json").write_text(json.dumps({"nodes": []}))
+        (base / "index.json").write_text(json.dumps(["1001", "6001"]))
+        (base / "1001.json").write_text(json.dumps({"script": "1001", "events": [movie]}))
+        (base / "6001.json").write_text(json.dumps({
+            "script": "6001", "events": [{"t": "narrate", "tok": 0, "text": "Fallback."}],
+        }))
+        scripts = data / "translations" / "jp" / "scripts"
+        B.build_translation("jp", [], main, str(tmp_path), str(data))
+        assert json.loads((scripts / "index.json").read_text()) == ["1001", "6001"]
+        assert (scripts / "6001.json").read_bytes() == (base / "6001.json").read_bytes()
+        assert json.loads((scripts / "1001.json").read_text())["events"] == [movie]
 
-        def fake_run(cmd, check=False):
-            if "build_ir.py" in cmd[1]:
-                # Simulate build_ir emitting only the main script (no special script).
-                (alt_ir / "index.json").write_text(json.dumps(["1001"]), encoding="utf-8")
-                (alt_ir / "1001.json").write_text(json.dumps({"script": "1001", "events": []}), encoding="utf-8")
-            return type("R", (), {"returncode": 0})()
+        # A supplied pack must provide its own special scripts. A stale
+        # backfill from the previous invocation must never satisfy the gate.
+        pak(special, {"notes.bin": b"x"})
+        with pytest.raises(SystemExit, match="missing.*6001"):
+            B.build_translation("jp", [str(special)], main, str(tmp_path), str(data))
+        assert json.loads((scripts / "index.json").read_text()) == ["1001", "6001"]
+        assert (scripts / "6001.json").read_bytes() == (base / "6001.json").read_bytes()
 
-        monkeypatch.setattr(B.subprocess, "run", fake_run)
-        B.build_translation("jp", [], "script.pak", str(out), str(data_dir))
-        copied_idx = json.loads((data_dir / "translations" / "jp" / "scripts" / "index.json").read_text())
-        assert copied_idx == ["1001", "6001"]
-        assert (data_dir / "translations" / "jp" / "scripts" / "6001.json").is_file()
+        pak(special, {"6001.txt": "テスト。".encode("cp932")})
+        B.build_translation("jp", [str(special)], main, str(tmp_path), str(data))
+        special_ir = json.loads((scripts / "6001.json").read_text(encoding="utf-8"))
+        assert special_ir["events"][0]["text"] == "テスト。"
+
+
+@pytest.mark.skipif(not os.environ.get("WA2_SCRIPT_PAK"), reason="set WA2_SCRIPT_PAK")
+def test_jp_movie_flags_from_native_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["build_ir.py", os.environ["WA2_SCRIPT_PAK"], "", str(tmp_path)])
+    IR.main()
+    movies = [
+        e for sid in json.loads((tmp_path / "index.json").read_text())
+        for e in json.loads((tmp_path / f"{sid}.json").read_text(encoding="utf-8"))["events"]
+        if e["t"] == "movie"
+    ]
+    assert len(movies) == 15
+    assert all(e.get("movieFlagConf") == "high" and e["movieFlag"] >= 200 for e in movies)
+    assert {e["id"] for e in movies if e["movieFlag"] == 213} == {"mv12", "mv13", "mv14"}
 
 
 TD_EN = os.environ.get("WA2_TD_EN_PAK")

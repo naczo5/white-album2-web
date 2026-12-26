@@ -1,6 +1,7 @@
 // Flowchart graph builder: pure layout (tsukiweb-style chart), test-pinned.
 
 import { describe, expect, it } from "vitest";
+import { setUiLang, uiLang } from "./i18n";
 import { buildChartGraph, calSceneDate, chartVisited, firstSceneImage, NODE_H, NODE_W, optionSeen, resolveInheritedArt, sceneImageCues, sceneLabel } from "./flowchart";
 import { guideEndings, guideOptionSeen } from "./guide";
 import { buildSpine } from "../engine/router";
@@ -254,6 +255,23 @@ describe("scene thumbnails", () => {
 });
 
 describe("CFG flowchart graph and sceneLabel", () => {
+  it("relocalizes chapter labels without revealing hidden scene dates", () => {
+    const previous = uiLang();
+    try {
+      setUiLang("ja");
+      expect(sceneLabel("1001", null, { visited: true })).toBe("序章");
+      expect(sceneLabel("2019", null)).toBe("終章 · ???");
+      expect(sceneLabel("3001", null, { visited: true })).toBe("コーダ");
+      setUiLang("zh-CN");
+      expect(sceneLabel("2019", null)).toBe("终章 · ???");
+      expect(sceneLabel("6001", null, { visited: true })).toBe("特典");
+      expect(sceneLabel("demo-1", null)).toBe("演示");
+      expect(sceneLabel("2019", null, { dev: true })).toBe("2019");
+    } finally {
+      setUiLang(previous);
+    }
+  });
+
   it("builds edges from CFG sload/scall + terminals and omits spine.next edges", () => {
     const scripts = ["1001", "1002", "1003", "1004"];
     const spine = buildSpine(scripts);

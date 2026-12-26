@@ -69,6 +69,17 @@ clip — and the printed-flow `annotate` notes stay worded for the default
 translation. Delete `data/translations/` from the pack to ship a
 single-translation build again (the chooser hides itself).
 
+### Original Japanese
+
+Add `--jp` to a build with `--game` to offer Japanese alongside the English
+translations. The main Japanese archive supplies 182 scenarios. The build
+copies the other 39 from the English base and prints a warning.
+
+Use `--jp-special /path/to/special_script.pak` for Japanese Special Contents.
+This option implies `--jp` and requires the combined script list to match the
+base. The builder checks fresh output before replacing an existing translation.
+If the check fails, verify that the special archive covers the reported IDs.
+
 ## 2. Images / audio / movies (optional, text-first without)
 
 **Disc images (ISO):** the tools never run or install the game — they

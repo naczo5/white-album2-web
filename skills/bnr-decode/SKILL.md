@@ -31,7 +31,7 @@ when `script.pak` is absent.
 | `(4,176/177/180/185/188/191)` | BMP load, `LoadBmpAnime` (`INAS` `.ani`), release, alpha, move, zoom2 (`0..100` pivot); `independent` BMPs mount outside `.stage` | `decode_bnr.py` + `bmp.ts` |
 | `(4,210..214)` | dynamic 60 Hz BG camera `S` pan, `Z` zoom+pivot, `R` rotate+pivot, `WSZ` wait, `StopSZR` pause/stop | `decode_bnr.py` + `scene-vfx.ts` |
 | `(4,194)` / `(4,236)` / `(4,135)` / `(4,136)` / `(4,233)` / `(4,234)` | `Wait`, `Wait2`, `K` waitKey, `SetDemoMode`, `NB`/`NBR` novel hide/show fades | `decode_bnr.py` + `transition.ts` |
-| `(4,193)` `[stem,progressFlag]` | `SetMovie` + first-watch unlock flag (`200..224`) + anchor boundary | `bnr_anchor.py` + `build_ir.py` |
+| `(4,193)` `[stem,progressFlag]` | `SetMovie` + first-watch unlock flag (`200..224`) + anchor boundary. JP-only scripts use their native BNR tokens (15/15 movies). | `bnr_anchor.py` + `build_ir.py` |
 | `(4,208)` / `(4,209)` | choice-present / choice-commit | `check_bnr_choices.py` |
 | `(4,137)` | `VI` voice-chapter selector (2 args — NOT script load/jump!) | reference |
 

@@ -921,3 +921,9 @@ attaches a flag only when a literal command references the exact movie token,
 and leaves ambiguous or missing matches undecoded. In the cached main/special
 corpus, 15 movie events have exact matching high-confidence flags; `mv12`, `mv13`, and `mv14` all use flag 213,
 so the flag must not be inferred from the movie stem.
+
+For JP-only scenarios, `build_ir.py` matches the parsed movie tokens directly
+against the same script's Japanese `.bnr`. The Japanese archive resolves
+15 of 15 movie events with high confidence. Hybrid scripts continue to use
+the overlay bytecode and verified split anchors. With `--ref`, the translation
+gate rejects changes to a verified movie ID, flag or confidence at that event.

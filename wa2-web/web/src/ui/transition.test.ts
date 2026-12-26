@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BgmData, BnrData, BnrRec, CfgData, SaveData, Scenario } from "../engine/types";
@@ -8,6 +8,7 @@ import { newSave, readQuicksave, writeQuicksave } from "../engine/save";
 
 const openedMovies: {
   id: string;
+  canSkip: boolean;
   url: string | null;
   subtitleUrl: string | null;
   volume: number;
@@ -15,12 +16,13 @@ const openedMovies: {
 }[] = [];
 let mockMovieActive = false;
 
-vi.mock("./movie", () => ({
+vi.mock("./movie", async (importOriginal) => ({
   moviePlaying: () => mockMovieActive,
-  movieCanSkip: () => true,
+  movieCanSkip: (await importOriginal<typeof import("./movie")>()).movieCanSkip,
   preloadMovieAhead: () => undefined,
   openMovie: (_reader: HTMLElement, opts: {
     id: string;
+    canSkip: boolean;
     url: string | null;
     subtitleUrl: string | null;
     volume: number;
@@ -30,6 +32,7 @@ vi.mock("./movie", () => ({
     opts.hooks.onOpen?.();
     openedMovies.push({
       id: opts.id,
+      canSkip: opts.canSkip,
       url: opts.url,
       subtitleUrl: opts.subtitleUrl,
       volume: opts.volume,
@@ -1730,6 +1733,34 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     expect(box.innerHTML).toContain("After async bg");
   });
 
+  it.runIf(corpus && existsSync(join(corpus, "translations/jp/scripts/index.json")))(
+    "gates the JP opening on first watch and records its native flag only on completion",
+    async () => {
+      const sc = readCorpus<Scenario>("translations/jp/scripts/1001.json");
+      const env = await setupReaderEnv({
+        scenarios: [sc],
+        bnr: {},
+        manifest: { movies: { mv010: "movie/mv010.mp4" } },
+      });
+      activeCleanup = env.cleanup;
+      const seen = new Set<number>();
+      env.hooks.movieSeen = flag => seen.has(flag);
+      env.hooks.onMovieComplete = flag => seen.add(flag);
+      env.render();
+      expect(openedMovies[0]).toMatchObject({ id: "mv01", canSkip: false });
+      openedMovies[0]!.finish(false);
+      expect(seen.size).toBe(0);
+      env.save.position = { script: "1001", event: 0 };
+      env.render();
+      expect(openedMovies[1]?.canSkip).toBe(false);
+      openedMovies[1]!.finish(true);
+      expect([...seen]).toEqual([201]);
+      env.save.position = { script: "1001", event: 0 };
+      env.render();
+      expect(openedMovies[2]?.canSkip).toBe(true);
+    },
+  );
+
   it("runs post-movie Wait(240) between consecutive movies (1013 mv08 -> mv09)", async () => {
     const env = await setupReaderEnv({
       scenarios: [{
@@ -1759,6 +1790,7 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     stepForward(env.hooks);
     // mv08 opens immediately with zero wait before it.
     expect(openedMovies.map((m) => m.id)).toEqual(["mv08"]);
+    expect(openedMovies[0]?.canSkip).toBe(true); // Legacy pack without flags.
 
     // mv08 finishes -> advances to ev 2 (mv09), which MUST run the 4000ms wait first!
     openedMovies[0]!.finish(true);

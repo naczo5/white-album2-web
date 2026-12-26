@@ -1,13 +1,12 @@
 """General translation-integrity and completeness gate for built scenario IR.
 
-Catches build/overlay/encoding defects across ANY non-JP translation build
-(default MAO, `--alt` patches like TodokanaiTL, or future translations)
-without hardcoding specific script IDs or patch names:
+Catches build, overlay and encoding defects across translations. Japanese
+builds run the structural and encoding checks and skip checks 4–6.
 
   1. Mojibake (`U+FFFD` replacement characters) in any text/speaker/choice.
   2. Spine / display drift warnings in scenario IR.
   3. Structural parity vs a reference IR (event count, `t`, `tok`, choice
-     `(n, goto)` routing, and silent empty-text drops).
+     `(n, goto)` routing, verified movie flags, and silent empty-text drops).
   4. Mid-scene untranslated JP runs (`>= 2` contiguous JP display lines) or
      untranslated main-story (`1xxx`-`3xxx`) scripts.
   5. Untranslated CJK choice option labels in IR or `flow.json`.
@@ -139,6 +138,9 @@ def check_translation(
                             f"{sid}[{i}]: structural spine mismatch ({t}@{ev.get('tok')} "
                             f"vs ref {rt}@{rev.get('tok')})"
                         )
+                elif t == "movie" and rev.get("movieFlagConf") == "high":
+                    if any(ev.get(k) != rev.get(k) for k in ("id", "movieFlag", "movieFlagConf")):
+                        errors.append(f"{sid}[{i}]: movie progress drift vs ref")
                 elif t == "choice":
                     cur_r = [(o.get("n"), o.get("goto")) for o in ev.get("options") or []]
                     ref_r = [(o.get("n"), o.get("goto")) for o in rev.get("options") or []]

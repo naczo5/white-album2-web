@@ -57,6 +57,8 @@ const EN = {
   // Chapters
   chIntro: "Introductory chapter",
   chClosing: "Closing chapter",
+  chIntroShort: "Introductory",
+  chClosingShort: "Closing",
   chCoda: "Coda",
   chSpecial: "Special",
   chDemo: "Demo",
@@ -564,6 +566,8 @@ const JA: Dict = {
 
   chIntro: "序章",
   chClosing: "終章",
+  chIntroShort: "序章",
+  chClosingShort: "終章",
   chCoda: "コーダ",
   chSpecial: "スペシャル",
   chDemo: "デモ",
@@ -1036,6 +1040,8 @@ const ZH_CN: Dict = {
 
   chIntro: "序章",
   chClosing: "终章",
+  chIntroShort: "序章",
+  chClosingShort: "终章",
   chCoda: "尾声",
   chSpecial: "特典",
   chDemo: "演示",

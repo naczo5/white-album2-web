@@ -3,8 +3,8 @@
 //
 // Boots the Vite dev server on a free port (or uses WA2_SMOKE_URL), launches
 // the locally cached Chromium through playwright-core, blocks `data/**` so
-// the built-in asset-free demo is always used, then exercises the title,
-// reader, save and load paths. Exits nonzero on the first failure.
+// the built-in asset-free demo is used for title, reader, save and load.
+// A synthetic bilingual pack covers UI language changes across reloads.
 //
 //   npm run smoke
 //   WA2_SMOKE_URL=http://127.0.0.1:5173 npm run smoke
@@ -226,7 +226,7 @@ async function run(url) {
       await page.getByRole("tab", { name: tab }).click();
       await page.locator("#extras-panel").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
     }
-    await page.getByRole("button", { name: /Back/ }).click();
+    await page.locator("[data-screen-return]").click();
     await page.locator(".title-logo h1").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
     pass("extras screen", "CG / Music / Scenes tabs render");
 
@@ -315,6 +315,47 @@ async function run(url) {
       throw new Error(`loaded line differs\n  saved:    ${savedLine}\n  restored: ${restored}`);
     }
     pass("load slot", restored);
+
+    // Simulate an existing run without a translation preference. A UI
+    // change must keep both the story language and the saved event.
+    const files = new Map([
+      ["translations/index.json", { version: 1, translations: [{ id: "mao" }, { id: "jp" }] }],
+    ]);
+    for (const id of ["mao", "jp"]) {
+      const prefix = id === "mao" ? "" : "translations/jp/";
+      files.set(prefix + "scripts/index.json", ["1001"]);
+      files.set(prefix + "flow.json", { version: 1, nodes: [] });
+      files.set(prefix + "scripts/1001.json", {
+        script: "1001", tokens: 2, warnings: [],
+        events: [0, 1].map(n => ({ t: "narrate", text: id + n })),
+      });
+    }
+    await page.route(isRuntimeData, route => {
+      const file = new URL(route.request().url()).pathname.split("/data/").pop();
+      return files.has(file) ? route.fulfill({ json: files.get(file) }) : route.fallback();
+    });
+    await page.route("**/assets/manifest.json", route => route.fulfill({ status: 404, json: {} }));
+    for (const [from, to, story] of [["en", "ja", "mao"], ["ja", "en", "jp"]]) {
+      await page.evaluate(lang => {
+        localStorage.clear();
+        localStorage.setItem("wa2web.uiLang", lang);
+      }, from);
+      const shortcut = new URL(url);
+      shortcut.searchParams.set("screen", "read");
+      await page.goto(shortcut.href);
+      if (await readLine(page) !== story + "0") throw new Error("incorrect initial translation");
+      await page.locator("#stage").click();
+      await page.locator("#textbox").getByText(story + "1").waitFor({ timeout: STEP_TIMEOUT });
+      await page.goto(url);
+      await page.selectOption("#uilang-corner", to);
+      await page.reload();
+      const resume = page.locator('[data-m="read"]');
+      const chapter = to === "ja" ? "序章" : "Introductory";
+      if (!(await resume.innerText()).includes(chapter)) throw new Error("unlocalized Continue label");
+      await resume.click();
+      if (await readLine(page) !== story + "1") throw new Error("UI change switched story or position");
+    }
+    pass("interface language", "Continue retains the default and Japanese stories after reload");
 
     // --- diagnostics -----------------------------------------------------
     if (pageErrors.length > 0) {

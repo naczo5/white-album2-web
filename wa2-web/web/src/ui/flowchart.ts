@@ -6,7 +6,7 @@
 import { imageUrl } from "../engine/assets";
 import { chapterOfScript, type Spine } from "../engine/router";
 import { displayDate, plainText } from "../engine/text";
-import { t } from "./i18n";
+import { t, type UiKey } from "./i18n";
 import type {
   BnrData, CfgData, CfgOp, FlowData, LinkSite, SaveData, Scenario,
   SysProfile, TerminalsData,
@@ -30,11 +30,11 @@ export const NODE_H = NODE_IMG_H + 31;
 const GAP_X = 46;
 const GAP_Y = 18;
 
-const CHAPTER_SHORT: Record<string, string> = {
-  intro: "Introductory",
-  closing: "Closing",
-  coda: "Coda",
-  special: "Special",
+const CHAPTER_SHORT: Record<string, UiKey> = {
+  intro: "chIntroShort",
+  closing: "chClosingShort",
+  coda: "chCoda",
+  special: "chSpecial",
 };
 
 /** Story-facing scene label for flowchart nodes, save slots, and Continue.
@@ -52,8 +52,8 @@ export function sceneLabel(
   } = {},
 ): string {
   if (opts.dev) return script;
-  if (script.startsWith("demo")) return "Demo";
-  const ch = CHAPTER_SHORT[chapterOfScript(script)] ?? "Special";
+  if (script.startsWith("demo")) return t("chDemo");
+  const ch = t(CHAPTER_SHORT[chapterOfScript(script)] ?? "chSpecial");
   if (!opts.visited && !opts.spoiler) return `${ch} · ???`;
   const rawDate = flow?.nodes.find((n) => n.engine.script === script && n.date)?.date;
   const date = displayDate(rawDate, false) ?? calSceneDate(opts.bnr);

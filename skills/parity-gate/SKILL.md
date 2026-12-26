@@ -13,7 +13,8 @@ stay green:
 cd wa2-web && WA2_EN_PAK=/path/to/en_main.pak python3 -m pytest tests/ -q
 
 # 2. Fresh BYOA build + flow/choice/simulation parity gates
-python3 tools/build.py MAIN_EN_PAK [SPECIAL_EN_PAK] OUT --game GAMEDIR [--mao MAO_SCRIPT_DATA]
+python3 tools/build.py MAIN_EN_PAK [SPECIAL_EN_PAK] OUT --game GAMEDIR [--mao MAO_SCRIPT_DATA] --jp
+python3 tools/check_translation.py OUT/ir_jp --flow OUT/data/translations/jp/flow.json --ref OUT/ir --lang jp
 python3 tools/check_flow.py OUT/ir OUT/data/flow.json                    # 32/32 choices
 python3 tools/check_bnr_choices.py OUT/ir GAMEDIR/script.pak             # 32/32 markers
 python3 tools/simulate.py OUT/ir OUT/data/flow.json OUT/data/links.json data/terminals.json routers
@@ -23,6 +24,7 @@ python3 tools/simulate.py OUT/ir OUT/data/flow.json OUT/data/links.json data/ter
 # 3. TypeScript + Vite shell build + full BYOA Vitest (saves + playthrough + reader)
 cd wa2-web/web && npx tsc --noEmit
 WA2_DATA_DIR=OUT/data WA2_NATIVE_SAVES=/path/to/saves WA2_SYS_SAVES=/path/to/saves npx vitest run
+npm run smoke  # includes switching UI languages with a saved bilingual fixture
 
 # 4. Golden rule: zero game content tracked
 git ls-files | grep -E "public/data|public/assets|\.pak$|\.ogg$"
