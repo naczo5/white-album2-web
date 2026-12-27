@@ -1,5 +1,7 @@
 # white-album2-web
 
+**English** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A fan-made browser engine and asset pipeline for **WHITE ALBUM 2 Extended Edition**.
@@ -29,7 +31,7 @@ Experimental, focused on gameplay and route parity with the PC release:
 
 - Full reader: voices, intro/loop BGM, SE, CGs, sprites, `.AMP` color LUTs, weather/shake/calendar overlays, NovelMode, EroMode voice filter, and optional timed captions.
 - Interactive flowchart with calendar dates, spoiler-hidden mode, and walkthrough guide.
-- Switchable English translations (saves stay compatible across both).
+- Switchable game languages (English translations and optional original Japanese; saves stay compatible across all of them).
 - Native PC save import (`save_XX.sav`, `save_Q.sav`, and `Sys.sav` global unlocks/progress), plus browser slots, quick save/load, and JSON export/import.
 - Extras: CG gallery, music player, and 24-scene replay.
 - Portable static builds via `tools/pack_site.py` (see [PACKAGING.md](wa2-web/docs/PACKAGING.md)).
@@ -38,10 +40,11 @@ Known gaps and test status are tracked in [QA.md](wa2-web/docs/QA.md).
 
 ## Translations
 
-You pick a translation on first launch and can switch anytime in Settings without losing saves:
+You pick a game language on first launch and can switch anytime in Settings without losing saves (independently of the interface language: English / 日本語 / 简体中文):
 
-- [MAO-TLs](https://github.com/MAO-TLs/white-album-2) (AI translation, built via `tools/build.py --mao`)
-- [TodokanaiTL](https://github.com/TodokanaiTL/WA2EnglishPatch) (human translation, built via `tools/build.py --alt`)
+- **Original Japanese** (opt-in: pass `--jp` to `tools/build.py`; Special Contents falls back to English unless a Japanese special pak is given via `--jp-special`)
+- [MAO-TLs](https://github.com/MAO-TLs/white-album-2) (AI English translation, built via `tools/build.py --mao`)
+- [TodokanaiTL](https://github.com/TodokanaiTL/WA2EnglishPatch) (human English translation, built via `tools/build.py --alt`)
 
 See [BYOA.md](wa2-web/docs/BYOA.md) for setup and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full credits.
 

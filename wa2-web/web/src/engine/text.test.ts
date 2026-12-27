@@ -35,6 +35,12 @@ describe("text projection", () => {
     expect(renderText("a<W10>b")).not.toContain("W10");
   });
 
+  it("renders both [R...|...] and <R...|...> ruby tags as <ruby>", () => {
+    expect(renderText("[R空港^ここ]に着いた")).toContain("<ruby>空港<rt>ここ</rt></ruby>");
+    expect(renderText("<R空港|ここ>に着いた")).toContain("<ruby>空港<rt>ここ</rt></ruby>");
+    expect(plainText("<R空港|ここ>に着いた")).toBe("空港に着いた");
+  });
+
   it("breaks \\k pages", () => {
     expect(renderText("a\\kb")).toContain("<br><br>");
     expect(plainText("a\\kb")).toBe("a\n\nb");

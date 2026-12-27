@@ -1,7 +1,8 @@
 // Flowchart graph builder: pure layout (tsukiweb-style chart), test-pinned.
 
 import { describe, expect, it } from "vitest";
-import { buildChartGraph, calSceneDate, chartVisited, firstSceneImage, NODE_H, NODE_W, optionSeen, resolveInheritedArt, sceneImageCues, sceneLabel } from "./flowchart";
+import { setUiLang, uiLang } from "./i18n";
+import { buildChartGraph, calSceneDate, chartVisited, firstSceneImage, NODE_H, NODE_W, optionSeen, resolveInheritedArt, sceneImageCues, sceneLabel, showDetail } from "./flowchart";
 import { guideEndings, guideOptionSeen } from "./guide";
 import { buildSpine } from "../engine/router";
 import type { CfgData, FlowData, LinkSite, SaveData, Scenario, ScenarioEvent, SysProfile, TerminalsData } from "../engine/types";
@@ -15,6 +16,30 @@ describe("buildChartGraph", () => {
   const spine = buildSpine(["1002", "1003", "1004", "2001"]);
   const links = [link("1002", ["1003"]), link("1003", ["1004", "2001"])];
   const terminals: TerminalsData["terminals"] = {};
+
+  it.each([
+    ["ja", "エンディング："],
+    ["zh-CN", "结局："],
+  ] as const)("localizes %s node details and protects unseen endings", (lang, ending) => {
+    const prev = uiLang();
+    const terms = { "1002": { action: "end", ending: "<test>" } } as const;
+    const graph = buildChartGraph(["1002"], spine, [], terms);
+    const box = { querySelector: () => null, classList: { remove() {} } } as unknown as HTMLElement;
+    const hooks = {
+      flow: { version: 1, nodes: [] }, save: {} as SaveData, spine, links: [],
+      terminals: terms, spoiler: false, onBack() {},
+    };
+    try {
+      setUiLang(lang);
+      showDetail(box, "1002", hooks, graph, new Set());
+      expect(box.innerHTML).toContain("深度 0");
+      expect(box.innerHTML).not.toContain(ending);
+      showDetail(box, "1002", hooks, graph, new Set(["1002"]));
+      expect(box.innerHTML).toContain(ending + "&lt;test&gt;");
+    } finally {
+      setUiLang(prev);
+    }
+  });
 
   it("BFS depth columns from the IC root; both branch targets reachable", () => {
     const g = buildChartGraph(["1002", "1003", "1004", "2001"], spine, links, terminals);
@@ -254,6 +279,23 @@ describe("scene thumbnails", () => {
 });
 
 describe("CFG flowchart graph and sceneLabel", () => {
+  it("relocalizes chapter labels without revealing hidden scene dates", () => {
+    const previous = uiLang();
+    try {
+      setUiLang("ja");
+      expect(sceneLabel("1001", null, { visited: true })).toBe("序章");
+      expect(sceneLabel("2019", null)).toBe("終章 · ???");
+      expect(sceneLabel("3001", null, { visited: true })).toBe("コーダ");
+      setUiLang("zh-CN");
+      expect(sceneLabel("2019", null)).toBe("终章 · ???");
+      expect(sceneLabel("6001", null, { visited: true })).toBe("特典");
+      expect(sceneLabel("demo-1", null)).toBe("演示");
+      expect(sceneLabel("2019", null, { dev: true })).toBe("2019");
+    } finally {
+      setUiLang(previous);
+    }
+  });
+
   it("builds edges from CFG sload/scall + terminals and omits spine.next edges", () => {
     const scripts = ["1001", "1002", "1003", "1004"];
     const spine = buildSpine(scripts);

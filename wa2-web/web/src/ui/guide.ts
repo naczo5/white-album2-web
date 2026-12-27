@@ -24,6 +24,7 @@
 import type { FlowData, SaveData, Scenario, SysProfile } from "../engine/types";
 import { displayDate, plainText } from "../engine/text";
 import { optionSeen } from "./flowchart";
+import { t, type UiKey } from "./i18n";
 
 export interface GuideData {
   endings: {
@@ -63,18 +64,18 @@ export interface GuideRoute {
   /** [flow node id, option n] pairs in the order the player meets them. */
   picks: readonly (readonly [string, number])[];
   /** One-line prerequisite note shown under the ending title. */
-  note?: string;
+  noteKey?: UiKey;
 }
 
 /** Suggested save points, by flow node id (shown before that node's pick). */
-export const GUIDE_SAVES: Record<string, string> = {
-  "2003-242": "Save 1",
-  "2009-1618": "Save 2",
-  "2013-198": "Save 3",
-  "2019-1484": "Save 4",
-  "2019-1512": "Save 5",
-  "3003-1006": "Save 6",
-  "3016-822": "Save 7",
+export const GUIDE_SAVES: Record<string, number> = {
+  "2003-242": 1,
+  "2009-1618": 2,
+  "2013-198": 3,
+  "2019-1484": 4,
+  "2019-1512": 5,
+  "3003-1006": 6,
+  "3016-822": 7,
 };
 
 // Shared Closing prefix (12/1 pick through the 12/22 pick), verified to
@@ -89,7 +90,7 @@ const CC_PREFIX: readonly (readonly [string, number])[] = [
 export const GUIDE_ROUTES: GuideRoute[] = [
   {
     ending: "ic-end", picks: [],
-    note: "No choices. Play to the end — the Closing Chapter starts automatically.",
+    noteKey: "guideIntro",
   },
   {
     ending: "cc-koharu",
@@ -98,12 +99,12 @@ export const GUIDE_ROUTES: GuideRoute[] = [
   {
     ending: "cc-normal1",
     picks: [...CC_PREFIX, ["2019-1484", 3], ["2019-1512", 2]],
-    note: "Branch at Save 5, then continue with the second ending from there.",
+    noteKey: "guideBranch",
   },
   {
     ending: "cc-chiaki-normal",
     picks: [...CC_PREFIX, ["2019-1484", 1]],
-    note: "Clear this once before Chiaki's True End unlocks.",
+    noteKey: "guideChiakiNormal",
   },
   {
     ending: "cc-mari",
@@ -122,7 +123,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["2014-271", 1], ["2015-351", 2], ["2016-467", 2], ["2017-239", 1],
       ["2018-548", 1], ["2019-1484", 1],
     ],
-    note: "Requires the Chiaki Normal End cleared once (the 12/1 pick unlocks).",
+    noteKey: "guideChiakiTrue",
   },
   {
     ending: "cc-setsuna",
@@ -132,7 +133,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["2014-271", 2], ["2015-351", 1], ["2016-467", 1], ["2017-239", 1],
       ["2018-548", 1], ["2019-1484", 3], ["2019-1512", 2], ["2024-84", 2],
     ],
-    note: "After this ending the Coda starts automatically.",
+    noteKey: "guideCodaStart",
   },
   {
     ending: "coda-normal",
@@ -141,7 +142,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["3012-605", 2], ["3012-950", 1], ["3013-747", 2], ["3013-801", 2],
       ["3016-822", 2], ["3016-859", 1],
     ],
-    note: "From the Setsuna Closing End (the Coda starts automatically).",
+    noteKey: "guideSetsunaCoda",
   },
   {
     ending: "coda-cheating",
@@ -151,7 +152,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["3013-747", 2], ["3013-801", 1], ["3013-1843", 2], ["3014-376", 1],
       ["3016-822", 1], ["3904-386", 1],
     ],
-    note: "From the Setsuna Closing End. The last two picks are the branch at Save 7.",
+    noteKey: "guideSetsunaBranch",
   },
   {
     ending: "coda-kazusa-true",
@@ -161,7 +162,7 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["3013-747", 2], ["3013-801", 1], ["3013-1843", 2], ["3014-376", 1],
       ["3016-822", 2], ["3016-859", 2],
     ],
-    note: "From the Setsuna Closing End.",
+    noteKey: "guideSetsuna",
   },
   {
     ending: "coda-setsuna-true",
@@ -170,11 +171,11 @@ export const GUIDE_ROUTES: GuideRoute[] = [
       ["3012-605", 1], ["3012-950", 2], ["3013-747", 1], ["3013-1843", 1],
       ["3014-376", 2], ["3016-822", 2], ["3016-859", 1],
     ],
-    note: "From the Setsuna Closing End.",
+    noteKey: "guideSetsuna",
   },
   {
     ending: "extra-fugutaiten", picks: [],
-    note: "No choices. Unlocked by clearing the Cheating End; open it from Special contents.",
+    noteKey: "guideCheating",
   },
 ];
 
@@ -246,18 +247,15 @@ export function renderGuide(
   }
   for (const e of byId.values()) ordered.push(e);
 
-  let html = `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>← Back</button></div><header class="screen-head"><div><h2>Guide</h2>
-    <p class="screen-sub">Follow the choices in order, top to bottom, for the
-    ending you want. Dates match the in-game calendar and ◆ marks a
-    suggested save point. Option wording follows the translation you
-    loaded, and rows you have already picked are marked.</p></div></header>`;
+  let html = `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>${escapeHtml(t("back"))}</button></div><header class="screen-head"><div><h2>${escapeHtml(t("menuGuide"))}</h2>
+    <p class="screen-sub">${escapeHtml(t("guideWalkthroughSub"))}</p></div></header>`;
 
   // Nav links are built from the sections actually rendered below, so the
   // links can never point at a missing anchor (no #guide-order dead link
   // when there is no recommended order, and no empty nav at all when the
   // guide data has no endings).
   if (ordered.length > 0) {
-    html += `<nav class="guide-nav" aria-label="Guide endings">`
+    html += `<nav class="guide-nav" aria-label="${escapeAttr(t("guideNavAria"))}">`
       + ordered.map((e) => `<a href="#guide-route-${escapeHtml(e.id)}">${escapeHtml(e.name)}</a>`).join("")
       + `</nav>`;
   }
@@ -266,35 +264,35 @@ export function renderGuide(
     const got = gotEndings.has(e.id);
     const badgeCls = e.status === "EXPERT_SOURCED" ? "ok" : "warn";
     const badgeTitle = e.status === "EXPERT_SOURCED"
-      ? "Sourced from walkthrough consensus + engine text"
-      : "Needs in-game verification before trusting";
+      ? t("guideConsensus")
+      : t("guideNeedsVerify");
     html += `<section class="guide-route" id="guide-route-${escapeHtml(e.id)}">`;
-    html += `<h3>${escapeHtml(e.name)}${got ? ' <span class="badge ok">seen</span>' : ""} `
-      + `<span class="badge ${badgeCls}" title="${badgeTitle}">${e.status === "EXPERT_SOURCED" ? "sourced" : "unverified"}</span></h3>`;
+    html += `<h3>${escapeHtml(e.name)}${got ? ` <span class="badge ok">${escapeHtml(t("guideSeen"))}</span>` : ""} `
+      + `<span class="badge ${badgeCls}" title="${escapeAttr(badgeTitle)}">${escapeHtml(e.status === "EXPERT_SOURCED" ? t("guideSourced") : t("guideUnverified"))}</span></h3>`;
     const route = ROUTE_BY_ENDING.get(e.id);
     const rows: string[] = [];
     if (route) {
-      if (route.note) html += `<p class="guide-note">${escapeHtml(route.note)}</p>`;
+      if (route.noteKey) html += `<p class="guide-note">${escapeHtml(t(route.noteKey))}</p>`;
       for (const [nodeId, n] of route.picks) {
         const node = nodeById.get(nodeId);
         if (!node) continue;
         const saveMark = GUIDE_SAVES[nodeId];
-        if (saveMark) rows.push(`<li class="guide-save">◆ ${saveMark}</li>`);
+        if (saveMark) rows.push(`<li class="guide-save">◆ ${escapeHtml(t("guideSave", { n: saveMark }))}</li>`);
         const date = displayDate(node.date, dev);
         const text = guideOptionText(scenarios, node, n);
         if (!text) continue;
         const mine = save.picks[nodeId];
         const mark = mine === n
-          ? ' <span class="badge ok">picked</span>'
+          ? ` <span class="badge ok">${escapeHtml(t("guidePicked"))}</span>`
           : mine !== undefined
-            ? ' <span class="badge warn">different pick saved</span>'
+            ? ` <span class="badge warn">${escapeHtml(t("guideDiffPick"))}</span>`
             : "";
         rows.push(`<li class="guide-pick${mine === n ? " picked" : ""}">`
           + `${date ? `<span class="date">${escapeHtml(date)}</span> ` : ""}`
           + `<b>${n}.</b> ${escapeHtml(text)}${mark}</li>`);
       }
-      if (rows.length === 0 && route.picks.length === 0 && !route.note) {
-        html += `<p class="dim">No choices on this route.</p>`;
+      if (rows.length === 0 && route.picks.length === 0 && !route.noteKey) {
+        html += `<p class="dim">${escapeHtml(t("guideNoChoices"))}</p>`;
       }
     } else {
       // Ending without a curated route table: keep its unlock line as a
@@ -305,7 +303,7 @@ export function renderGuide(
     html += `</section>`;
   }
 
-  html += `<button class="back" data-back>← Back</button>`;
+  html += `<button class="back" data-back>${escapeHtml(t("back"))}</button>`;
   el.innerHTML = html;
   el.querySelector("[data-back]")?.addEventListener("click", onBack);
   // In-page nav: scroll without pushing `#guide-*` onto browser history
@@ -328,4 +326,8 @@ export function renderGuide(
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function escapeAttr(s: string): string {
+  return escapeHtml(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }

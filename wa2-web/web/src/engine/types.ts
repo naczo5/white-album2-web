@@ -564,6 +564,14 @@ export interface SaveData {
 }
 
 /** Browser-wide user preferences persisted under `wa2web.*` keys. */
+export const UI_LANG_IDS = ["en", "ja", "zh-CN"] as const;
+export type UiLang = (typeof UI_LANG_IDS)[number];
+
+/** Narrow an unknown persisted/imported value to a shipped UI language. */
+export function isUiLang(v: unknown): v is UiLang {
+  return typeof v === "string" && (UI_LANG_IDS as readonly string[]).includes(v);
+}
+
 export interface StoredSettings {
   spoiler: boolean;
   fontSize: number;
@@ -590,6 +598,8 @@ export interface StoredSettings {
   translationPicked: boolean;
   /** Movie subtitle toggle (`wa2web.cc`, default on). */
   cc: boolean;
+  /** Interface / UI language (`wa2web.uiLang`, default "en"). */
+  uiLang: UiLang;
 }
 
 /** Complete portable backup of all browser data for transfer across browsers
@@ -612,4 +622,8 @@ export interface FullBackupData {
   readKeys: string[];
   nativeImports: SaveData[];
   settings: StoredSettings;
+  /** Transient, runtime only: true when `wa2web.uiLang` was explicitly stored
+   * or carried by the source JSON; false when absent at export time. Stripped
+   * by `serializeBackup`. */
+  uiLangKnown?: boolean;
 }

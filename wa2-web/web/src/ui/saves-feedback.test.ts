@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { formatBackupRestoreMessage, importSingleSaveIntoSlot, sysSkipNote, sysStorageNote } from "./saves";
 import { NATIVE_SYS_SIZE } from "../engine/native-save";
+import { setUiLang } from "./i18n";
 import { Router } from "../engine/router";
 import { SLOT_COUNT, newSave, readAutosave, readSlot, setSaveNamespace, writeSlot } from "../engine/save";
 
@@ -20,8 +21,10 @@ describe("sysSkipNote", () => {
     const wrong = sysSkipNote({ ...NONE, wrongSize: [3_000_000] });
     const short = sysSkipNote({ ...NONE, truncated: [0x1000] });
     expect(wrong).toContain("wrong size");
+    expect(wrong).toContain("1 file is not");
     expect(wrong).not.toContain("truncated");
     expect(short).toContain("truncated");
+    expect(short).toContain("1 Sys.sav copy truncated");
     expect(short).not.toContain("wrong size");
     expect(wrong).not.toBe(short);
   });
@@ -36,7 +39,7 @@ describe("sysSkipNote", () => {
     expect(sysSkipNote({ ...NONE, unsupported: 1 }))
       .toBe("1 Sys.sav skipped (no slot table in this build)");
     expect(sysSkipNote({ ...NONE, unreadable: 2 }))
-      .toBe("2 Sys.sav file(s) could not be decoded");
+      .toBe("2 Sys.sav files could not be decoded");
   });
 
   it("joins several reasons without repeating one", () => {
@@ -176,6 +179,37 @@ describe("formatBackupRestoreMessage", () => {
       { translationChanged: true },
     );
     expect(warnMsg).toContain("browser storage refused: read history");
+    expect(warnMsg).toContain("1 slot,");
     expect(warnMsg).toContain("reload to switch to the restored translation");
+  });
+
+  it("uses the active language for separators and failure reasons", () => {
+    const counts = {
+      slots: 2,
+      autosave: false,
+      quicksave: false,
+      profile: false,
+      readKeys: 0,
+      nativeImports: 0,
+    };
+    setUiLang("ja");
+    let msg: string;
+    try {
+      msg = formatBackupRestoreMessage({
+        ok: false,
+        failed: ["read history", "slot 03"],
+        counts,
+      });
+    } finally {
+      setUiLang("en");
+    }
+    // Engine failure ids must not leak as English inside a translated
+    // sentence, and the sentence must end with the script's own full stop.
+    expect(msg).toContain("既読履歴");
+    expect(msg).toContain("スロット 03");
+    expect(msg).not.toContain("read history");
+    expect(msg.endsWith("。")).toBe(true);
+    expect(msg).not.toContain("; ");
+    expect(msg).not.toContain(".");
   });
 });

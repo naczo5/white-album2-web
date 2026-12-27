@@ -34,7 +34,7 @@ at build time.
    must never be broken or silently lost for current players. Never rename,
    remove, or alter the format of existing storage keys
    (`wa2web[.<ns>].{autosave,quicksave,slot.0..99,profile,read,native.imports,lastBackupAt}`
-   and `wa2web.{spoiler,fontSize,textSpeed,autoDelay,voiceVol,seVol,bgmVol,eroVoice,skipRead,dev,unlockAllChoices,hideUnrevealed,translation,translationPicked,cc}`)
+   and `wa2web.{spoiler,fontSize,textSpeed,autoDelay,voiceVol,seVol,bgmVol,eroVoice,skipRead,dev,unlockAllChoices,hideUnrevealed,translation,translationPicked,cc,uiLang}`)
    without a backward-compatible, test-pinned migration. Every change that
    touches saves, profiles, settings, read tracking, routing flags, or
    namespaces MUST be explicitly verified (including round-trip, legacy

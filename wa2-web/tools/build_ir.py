@@ -584,6 +584,8 @@ def build_script_ir(jp_txt: bytes | None, en_txt: bytes | None,
             stats["rejoined"] = n_fold
         events, w = parse_txt.parse_tokens(toks)
         warnings.extend(w)
+        if en_bnr is not None and any(e["t"] == "movie" for e in events):
+            annotate_movie_flags(events, en_bnr)
         if mao_lines:
             stats.update(_manuscript_pass(
                 events, [e.get("text") or "" for e in events
@@ -872,6 +874,10 @@ def main() -> None:
                                     speaker_map=spk_map,
                                     en_bnr=en_bnrs.get(script),
                                     en_splits=en_splits)
+        # A JP-only script bypasses the hybrid pass. Its movie tokens refer
+        # directly to the matching JP bytecode, including shared unlock flags.
+        if en_txt is None and any(e["t"] == "movie" for e in ir["events"]):
+            annotate_movie_flags(ir["events"], pak_entry(jp_data, script + ".bnr"))
         ir["script"] = script
         tot_man += stats["manuscript"]
         tot_fb += stats["fallback"]

@@ -2,6 +2,10 @@
 
     python3 build.py MAIN_EN_PAK [SPECIAL_EN_PAK] [OUT_DIR=../build] [--game GAMEDIR]
                      [--mao MAO_SCRIPT_DATA] [--alt ID=MAIN_PAK[,SPECIAL_PAK]]...
+                     [--jp] [--jp-special SPECIAL_SCRIPT_PAK]
+
+`--jp` uses the original Japanese scenario with base-language fallback for
+missing extras. `--jp-special` implies --jp and requires full script coverage.
 
 `--alt` (repeatable, needs --game) builds an extra translation into
 `data/translations/<ID>/` (scripts + flow; display text = the alt en.pak's
@@ -32,6 +36,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -197,24 +202,56 @@ def build_translation(alt_id: str, alt_paks: list[str], jp_pak: str,
                       out: str, data_dir: str) -> None:
     """Alt translation: IR (no manuscript; tail fragments rejoined) +
     scripts + per-translation flow, gated against the shared terminals."""
+    base_ir = os.path.join(out, "ir")
+    dest = os.path.join(data_dir, "translations", alt_id)
+    # Both gates scan *.json. Never let files from an earlier build satisfy
+    # them or publish a partial index over a working pack on a failed check.
+    with tempfile.TemporaryDirectory(dir=out) as stage:
+        alt_ir = os.path.join(stage, "scripts")
+        _stage_translation(alt_id, alt_paks, jp_pak, base_ir, data_dir, stage)
+        for directory in (os.path.join(out, f"ir_{alt_id}"), os.path.join(dest, "scripts")):
+            shutil.copytree(alt_ir, directory, dirs_exist_ok=True)
+            for path in glob.glob(os.path.join(glob.escape(directory), "*.json")):
+                if not os.path.isfile(os.path.join(alt_ir, os.path.basename(path))):
+                    os.unlink(path)
+        shutil.copy(os.path.join(stage, "flow.json"), dest)
+        staged_vm = os.path.join(stage, "voicemap.json")
+        old_vm = os.path.join(dest, "voicemap.json")
+        if os.path.isfile(staged_vm):
+            shutil.copy(staged_vm, old_vm)
+        elif os.path.isfile(old_vm):
+            os.unlink(old_vm)
+
+
+def _stage_translation(alt_id: str, alt_paks: list[str], jp_pak: str,
+                       base_ir: str, data_dir: str, stage: str) -> None:
     print(f"[alt:{alt_id}] scenario IR (no manuscript; fragments rejoined)")
-    alt_ir = os.path.join(out, f"ir_{alt_id}")
-    os.makedirs(alt_ir, exist_ok=True)
+    alt_ir = os.path.join(stage, "scripts")
     subprocess.run([sys.executable, os.path.join(HERE, "build_ir.py"),
                     jp_pak, *alt_paks, "", alt_ir], check=True)
-    scripts_out = os.path.join(data_dir, "translations", alt_id, "scripts")
-    os.makedirs(scripts_out, exist_ok=True)
-    with open(os.path.join(alt_ir, "index.json"), encoding="utf-8") as f:
+    index_path = os.path.join(alt_ir, "index.json")
+    with open(index_path, encoding="utf-8") as f:
         index = json.load(f)
-    for s in index:
-        shutil.copy(os.path.join(alt_ir, s + ".json"),
-                    os.path.join(scripts_out, s + ".json"))
-    with open(os.path.join(scripts_out, "index.json"), "w") as f:
-        json.dump(index, f)
+    if alt_id == "jp":
+        with open(os.path.join(base_ir, "index.json"), encoding="utf-8") as f:
+            base_index = json.load(f)
+        missing = sorted(set(base_index) - set(index))
+        if missing and not alt_paks:
+            for sid in missing:
+                shutil.copy(os.path.join(base_ir, sid + ".json"), alt_ir)
+            index = sorted(index + missing)
+            with open(index_path, "w", encoding="utf-8") as f:
+                json.dump(index, f)
+            print(f"[alt:jp] WARNING: backfilled {len(missing)} special scripts "
+                  "from the English base. Supply --jp-special for Japanese text.")
+        if sorted(index) != sorted(base_index):
+            missing = sorted(set(base_index) - set(index))
+            extra = sorted(set(index) - set(base_index))
+            raise SystemExit(f"BUILD FAILED: alt:jp script index differs from base "
+                             f"(missing: {missing}, extra: {extra})")
     print(f"[alt:{alt_id}] flow (base routing, alt option text)")
-    swaps = alt_flow_from_base(os.path.join(data_dir, "flow.json"), alt_ir,
-                               os.path.join(data_dir, "translations", alt_id,
-                                            "flow.json"))
+    alt_flow = os.path.join(stage, "flow.json")
+    swaps = alt_flow_from_base(os.path.join(data_dir, "flow.json"), alt_ir, alt_flow)
     print(f"[alt:{alt_id}] {swaps} option texts swapped")
     # Voice map is keyed by (script, event) anchors — shared, EXCEPT scripts
     # whose alt event stream does not align with the base build (bonus
@@ -222,13 +259,11 @@ def build_translation(alt_id: str, alt_paks: list[str], jp_pak: str,
     # silent instead of the wrong clip (docs/QA.md rule: a wrong sound is
     # worse than a missing one).
     base_vm_path = os.path.join(data_dir, "voicemap.json")
-    base_ir = os.path.join(out, "ir")
     if os.path.exists(base_vm_path):
         with open(base_vm_path, encoding="utf-8") as f:
             vm = json.load(f)
         vm, dropped = filter_voicemap(vm, alt_ir, base_ir, index)
-        alt_vm_path = os.path.join(data_dir, "translations", alt_id,
-                                   "voicemap.json")
+        alt_vm_path = os.path.join(stage, "voicemap.json")
         if dropped:
             print(f"[alt:{alt_id}] voicemap: {len(dropped)} misaligned "
                   f"scripts silenced: {', '.join(dropped[:6])}"
@@ -237,10 +272,7 @@ def build_translation(alt_id: str, alt_paks: list[str], jp_pak: str,
             # loader falls back to the shared map otherwise (no 1 MB dup).
             with open(alt_vm_path, "w", encoding="utf-8") as f:
                 json.dump(vm, f, ensure_ascii=False, separators=(",", ":"))
-        elif os.path.isfile(alt_vm_path):
-            os.unlink(alt_vm_path)
     print(f"[alt:{alt_id}] flow parity gate")
-    alt_flow = os.path.join(data_dir, "translations", alt_id, "flow.json")
     r = subprocess.run([sys.executable, os.path.join(HERE, "check_flow.py"),
                         alt_ir, alt_flow, data_dir])
     if r.returncode != 0:
@@ -264,6 +296,8 @@ def main() -> None:
     paks = []
     game = None
     mao = None
+    build_jp = False
+    jp_special = None
     alts: list[tuple[str, list[str]]] = []
     out = os.path.join(HERE, "..", "build")
     args = sys.argv[1:]
@@ -274,6 +308,17 @@ def main() -> None:
             i += 2
         elif args[i] == "--mao":
             mao = args[i + 1]
+            i += 2
+        elif args[i] == "--jp":
+            build_jp = True
+            i += 1
+        elif args[i] == "--jp-special":
+            if i + 1 >= len(args):
+                raise SystemExit("ERROR: --jp-special requires a path to an existing .pak")
+            jp_special = args[i + 1]
+            if not jp_special.endswith(".pak") or not os.path.isfile(jp_special):
+                raise SystemExit(f"ERROR: --jp-special wants an existing .pak, got {jp_special!r}")
+            build_jp = True
             i += 2
         elif args[i] == "--alt":
             alts.append(parse_alt(args[i + 1]))
@@ -437,14 +482,24 @@ def main() -> None:
     if r.returncode != 0:
         print("BUILD FAILED: translation integrity gate")
         sys.exit(1)
-    if alts:
-        if not (spak and os.path.isfile(spak)):
-            print("WARNING: --alt needs --game (JP spine); skipping alt translations")
-        else:
-            for alt_id, alt_paks in alts:
-                build_translation(alt_id, alt_paks, spak, out, data_dir)
-            write_translations_index(data_dir, [a for a, _ in alts])
-    else:
+    built_alts: list[str] = []
+    if spak and os.path.isfile(spak):
+        if build_jp and any(a == "jp" for a, _ in alts):
+            if jp_special:
+                print("WARNING: --jp-special ignored because --alt jp:... overrides --jp")
+        elif build_jp:
+            build_translation("jp", [jp_special] if jp_special else [], spak, out, data_dir)
+            built_alts.append("jp")
+        for alt_id, alt_paks in alts:
+            build_translation(alt_id, alt_paks, spak, out, data_dir)
+            built_alts.append(alt_id)
+    elif build_jp or alts:
+        print("WARNING: --alt/--jp need --game (JP spine); skipping translation builds")
+    if built_alts:
+        write_translations_index(data_dir, built_alts)
+    elif not (build_jp or alts):
+        # Nothing was requested: drop an index left over from a previous build.
+        # A requested-but-skipped build must not delete it.
         tx_idx = os.path.join(data_dir, "translations", "index.json")
         if os.path.isfile(tx_idx):
             os.unlink(tx_idx)

@@ -76,6 +76,20 @@ describe("activeTranslationId", () => {
 
   it("returns an empty id for single-translation packs and demo", () => {
     expect(activeTranslationId([], "todokanai")).toBe("");
+    expect(activeTranslationId([], "", "ja")).toBe("");
+  });
+
+  it("auto-selects jp when preferredLang is Japanese and the pack ships jp", () => {
+    const withJp = [...list, { id: "jp", name: "日本語 (Original)", label: "Original Japanese" }];
+    expect(activeTranslationId(withJp, "", "ja")).toBe("jp");
+    expect(activeTranslationId(withJp, null, "ja-JP")).toBe("jp");
+    expect(activeTranslationId(withJp, "", "en")).toBe("mao");
+    expect(activeTranslationId(withJp, "", "zh-CN")).toBe("mao");
+    // Explicit stored choice always wins over browser locale.
+    expect(activeTranslationId(withJp, "todokanai", "ja")).toBe("todokanai");
+    expect(activeTranslationId(withJp, "mao", "ja")).toBe("mao");
+    // Falls back to pack default when the pack has no jp translation.
+    expect(activeTranslationId(list, "", "ja")).toBe("mao");
   });
 });
 

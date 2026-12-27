@@ -151,3 +151,14 @@ def test_jp_mode_skips_language_checks_but_keeps_mojibake_and_parity(tmp_path):
     res2 = CT.check_translation(str(ir), lang="jp")
     assert len(res2["errors"]) == 1
     assert "2403[0] opt1" in res2["errors"][0] and "mojibake" in res2["errors"][0]
+
+
+def test_jp_gate_rejects_lost_or_changed_verified_movie_progress(tmp_path):
+    ref, alt = tmp_path / "ref", tmp_path / "alt"
+    movie = {"t": "movie", "id": "mv14", "tok": 0}
+    tracked = {**movie, "movieFlag": 213, "movieFlagConf": "high"}
+    _write_ir(ref, "2516", [tracked])
+    for event in (movie, {**tracked, "movieFlag": 214}, {**tracked, "movieFlagConf": "hypothesis"}):
+        _write_ir(alt, "2516", [event])
+        result = CT.check_translation(str(alt), ref_ir_dir=str(ref), lang="jp")
+        assert result["errors"] == ["2516[0]: movie progress drift vs ref"]

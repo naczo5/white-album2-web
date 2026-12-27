@@ -1,7 +1,11 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { setUiLang, uiLang } from "./i18n";
 import { newSave } from "../engine/save";
 import type { SysProfile } from "../engine/types";
 import {
+  SPECIAL_CATEGORY_ORDER,
   SPECIAL_STORIES,
   specialEntries,
   specialEntrySeen,
@@ -11,6 +15,25 @@ import {
 const ALL_PARTS = SPECIAL_STORIES.flatMap((s) => s.parts);
 
 describe("special contents catalogue", () => {
+  it.each([
+    ["ja", "追加シナリオ 7600", "かずさ", "雪菜", "浮気エンド"],
+    ["zh-CN", "额外剧情 7600", "和纱", "雪菜", "出轨结局"],
+  ] as const)("localizes %s hints and unknown entries at render time", (lang, extra, kazusa, setsuna, cheating) => {
+    const prev = uiLang();
+    try {
+      setUiLang(lang);
+      const groups = specialEntries([...ALL_PARTS, "7600"]);
+      const entries = new Map(groups.flatMap(g => g.entries).map(e => [e.launchId, e]));
+      expect(entries.get("6001")?.hint).toContain(kazusa);
+      expect(entries.get("6101")?.hint).toContain(setsuna);
+      expect(entries.get("4000")?.hint).toContain(cheating);
+      expect(entries.get("7600")?.title).toBe(extra);
+      expect(entries.get("6001")?.category).toBe("Mini AfterStory");
+    } finally {
+      setUiLang(prev);
+    }
+  });
+
   it("names every story by its original menu title, grouped by category", () => {
     const groups = specialEntries(ALL_PARTS);
     expect(groups.map((g) => g.category)).toEqual([
@@ -105,5 +128,13 @@ describe("specialEntrySeen", () => {
     };
     expect(specialEntrySeen(entry, specialProgress(save, profile))).toBe(true);
     expect(specialEntrySeen(entry, specialProgress(save))).toBe(false);
+  });
+
+  it("keeps every canonical SPECIAL_CATEGORY_ORDER key intact in main.ts (localized headings only)", () => {
+    const src = readFileSync(fileURLToPath(new URL("../main.ts", import.meta.url)), "utf8");
+    for (const category of SPECIAL_CATEGORY_ORDER) {
+      expect(src).toContain(`section("${category}"`);
+    }
+    expect(src).toContain('section("More extra scenarios"');
   });
 });

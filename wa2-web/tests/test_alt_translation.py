@@ -1,14 +1,14 @@
-"""Alternative-translation build tests (synthetic data only).
+"""Alternative-translation build tests.
 
 Covers the manuscript-less tail-fragment rejoin (pure fold + anchor
 scanning), the `--alt` spec parser, and the per-translation flow
-derivation (base routing, alt option text/goto). A single optional
-corpus test runs against the user's own TodokanaiTL paks when
-`WA2_TD_EN_PAK` + `WA2_GAME` are set (skipped otherwise).
+derivation (base routing, alt option text/goto). Optional corpus tests use
+`WA2_SCRIPT_PAK` for JP movies and `WA2_TD_EN_PAK` + `WA2_GAME` for TodokanaiTL.
 """
 
 import json
 import os
+import struct
 import sys
 
 import pytest
@@ -292,6 +292,109 @@ class TestWriteTranslationsIndex:
         alt = next(t for t in idx["translations"] if t["id"] == "todokanai")
         assert alt["repo"].endswith("WA2EnglishPatch")
         assert "default" not in idx["translations"][0]
+
+    def test_publishes_jp_metadata(self, tmp_path):
+        data_dir = tmp_path / "data"
+        (data_dir / "translations").mkdir(parents=True)
+        B.write_translations_index(str(data_dir), ["jp", "todokanai"])
+        idx = json.loads((data_dir / "translations" / "index.json").read_text())
+        ids = [t["id"] for t in idx["translations"]]
+        assert ids == ["mao", "jp", "todokanai"]
+        jp = next(t for t in idx["translations"] if t["id"] == "jp")
+        assert jp["label"] == "Original Japanese"
+
+
+class TestJpBuildOptions:
+    def test_jp_without_game_preserves_translation_index(self, tmp_path, monkeypatch, capsys):
+        index = tmp_path / "data" / "translations" / "index.json"
+        index.parent.mkdir(parents=True)
+        previous = b'{"translations":[{"id":"jp"}]}'
+        index.write_bytes(previous)
+        (tmp_path / "ir").mkdir()
+        (tmp_path / "ir" / "index.json").write_text("[]")
+        # Exercise main's publication decision without running the corpus tools.
+        monkeypatch.setattr(B.subprocess, "run", lambda cmd, **kw: B.subprocess.CompletedProcess(cmd, 0))
+        monkeypatch.setattr(sys, "argv", ["build.py", str(tmp_path), "--jp"])
+        B.main()
+        assert "--alt/--jp need --game" in capsys.readouterr().out
+        assert index.read_bytes() == previous
+
+        monkeypatch.setattr(sys, "argv", ["build.py", str(tmp_path)])
+        B.main()
+        assert not index.exists()
+
+    def test_jp_special_requires_argument(self, monkeypatch):
+        monkeypatch.setattr(sys, "argv", ["build.py", "--jp-special"])
+        with pytest.raises(SystemExit, match="requires a path"):
+            B.main()
+
+    def test_jp_rebuild_checks_fresh_index_and_preserves_previous_pack(self, tmp_path):
+        def pak(path, files):
+            blob = bytearray(struct.pack("<4sIII", b"KCAP", 0, 0, len(files)))
+            offset = 16 + 44 * len(files)
+            for name, payload in files.items():
+                blob.extend(struct.pack("<I24sIIII", 0, name.encode(), 0, 0, offset, len(payload)))
+                offset += len(payload)
+            path.write_bytes(blob + b"".join(files.values()))
+            return str(path)
+
+        movie = {"t": "movie", "tok": 0, "id": "mv14", "movieFlag": 213, "movieFlagConf": "high"}
+        bnr = bytes(28) + struct.pack("<9I", 5, 3, 213, 3, 0, 4, 193, 6, 30)
+        main = pak(tmp_path / "main.pak", {"1001.txt": b"mv14", "1001.bnr": bnr})
+        special = tmp_path / "special.pak"
+        base, data = tmp_path / "ir", tmp_path / "data"
+        base.mkdir()
+        data.mkdir()
+        (data / "flow.json").write_text(json.dumps({"nodes": []}))
+        (base / "index.json").write_text(json.dumps(["1001", "6001"]))
+        (base / "1001.json").write_text(json.dumps({"script": "1001", "events": [movie]}))
+        (base / "6001.json").write_text(json.dumps({
+            "script": "6001", "events": [{"t": "narrate", "tok": 0, "text": "Fallback."}],
+        }))
+        scripts = data / "translations" / "jp" / "scripts"
+        B.build_translation("jp", [], main, str(tmp_path), str(data))
+        assert json.loads((scripts / "index.json").read_text()) == ["1001", "6001"]
+        assert (scripts / "6001.json").read_bytes() == (base / "6001.json").read_bytes()
+        assert json.loads((scripts / "1001.json").read_text())["events"] == [movie]
+
+        # A supplied pack must provide its own special scripts. A stale
+        # backfill from the previous invocation must never satisfy the gate.
+        pak(special, {"notes.bin": b"x"})
+        with pytest.raises(SystemExit, match="missing.*6001"):
+            B.build_translation("jp", [str(special)], main, str(tmp_path), str(data))
+        assert json.loads((scripts / "index.json").read_text()) == ["1001", "6001"]
+        assert (scripts / "6001.json").read_bytes() == (base / "6001.json").read_bytes()
+
+        pak(special, {"6001.txt": "テスト。".encode("cp932")})
+        B.build_translation("jp", [str(special)], main, str(tmp_path), str(data))
+        special_ir = json.loads((scripts / "6001.json").read_text(encoding="utf-8"))
+        assert special_ir["events"][0]["text"] == "テスト。"
+
+        # A special-only script has no JP spine. Its own exact anchor must
+        # supply movie metadata for the translation parity gate.
+        (base / "6001.json").write_text(json.dumps({"script": "6001", "events": [movie]}))
+        pak(special, {"6001.txt": b"mv14", "6001.bnr": bnr})
+        B.build_translation("jp", [str(special)], main, str(tmp_path), str(data))
+        assert json.loads((scripts / "6001.json").read_text())["events"] == [movie]
+
+    def test_standalone_movie_requires_exact_token(self):
+        bnr = bytes(28) + struct.pack("<9I", 5, 3, 213, 3, 1, 4, 193, 6, 30)
+        ir, _ = IR.build_script_ir(None, b"mv14", None, en_bnr=bnr)
+        assert ir["events"] == [{"t": "movie", "tok": 0, "id": "mv14"}]
+
+
+@pytest.mark.skipif(not os.environ.get("WA2_SCRIPT_PAK"), reason="set WA2_SCRIPT_PAK")
+def test_jp_movie_flags_from_native_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["build_ir.py", os.environ["WA2_SCRIPT_PAK"], "", str(tmp_path)])
+    IR.main()
+    movies = [
+        e for sid in json.loads((tmp_path / "index.json").read_text())
+        for e in json.loads((tmp_path / f"{sid}.json").read_text(encoding="utf-8"))["events"]
+        if e["t"] == "movie"
+    ]
+    assert len(movies) == 15
+    assert all(e.get("movieFlagConf") == "high" and e["movieFlag"] >= 200 for e in movies)
+    assert {e["id"] for e in movies if e["movieFlag"] == 213} == {"mv12", "mv13", "mv14"}
 
 
 TD_EN = os.environ.get("WA2_TD_EN_PAK")

@@ -15,6 +15,12 @@
       "label": "Human translation",
       "desc": "Fully human-translated by the TodokanaiTL team.",
       "repo": "https://github.com/TodokanaiTL/WA2EnglishPatch"
+    },
+    {
+      "id": "jp",
+      "name": "日本語 (Original)",
+      "label": "Original Japanese",
+      "desc": "Original Japanese scenario text from script.pak. Built with --jp. Special Contents pages fall back to the base (English) text unless a Japanese special_script.pak is supplied via --jp-special."
     }
   ]
 }
