@@ -24,6 +24,27 @@ describe("text projection", () => {
     expect(html).not.toContain("whisper");
   });
 
+  it("projects complete and legacy clipped dialogue wrappers consistently", () => {
+    for (const raw of ['<s0"Example">', '<s0"Example"', '<S0"Example"']) {
+      expect(spanize(raw)).toEqual([{ text: "Example" }]);
+      expect(renderText(raw)).toBe("<span>Example</span>");
+      expect(plainText(raw)).toBe("Example");
+    }
+    expect(spanize('<F16"Soft"')).toEqual([{ text: "Soft", whisper: true }]);
+    expect(plainText("A<W10")).toBe("A");
+    expect(spanize("<F16<Rbase|reading> tail")).toEqual([
+      { text: "base", ruby: "reading", whisper: true }, { text: " tail", whisper: true },
+    ]);
+    expect(plainText("First><W30><s0Second")).toBe("FirstSecond");
+    expect(plainText('<F16"First><F16Second">')).toBe("FirstSecond");
+    expect(plainText("<S0「First><S0Second」>")).toBe("FirstSecond");
+    expect(plainText("First<W10>next><s0Second")).toBe("FirstnextSecond");
+    expect(plainText("<S0First><W30><s0Second>")).toBe("FirstSecond");
+    expect(plainText('A<Rbase|reading')).toBe("Abase");
+    expect(plainText(String.raw`\<s0"Literal"`)).toBe('<s0"Literal"');
+    expect(plainText("x <something")).toBe("x <something");
+  });
+
   it("keeps content of mid-string wrappers", () => {
     expect(plainText("a<F14b>c")).toBe("abc");
     expect(renderText("a<F14b>c")).toContain("abc");

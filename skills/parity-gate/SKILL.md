@@ -13,7 +13,7 @@ stay green:
 cd wa2-web && WA2_EN_PAK=/path/to/en_main.pak python3 -m pytest tests/ -q
 
 # 2. Fresh BYOA build + flow/choice/simulation parity gates
-python3 tools/build.py MAIN_EN_PAK [SPECIAL_EN_PAK] OUT --game GAMEDIR [--mao MAO_SCRIPT_DATA] --jp
+python3 tools/build.py MAIN_EN_PAK [SPECIAL_EN_PAK] OUT --game GAMEDIR [--mao MAO_SCRIPT_DATA] --jp --alt todokanai=TD_MAIN_PAK,TD_SPECIAL_PAK
 python3 tools/check_translation.py OUT/ir_jp --flow OUT/data/translations/jp/flow.json --ref OUT/ir --lang jp
 python3 tools/check_flow.py OUT/ir OUT/data/flow.json                    # 32/32 choices
 python3 tools/check_bnr_choices.py OUT/ir GAMEDIR/script.pak             # 32/32 markers
@@ -39,6 +39,9 @@ overlays, movies, or saves, add **reader-level fake-clock tests** (following
 
 - [ ] **Async `.vpk#start-end` audio:** resolution delay, completion, and
   cancellation (late blob arrival after settlement/Q.Load must be a no-op).
+- [ ] **TodokanaiTL (default)** Check the new and legacy text projections
+  at 2033 tok 150. The 1280×2160 CG at ev 139 must keep all 720 rows of
+  the viewport covered from source Y 1440 to 0, including after WSZ.
 - [ ] **Slow image `onload` / `onerror`:** fade timers wait for image load;
   retiring overlays/sprites never resurrect opacity on late `onload`.
 - [ ] **Player controls mid-transition/fade:** Click, Skip (including

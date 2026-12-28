@@ -11,11 +11,27 @@ const F16_A = /<(?:F16)\s*([\s\S]*?)>/gi;
 const F16_B = /\[(?:F16)([\s\S]*?)\]/gi;
 // Hide escaped glyphs from all subsequent scope and line-break parsing.
 const ESCAPED_GLYPHS = "<>\\^|~";
-function protectEscapes(s: string): string {
-  return s.replace(/\\([<>\\^|~])|[\u0001-\u0007\ue000-\ue006]/g, (literal, ch?: string) =>
+function prepareText(s: string): string {
+  let text = s.replace(/\\([<>\\^|~])|[\u0001-\u0007\ue000-\ue006]/g, (literal, ch?: string) =>
     ch === undefined
       ? `\ue006${literal.charCodeAt(0).toString(16).padStart(4, "0")}`
       : String.fromCharCode(0xe000 + ESCAPED_GLYPHS.indexOf(ch)));
+  // Older packs dropped the last '>' inside dialogue brackets. Repair only
+  // known trailing controls, after protecting escaped literal delimiters.
+  // Ignore complete inner tags such as ruby inside a clipped whisper.
+  const scopes = text.replace(/<[^<>]*>/g, "");
+  if (/<(?:[SF]\d[^<>]*|W\d+|R[^<>|]+\|[^<>]*)$/i.test(scopes)) {
+    // When two scopes were mistaken for one, the first closer survived
+    // without its opener, e.g. First><W30><s0Second.
+    if (/^[^<>]*>/.test(scopes)) text = text.replace(/>(?=<[SFW]\d)/i, "");
+    text += ">";
+  }
+  // Dialogue quotes can span multiple adjacent scopes. Strip one outer
+  // pair before F16 is split into styled spans, keeping internal quotes.
+  if (text.includes("><") || /^<F16/i.test(text)) {
+    text = text.replace(/^(<[FS]\d+)(?:"([\s\S]*)"|「([\s\S]*)」)>$/i, "$1$2$3>");
+  }
+  return text;
 }
 function restoreEscapes(s: string, html = false): string {
   return s.replace(/\ue006([0-9a-f]{4})|[\ue000-\ue005]/g, (marker, literal?: string) => {
@@ -88,7 +104,7 @@ export interface TextSpan {
  * at most one style + optional ruby reading.
  */
 export function spanize(raw: string): TextSpan[] {
-  return spanizeInternal(protectEscapes(raw), true);
+  return spanizeInternal(prepareText(raw), true);
 }
 
 function stripStyleWrappers(s: string): string {
@@ -129,7 +145,7 @@ function spanizeInternal(raw: string, restore: boolean): TextSpan[] {
 
 /** Render engine text to HTML. `\\n` -> <br>. Quotes kept as-is. */
 export function renderText(raw: string): string {
-  return spanizeInternal(protectEscapes(raw), false)
+  return spanizeInternal(prepareText(raw), false)
     .map((sp) => {
       const htmlText = (text: string) =>
         restoreEscapes(escapeHtml(text).replace(/\\k/g, "<br><br>").replace(/\\n/g, "<br>"), true);
@@ -187,7 +203,7 @@ export function displayDate(date: string | null | undefined, dev: boolean): stri
 
 /** Plain-text projection (backlog/search/exports): strip markup. */
 export function plainText(raw: string): string {
-  return plainTextInternal(protectEscapes(raw), true);
+  return plainTextInternal(prepareText(raw), true);
 }
 
 function plainTextInternal(raw: string, restore: boolean): string {

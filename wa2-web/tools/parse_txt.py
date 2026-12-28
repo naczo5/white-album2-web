@@ -145,7 +145,16 @@ def strip_dialogue(tok: str) -> str:
         tok = tok[1:]
     if tok.endswith(("\"", "'", "」", "』")):
         tok = tok[:-1]
-    return tok.strip().rstrip(">").strip()
+    # The JP spine can wrap an entire translated style token in dialogue
+    # brackets. Its closing '>' belongs to the text renderer, as do the
+    # ends of inline whisper, timing and ruby spans.
+    tok = tok.strip()
+    if tok.endswith(">"):
+        # An unbalanced JP opener can also donate a stray final '>'.
+        body = tok.rstrip(">")
+        depth = max(0, body.count("<") - body.count(">"))
+        tok = tok[:len(body) + depth].rstrip()
+    return tok
 
 
 def is_spoken(tok: str) -> bool:
@@ -245,6 +254,11 @@ def parse_tokens(toks: list[str]) -> tuple[list[dict], list[str]]:
             continue
         inner, style = strip_style(tok)
         if style is not None or inner != tok:
+            # Adjacent scopes are not one outer wrapper. Leave them intact
+            # for inline projection. Keep the line style since manuscript
+            # substitution can replace this text with an unmarked line.
+            if tok.startswith("<") and "><" in tok:
+                inner = tok
             # Whole-token style wrapper: content keeps dialogue status when
             # it reads as a spoken line (heuristic: a speaker is latched).
             # F16 (whisper size) is recorded; other sizes render plain.

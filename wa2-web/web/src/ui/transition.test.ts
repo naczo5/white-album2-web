@@ -894,6 +894,34 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     bnr: (corpusBnr ??= readCorpus<BnrData>("bnr.json")).recs,
     start: { script, event },
   });
+  const todokanaiScene = "translations/todokanai/scripts/2033.json";
+  it.runIf(corpus && existsSync(join(corpus, todokanaiScene)))(
+    "restores the top crop and clean Todokanai dialogue at 2033 tok 150 on a cold load",
+    async () => {
+      const scene = readCorpus<Scenario>(todokanaiScene);
+      const env = await setupReaderEnv({
+        ...splitScene("2033", 147),
+        scenarios: [scene],
+        manifest: { images: { "v201900.tga": "cg/v201900.png" } },
+      });
+      activeCleanup = env.cleanup;
+      env.render();
+      const img = env.createdImages.find(im => im.src === "assets/cg/v201900.png")!;
+      expect(img.dataset.pending).toBe("1");
+      img.complete = true;
+      img.naturalWidth = 1280;
+      img.naturalHeight = 2160;
+      img.onload?.();
+      expect(img.style.transform).toContain("translate(0%, 33.333");
+      const line = scene.events[147]!;
+      expect(line.t).toBe("say");
+      if (line.t !== "say") return;
+      const box = env.root.querySelector("#textbox")!;
+      expect(box.innerHTML).toContain(line.text.replace(/^<s0"|">?$/gi, ""));
+      expect(box.innerHTML).not.toMatch(/&lt;s0|&quot;/i);
+    },
+  );
+
   it.runIf(!!corpus).each(["forward", "save load", "skip"] as const)(
     "plays the split BGM at 2504:731 after %s",
     async (path) => {
@@ -3089,6 +3117,57 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
     expect(ch1).toBeDefined();
     expect(ch1!.play).toHaveBeenCalledTimes(1);
     expect(ch1!.paused).toBe(false);
+  });
+
+  it("keeps the full 2033 panorama in frame through delayed reveal, pan, redraw and WSZ", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{
+        script: "2033", tokens: 4, warnings: [],
+        events: [
+          { t: "narrate", text: "Before" },
+          { t: "narrate", text: "During" },
+          { t: "say", speaker: "A", text: '<s0"Example"' },
+          { t: "narrate", text: "After" },
+        ],
+      }],
+      bnr: {
+        "2033": [
+          { ev: 1, layer: "grp", stems: ["201900"], fadeMs: 1500, conf: "high",
+            bgTransform: { x: 0, y: 1440, scaleX: 1, scaleY: 1, angle: 0 } },
+          { ev: 1, bgCam: { kind: "pan", x: 0, y: 0, frames: 1750, easing: 0 }, conf: "high" },
+          { ev: 1, wait: 240, waitReadable: true, conf: "high" },
+          { ev: 2, bgCamWait: true, conf: "high" },
+        ],
+      },
+      manifest: { images: { "v201900.tga": "cg/v201900.png" } },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+    stepForward(env.hooks);
+    const img = env.createdImages.find(im => im.src === "assets/cg/v201900.png")!;
+    vi.advanceTimersByTime(600);
+    img.complete = true;
+    img.naturalWidth = 1280;
+    img.naturalHeight = 2160;
+    img.onload?.();
+    expect(img.style.height).toBe("300%");
+    const crop = () => {
+      const match = /translate\(0%, ([-.\d]+)%\)/.exec(String(img.style.transform));
+      return 720 - (match ? Number(match[1]) * 2160 / 100 : 0);
+    };
+    expect(crop()).toBeCloseTo(1440);
+    vi.advanceTimersByTime(1500 + 5000);
+    const during = crop();
+    expect(during).toBeLessThan(1440);
+    expect(during).toBeGreaterThan(720);
+    env.render();
+    expect(crop()).toBeCloseTo(during);
+    stepForward(env.hooks);
+    vi.advanceTimersByTime(30000);
+    expect(crop()).toBeCloseTo(0);
+    expect(env.root.querySelector("#textbox")!.innerHTML).toContain("<span>Example</span>");
+    env.render();
+    expect(crop()).toBeCloseTo(0);
   });
 
   it("reapplies settled stage camera pose after uncached load reveals image (NM4) and keeps continuous shake stable across non-forward renders (NL1)", async () => {

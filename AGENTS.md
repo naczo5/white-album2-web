@@ -41,6 +41,15 @@ at build time.
    format loading, and quota/error handling tests in `web/src/engine/save.test.ts`)
    to confirm it does not break storage for existing players.
 
+## Default translation for development and QA
+
+TodokanaiTL is the popular English choice. Treat it as the default for
+reproducing player reports, testing dialogue and playback, and preparing
+previews unless the player specifies another translation. Include the
+Todokanai overlay in full parity runs. MAO remains the base pack and
+Japanese supplies the event spine. Preserve the in-game picker and each
+player’s saved preference.
+
 ## Layout
 
 - `wa2-web/tools/` — pipeline: `kcap.py`, `lzss.py`, `extract_kcap.py`

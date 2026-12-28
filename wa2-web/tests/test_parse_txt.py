@@ -202,7 +202,21 @@ def test_clean_frag_debris():
 def test_inline_markup_preserved_for_renderer():
     toks = P.split_tokens(enc('"A?\\n<F16…B>"'))
     events, _ = P.parse_tokens(toks)
-    assert "<F16" in events[0]["text"]  # renderer strips to whisper spans
+    assert events[0]["text"] == r"A?\n<F16…B>"
+    assert P.strip_dialogue('「<s0"Example">」') == '<s0"Example">'
+    assert P.strip_dialogue('「<S0"Example">」') == '<S0"Example">'
+    assert P.strip_dialogue('「<Rbase|reading>」') == '<Rbase|reading>'
+
+
+def test_dialogue_preserves_scopes_but_discards_surplus_closers():
+    assert P.strip_dialogue('「<F16"Soft">>') == '<F16"Soft">'
+    assert P.strip_dialogue('「<S0A<W10>>>') == '<S0A<W10>>'
+    tok = '<s0First><W30><s0Second>'
+    events, _ = P.parse_tokens([tok])
+    assert events == [{"t": "narrate", "tok": 0, "text": tok}]
+    quiet = "<F16First><F16Second>"
+    events, _ = P.parse_tokens([quiet])
+    assert events[0]["text"] == quiet and events[0]["style"] == "whisper"
 
 
 def test_mega_options_merge_across_speaker_tags():

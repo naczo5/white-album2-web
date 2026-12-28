@@ -3624,8 +3624,13 @@ export function stageImageTransformCss(
       x === 10000 || y === 10000 || scaleX === 10000 || scaleY === 10000 || angle === 10000) {
     return "";
   }
-  if (x === 0 && y === 0 && scaleX === 1 && scaleY === 1 && angle === 0) return "";
-  return `scale(${scaleX}, ${scaleY}) rotate(${-angle}deg) translate(${-x / imageWidth * 100}%, ${-y / imageHeight * 100}%)`;
+  // CSS centers the full raster. Camera coordinates on a panorama are
+  // measured from its top left, so undo the overscan offset before panning.
+  // An explicit (0,0) shows the first frame, unlike an absent camera.
+  const dx = Math.max(0, imageWidth - 1280) / 2 - x;
+  const dy = Math.max(0, imageHeight - 720) / 2 - y;
+  if (dx === 0 && dy === 0 && scaleX === 1 && scaleY === 1 && angle === 0) return "";
+  return `scale(${scaleX}, ${scaleY}) rotate(${-angle}deg) translate(${dx / imageWidth * 100}%, ${dy / imageHeight * 100}%)`;
 }
 
 const stageImageTransforms = new WeakMap<HTMLImageElement, { transform: StageImageTransform; pivotX?: number; pivotY?: number }>();
