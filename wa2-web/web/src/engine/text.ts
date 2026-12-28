@@ -7,8 +7,6 @@
 //  - ruby `[Rbase^reading]` and engine form `[Rbase|reading]` -> <ruby>
 //  - everything else is HTML-escaped
 
-const F16_A = /<(?:F16)\s*([\s\S]*?)>/gi;
-const F16_B = /\[(?:F16)([\s\S]*?)\]/gi;
 // Hide escaped glyphs from all subsequent scope and line-break parsing.
 const ESCAPED_GLYPHS = "<>\\^|~";
 function prepareText(s: string): string {
@@ -16,20 +14,30 @@ function prepareText(s: string): string {
     ch === undefined
       ? `\ue006${literal.charCodeAt(0).toString(16).padStart(4, "0")}`
       : String.fromCharCode(0xe000 + ESCAPED_GLYPHS.indexOf(ch)));
-  // Older packs dropped the last '>' inside dialogue brackets. Repair only
-  // known trailing controls, after protecting escaped literal delimiters.
-  // Ignore complete inner tags such as ruby inside a clipped whisper.
-  const scopes = text.replace(/<[^<>]*>/g, "");
-  if (/<(?:[SF]\d[^<>]*|W\d+|R[^<>|]+\|[^<>]*)$/i.test(scopes)) {
-    // When two scopes were mistaken for one, the first closer survived
-    // without its opener, e.g. First><W30><s0Second.
-    if (/^[^<>]*>/.test(scopes)) text = text.replace(/>(?=<[SFW]\d)/i, "");
-    text += ">";
+  if (!text.includes("<")) return text;
+
+  // Older packs trimmed *all* trailing closers. Count nested controls
+  // before projection, including waits inside a speed or whisper scope.
+  let depth = 0, orphan = -1;
+  for (const match of text.matchAll(/<[FS]\d+|<W\d+(?=>|$)|<R(?=[^<>|]+\|)|>/gi)) {
+    if (match[0] !== ">") depth++;
+    else if (depth) depth--;
+    else if (text[match.index + 1] === "<") orphan = match.index;
   }
-  // Dialogue quotes can span multiple adjacent scopes. Strip one outer
-  // pair before F16 is split into styled spans, keeping internal quotes.
-  if (text.includes("><") || /^<F16/i.test(text)) {
-    text = text.replace(/^(<[FS]\d+)(?:"([\s\S]*)"|「([\s\S]*)」)>$/i, "$1$2$3>");
+  if (depth) {
+    // The old whole-token parser also clipped adjacent scopes at both ends.
+    if (orphan >= 0) text = text.slice(0, orphan) + text.slice(orphan + 1);
+    text += ">".repeat(depth);
+  }
+
+  // Legacy dialogue can retain its closing quote just before a wait or
+  // inside a final style span. Keep balanced internal quotations intact.
+  const tail = /(["」』])(?=>*(?:\s*<W\d+>)*$)/i.exec(text);
+  if (tail && text.endsWith(">")) {
+    const close = tail[1];
+    const count = (ch: string) => text.split(ch).length - 1;
+    const unmatched = close === '"' ? count(close) % 2 : count(close) > count(close === "」" ? "「" : "『");
+    if (unmatched) text = text.slice(0, tail.index) + text.slice(tail.index + 1);
   }
   return text;
 }
@@ -43,7 +51,7 @@ function restoreEscapes(s: string, html = false): string {
 }
 
 // Scan scopes so escaped delimiters and nested angle controls do not end ruby.
-function projectRuby(raw: string, rubySpans?: TextSpan[]): string {
+function projectRuby(raw: string, rubySpans: TextSpan[]): string {
   let out = "";
   for (let i = 0; i < raw.length;) {
     if (raw[i] === "\\" && i + 1 < raw.length) { out += raw.slice(i, i + 2); i += 2; continue; }
@@ -59,8 +67,8 @@ function projectRuby(raw: string, rubySpans?: TextSpan[]): string {
     if (end < 0 || sep <= i + 2) { out += raw[i++]; continue; }
     const base = raw.slice(i + 2, sep);
     const reading = plainTextInternal(raw.slice(sep + 1, end), false);
-    if (!rubySpans || !reading) {
-      out += rubySpans ? base : plainTextInternal(base, false);
+    if (!reading) {
+      out += base;
     } else {
       const parts = spanizeInternal(base, false);
       const text = parts.map(part => part.text).join("");
@@ -75,14 +83,6 @@ function projectRuby(raw: string, rubySpans?: TextSpan[]): string {
   }
   return out;
 }
-// Whole-token engine style form: <F14"content"> / [S...] (tag and content
-// combined, no separate closing tag). Inner content starts with a quote.
-const STYLE_WHOLE = /^(?:<[FS]\d*\s*([^<>]*)>|\[[FS]\d*\s*([^\[\]]*)\])$/i;
-// Bare tags with no content (only these are stripped blindly).
-const WRAP_STRIP = /<\/?[FS]\d*\s*>/gi;
-// Per-character timing tags (<W10>… / [W10]…): engine-only, never shown.
-const TIMING_STRIP = /[<[]W\d+[\]>]/gi;
-
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
@@ -107,23 +107,36 @@ export function spanize(raw: string): TextSpan[] {
   return spanizeInternal(prepareText(raw), true);
 }
 
-function stripStyleWrappers(s: string): string {
-  s = s.replace(TIMING_STRIP, "");
-  const whole = STYLE_WHOLE.exec(s);
-  if (whole) {
-    let inner = (whole[1] ?? whole[2]).trim();
-    if (inner.length >= 2 && "\"'「".includes(inner[0])) inner = inner.slice(1);
-    if (inner.length >= 1 && "\"'」".includes(inner[inner.length - 1])) inner = inner.slice(0, -1);
-    s = inner;
+// Consume numeric arguments before removing quotes or inline controls.
+// Otherwise the digits in e.g. <s0"23><s0 more"> become part of the speed.
+function projectStyles(raw: string): string {
+  const stack: { end: string; whisper: boolean }[] = [];
+  let whispers = 0;
+  const control = /<W\d+>|\[W\d+\]|<\/?[FS]\s*>|<F16(?!\d)\s*|[<\[][FS]\d+|[>\]]/gi;
+  let text = raw.replace(control, token => {
+    if (token.length === 1) {
+      const current = stack.at(-1);
+      if (!current || current.end !== token) return token;
+      stack.pop();
+      return current.whisper && --whispers === 0 ? "\u0004" : "";
+    }
+    if (token.endsWith(">") || token.endsWith("]")) return "";
+    const whisper = token.slice(1).trimEnd().toUpperCase() === "F16";
+    stack.push({ end: token[0] === "<" ? ">" : "]", whisper });
+    return whisper && whispers++ === 0 ? "\u0003" : "";
+  });
+  if (/^[<\[][FS]\d/i.test(raw) && /[>\]]$/.test(raw)) {
+    // Whitespace around a single quoted payload is framing. Spaces
+    // inside subsequent scopes can separate words and must survive.
+    if (/^(?:<[^<>]*>|\[[^\[\]]*\])$/.test(raw)) text = text.trim();
+    text = text.replace(/^(\u0003*)(?:"([\s\S]*)"|'([\s\S]*)'|「([\s\S]*)」)(\u0004*)$/, "$1$2$3$4$5");
   }
-  return s.replace(/<[FS]\d+([^<>]*)>/gi, (_m, inner: string) => inner).replace(WRAP_STRIP, "");
+  return text;
 }
 
 function spanizeInternal(raw: string, restore: boolean): TextSpan[] {
   const rubies: TextSpan[] = [];
-  const s = stripStyleWrappers(projectRuby(raw, rubies)
-    .replace(F16_A, (_m, inner: string) => `\u0003${inner}\u0004`)
-    .replace(F16_B, (_m, inner: string) => `\u0003${inner}\u0004`));
+  const s = projectStyles(projectRuby(raw, rubies));
   const out: TextSpan[] = [];
   let whisper = false;
   for (const token of s.split(/(\u0003|\u0004|\u0001\d+\u0005)/)) {
@@ -207,9 +220,7 @@ export function plainText(raw: string): string {
 }
 
 function plainTextInternal(raw: string, restore: boolean): string {
-  const s = stripStyleWrappers(projectRuby(raw)
-    .replace(F16_A, (_m, inner: string) => inner)
-    .replace(F16_B, (_m, inner: string) => inner))
+  const s = spanizeInternal(raw, false).map(span => span.text).join("")
     .replace(/\\k/g, "\n\n").replace(/\\n/g, "\n");
   return restore ? restoreEscapes(s) : s;
 }

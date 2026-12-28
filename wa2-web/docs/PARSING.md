@@ -30,8 +30,13 @@ Keep matching angle closers when stripping those brackets. In TodokanaiTL
 `2033` token 150, the payload itself is a complete lowercase `<s0"…">`
 speed scope. Both `s` and `S` are controls. The web reader uses the player's
 text speed and hides the scope and dialogue quotes. Adjacent style scopes
-remain separate. Legacy packs that lost the last closer are repaired at
-projection time for the typewriter, full line and plain text.
+remain separate only when the first scope closes at depth zero. Timing
+tags inside a whisper stay inside that scope. Parse numeric arguments
+before removing dialogue quotes so leading digits survive. Both the
+parser and reader remove unmatched dialogue closers inside a final style
+or before a wait while retaining quoted phrases. The reader restores
+missing nested closers in legacy packs for the typewriter, full line and
+plain text.
 
 ## Speaker latch validation (`valid_name`)
 
