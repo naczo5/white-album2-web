@@ -663,6 +663,14 @@ describe("merged stage timeline (txt images + bnr backdrops)", () => {
     })).toBe("");
   });
 
+  it("crops a wide CG from the left edge to the right while legacy stills stay centered", () => {
+    const pose = { x: 0, y: 0, scaleX: 1, scaleY: 1, angle: 0 };
+    const half = 349.5 / 1979 * 100;
+    expect(stageImageTransformCss(undefined, 1979, 720)).toBe("");
+    expect(stageImageTransformCss(pose, 1979, 720)).toContain(`translate(${half}%, 0%)`);
+    expect(stageImageTransformCss({ ...pose, x: 699 }, 1979, 720)).toContain(`translate(-${half}%, 0%)`);
+  });
+
   it("bak stems never fall through to v* CGs (op 146 = B%04d%1d%1d.tga)", () => {
     // Only the CG v100100 exists; the bak cue must NOT show it. The
     // previous backdrop (older cue) stays, matching the engine's failed

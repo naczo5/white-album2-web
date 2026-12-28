@@ -202,7 +202,36 @@ def test_clean_frag_debris():
 def test_inline_markup_preserved_for_renderer():
     toks = P.split_tokens(enc('"A?\\n<F16…B>"'))
     events, _ = P.parse_tokens(toks)
-    assert "<F16" in events[0]["text"]  # renderer strips to whisper spans
+    assert events[0]["text"] == r"A?\n<F16…B>"
+    assert P.strip_dialogue('「<s0"Example">」') == '<s0"Example">'
+    assert P.strip_dialogue('「<S0"Example">」') == '<S0"Example">'
+    assert P.strip_dialogue('「<Rbase|reading>」') == '<Rbase|reading>'
+
+
+def test_dialogue_preserves_scopes_but_discards_surplus_closers():
+    assert P.strip_dialogue('「<F16"Soft">>') == '<F16"Soft">'
+    assert P.strip_dialogue('「<S0A<W10>>>') == '<S0A<W10>>'
+    tok = '<s0First><W30><s0Second>'
+    events, _ = P.parse_tokens([tok])
+    assert events == [{"t": "narrate", "tok": 0, "text": tok}]
+    quiet = "<F16First><F16Second>"
+    events, _ = P.parse_tokens([quiet])
+    assert events[0]["text"] == quiet and events[0]["style"] == "whisper"
+
+
+def test_nested_controls_do_not_end_the_outer_style():
+    events, _ = P.parse_tokens(['<F16"A<W10><W20>B">'])
+    assert events[0]["text"] == "A<W10><W20>B"
+    assert events[0]["style"] == "whisper"
+    assert P.has_adjacent_styles(r"<S0a\><W10>tail><S0b>")
+
+
+def test_dialogue_closer_inside_controls_preserves_quoted_phrases():
+    assert P.strip_dialogue('「First<F16last」>') == 'First<F16last>'
+    assert P.strip_dialogue('「First<F16last">>') == 'First<F16last>'
+    assert P.strip_dialogue('「First" <w420>>') == 'First <w420>'
+    assert P.strip_dialogue('「A "word"<W10>」') == 'A "word"<W10>'
+    assert P.strip_dialogue('「A「word」<W10>」') == 'A「word」<W10>'
 
 
 def test_mega_options_merge_across_speaker_tags():

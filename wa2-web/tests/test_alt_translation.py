@@ -415,3 +415,10 @@ def test_corpus_rejoin_2411(tmp_path):
     joined = [t for t in texts if "edge of collapsing" in t]
     assert joined, "2411 narrative line missing"
     assert "made an impression" in joined[0]
+
+    # The JP dialogue brackets must leave the entire Todokanai style
+    # wrapper intact for the reader, without changing token/voice anchors.
+    scene = json.loads((out / "2033.json").read_text())["events"]
+    line = scene[147]
+    assert (line["t"], line["tok"]) == ("say", 150)
+    assert line["text"].lower().startswith('<s0"') and line["text"].endswith('">')

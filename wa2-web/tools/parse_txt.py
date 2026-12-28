@@ -145,7 +145,42 @@ def strip_dialogue(tok: str) -> str:
         tok = tok[1:]
     if tok.endswith(("\"", "'", "」", "』")):
         tok = tok[:-1]
-    return tok.strip().rstrip(">").strip()
+    # The JP spine can wrap an entire translated style token in dialogue
+    # brackets. Its closing '>' belongs to the text renderer, as do the
+    # ends of inline whisper, timing and ruby spans.
+    tok = tok.strip()
+    if tok.endswith(">"):
+        # An unbalanced JP opener can also donate a stray final '>'.
+        body = tok.rstrip(">")
+        depth = max(0, body.count("<") - body.count(">"))
+        tok = tok[:len(body) + depth].rstrip()
+        # A dialogue closer can sit inside the final whisper or before
+        # a wait. Remove only an unmatched outer closer, never a quoted
+        # phrase within the line.
+        tail = re.search(r'(["」』])(?=>*(?:\s*<[Ww]\d+>)*$)', tok)
+        if tail:
+            close = tail[1]
+            opener = {"」": "「", "』": "『"}.get(close)
+            unmatched = (tok.count(close) > tok.count(opener) if opener
+                         else tok.count(close) % 2 == 1)
+            if unmatched:
+                tok = tok[:tail.start()] + tok[tail.end():]
+    return tok
+
+
+def has_adjacent_styles(tok: str) -> bool:
+    """A second outer scope follows the first. Ignore nested controls."""
+    if not tok.startswith("<") or "><" not in tok:
+        return False
+    depth = 0
+    for m in re.finditer(r"\\.|[<>]", tok):
+        if m[0] == "<":
+            depth += 1
+        elif m[0] == ">":
+            depth -= 1
+            if depth == 0:
+                return tok.startswith("<", m.end())
+    return False
 
 
 def is_spoken(tok: str) -> bool:
@@ -245,6 +280,11 @@ def parse_tokens(toks: list[str]) -> tuple[list[dict], list[str]]:
             continue
         inner, style = strip_style(tok)
         if style is not None or inner != tok:
+            # Adjacent scopes are not one outer wrapper. Leave them intact
+            # for inline projection. Keep the line style since manuscript
+            # substitution can replace this text with an unmarked line.
+            if has_adjacent_styles(tok):
+                inner = tok
             # Whole-token style wrapper: content keeps dialogue status when
             # it reads as a spoken line (heuristic: a speaker is latched).
             # F16 (whisper size) is recorded; other sizes render plain.

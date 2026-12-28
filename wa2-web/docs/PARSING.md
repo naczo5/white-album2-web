@@ -23,6 +23,21 @@ Source: 205 + 49 Shift-JIS token streams from KCAP `en.pak` archives
 | `<Wn>`/`[Wn]` | per-char timing, stripped |
 | `[Rbase^reading]`, `[Rbase\|reading]`, `<Rbase\|reading>` | ruby (all three forms occur; the angle form is what the engine's JP lines carry) |
 
+### Dialogue markup and translation overlays
+
+The Japanese token supplies dialogue brackets around a translated payload.
+Keep matching angle closers when stripping those brackets. In TodokanaiTL
+`2033` token 150, the payload itself is a complete lowercase `<s0"…">`
+speed scope. Both `s` and `S` are controls. The web reader uses the player's
+text speed and hides the scope and dialogue quotes. Adjacent style scopes
+remain separate only when the first scope closes at depth zero. Timing
+tags inside a whisper stay inside that scope. Parse numeric arguments
+before removing dialogue quotes so leading digits survive. Both the
+parser and reader remove unmatched dialogue closers inside a final style
+or before a wait while retaining quoted phrases. The reader restores
+missing nested closers in legacy packs for the typewriter, full line and
+plain text.
+
 ## Speaker latch validation (`valid_name`)
 
 A bare token immediately followed by a quoted line *may* be a speaker
@@ -460,6 +475,7 @@ census itself is also confirmed: all 21 cells reproduce, and subs
 | `(4,192)` + `[id,x,y,angle]` | SetBmpRoll sets pivot and angle; peer converts the signed 32-bit product `angle * 360` divided by 4096 to degrees. No corpus uses; not emitted or rendered. | high (`scene_bitmaps.cpp` case 192) |
 | `(4,180)` / `(4,188)` / `(4,190)` / `(4,191)` | BMP release `[id]`, move `[id,x,y]`, rect `[id,x,y,w,h]`, zoom `[id,pivotX,pivotY,scale]`; emitted as `bmpRelease`/`bmpMove`/`bmpScale` (`z` `0..255`, `scale` `0..100` matching `scene_bitmaps.cpp:72`). Zoom changes pivot, not position. **`(4,190)` `SetBmpZoom` stays gated**: all 17 corpus statements load runtime globals `(2,49)/(2,50)/(2,48)/(2,33)` (`BMP-1`) | high (`scene_bitmaps.cpp` 188–191 + corpus audit) |
 | `(4,210..214)` | dynamic 60 Hz background camera: `S` `210` pan (`675` hits), `Z` `211` zoom+pivot (`124` hits), `R` `212` angle+pivot, `WSZ` `213` barrier (`5` hits), `StopSZR` `214` pause/stop (`11` hits); easings `0..4` match `WA2.exe 0x401920` / `SceneCamera::ease` | high (`WA2.exe 0x455e50..0x455ef0` + `scene_camera.cpp` + corpus) |
+| Oversized CG crop | The stage centers the raster, so translate by half of each excess dimension minus the requested source coordinate, before scale and rotation. An explicit zero selects the top left. Stills without camera metadata retain centered framing. In `2033` ev 139, `(4,227)` at EN offset `0x4e28` starts the 1280×2160 image at Y 1440. `(4,210)` at `0x4ed0` pans to 0 over 1750 ticks. | high (native pan handler `0x455e50`, centering arithmetic `0x401b27..0x401b56`, Android `SceneBackground::update` and `SceneCamera::dispatch`, six BYOA panorama moves) |
 | `(4,135)` / `(4,136)` / `(4,233)` / `(4,234)` / `(4,236)` | `K` (`waitKey`, `2` hits; auto-completes during `DemoMode`/`autoDelay`), `SetDemoMode` (`demoMode`, `49` hits, 60 Hz `ticks`), `NB`/`NBR` (`novelHide`, `555` hits, fades `.reader.novel-mode .reader-bottom` only during transition phases while keeping settled destination message text visible under `.novel-backing-hidden`), `Wait2` (`[frames, rel, uninterruptible, readable]`, `135` readable waits, `waitRelative` ms mode + `waitReadable` unread click lock cleared once read or in Scene Replay) | high (`WA2.exe 0x40add0`/`0x40af20`/`0x403e7f` + `scene_controls.cpp` + `scene_novel.cpp` + corpus) |
 | `(4,194)` + `[frames,0,flag]` | engine Wait in 60 Hz frames (`6,650` main-pak statements, max `600` frames). Emitted as `wait` for all scripts in `bnr.json` (including MAO `_N` splits such as `2504_2`, with `waitUninterruptible: true` when `flag != 0` as in `2010`'s 16 uses; ms-mode `arg1 != 0` stays gated) and consumed by the inter-event transition sequencer (`web/src/ui/transition.ts`) + BMP clock on forward playback; clicks settle immediately, Skip honors `waitUninterruptible`, and seeks/save-loads never wait | high (Android `SceneControls::dispatch` case 194; corpus census) |
 | `(4,220)` + `[flag]` / `(4,221)` + `[flag,ignored]` | NovelMode / EroMode state toggles (peer `0xdc`/`0xdd`). Emitted as `novel`/`ero`; NovelMode restyles the text plate. EroMode drives the original `ero_voice` filter: when **Female voices only** is checked, the protagonist (speaker 0 from `(4,138)` arg0) is muted; other speakers remain audible; default unchecked = 通常再生 (`ero_voice=0`). The data is `voicemap.chars` | high (Android `scene_controls.cpp` and `scene_voices.cpp`; peer handlers) |

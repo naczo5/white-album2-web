@@ -24,6 +24,59 @@ describe("text projection", () => {
     expect(html).not.toContain("whisper");
   });
 
+  it("projects complete and legacy clipped dialogue wrappers consistently", () => {
+    for (const raw of ['<s0"Example">', '<s0"Example"', '<S0"Example"']) {
+      expect(spanize(raw)).toEqual([{ text: "Example" }]);
+      expect(renderText(raw)).toBe("<span>Example</span>");
+      expect(plainText(raw)).toBe("Example");
+    }
+    expect(spanize('<F16"Soft"')).toEqual([{ text: "Soft", whisper: true }]);
+    expect(plainText("A<W10")).toBe("A");
+    expect(spanize("<F16<Rbase|reading> tail")).toEqual([
+      { text: "base", ruby: "reading", whisper: true }, { text: " tail", whisper: true },
+    ]);
+    expect(plainText("First><W30><s0Second")).toBe("FirstSecond");
+    expect(plainText('<F16"First><F16Second">')).toBe("FirstSecond");
+    expect(plainText("<S0「First><S0Second」>")).toBe("FirstSecond");
+    expect(plainText("First<W10>next><s0Second")).toBe("FirstnextSecond");
+    expect(plainText("<S0First><W30><s0Second>")).toBe("FirstSecond");
+    expect(plainText('A<Rbase|reading')).toBe("Abase");
+    expect(plainText(String.raw`\<s0"Literal"`)).toBe('<s0"Literal"');
+    expect(plainText("x <something")).toBe("x <something");
+  });
+
+  it.each([
+    ['<F16"A<W10><W20>B">', "AB", true],
+    ['<F14 "23" >', "23", false],
+    ["<S0A<W10", "A", false],
+    ['<s0"23><s0 more">', "23 more", false],
+    ["<F16A<S0B<F16C>>D>", "ABCD", true],
+  ] as const)("projects nested controls and numeric text in %s", (raw, text, whisper) => {
+    expect(spanize(raw)).toEqual([{ text, ...(whisper && { whisper }) }]);
+    expect(renderText(raw)).toBe(`<span${whisper ? ' class="whisper"' : ""}>${text}</span>`);
+    expect(plainText(raw)).toBe(text);
+  });
+
+  it("keeps numbers that follow a style prefix in ruby bases", () => {
+    expect(plainText("<S0<R23|reading>>")).toBe("23");
+    expect(spanize("<S0<R23|reading>>")).toEqual([{ text: "23", ruby: "reading" }]);
+  });
+
+  it("removes orphan dialogue closers through trailing controls only", () => {
+    for (const raw of ['End"<w420>', 'End"<w420', "End」<W10>"]) {
+      expect(plainText(raw)).toBe("End");
+      expect(spanize(raw)).toEqual([{ text: "End" }]);
+      expect(renderText(raw)).toBe("<span>End</span>");
+    }
+    for (const raw of ['A<F16last">', 'A<F16last"', "A<F16last」>"]) {
+      expect(plainText(raw)).toBe("Alast");
+      expect(spanize(raw)).toEqual([{ text: "A" }, { text: "last", whisper: true }]);
+      expect(renderText(raw)).toBe('<span>A</span><span class="whisper">last</span>');
+    }
+    expect(plainText('A "word"<W10>')).toBe('A "word"');
+    expect(plainText("A「word」<W10>")).toBe("A「word」");
+  });
+
   it("keeps content of mid-string wrappers", () => {
     expect(plainText("a<F14b>c")).toBe("abc");
     expect(renderText("a<F14b>c")).toContain("abc");
