@@ -15,9 +15,8 @@ at build time.
    `git ls-files | grep -E "public/data|public/assets|\.pak$|\.ogg$"`.
    Committed JSON (`wa2-web/data/`, `docs/`) holds only short functional
    labels (choice options), flag/opcode names, and our annotations.
-   **Exception:** `wa2-web/docs/preview.webp` is the one permitted
-   promotional UI screenshot; see `docs/LEGAL.md`. Do not add other game
-   screenshots to the repo.
+   Do not commit game screenshots to the repo; README previews are hosted
+   externally (see `wa2-web/docs/LEGAL.md`).
 2. **Static analysis only for RE.** Never launch the game, Wine, windows,
    screenshots, or input automation on the user's machine. Disassemble and
    parse; do not execute. Evidence standard: file offsets, statement dumps,
@@ -34,7 +33,7 @@ at build time.
    must never be broken or silently lost for current players. Never rename,
    remove, or alter the format of existing storage keys
    (`wa2web[.<ns>].{autosave,quicksave,slot.0..99,profile,read,native.imports,lastBackupAt}`
-   and `wa2web.{spoiler,fontSize,textSpeed,autoDelay,voiceVol,seVol,bgmVol,eroVoice,skipRead,dev,unlockAllChoices,hideUnrevealed,translation,translationPicked,cc,uiLang}`)
+   and `wa2web.{spoiler,fontSize,windowOpacity,textSpeed,autoDelay,voiceVol,seVol,bgmVol,eroVoice,skipRead,dev,unlockAllChoices,hideUnrevealed,translation,translationPicked,cc,uiLang}`)
    without a backward-compatible, test-pinned migration. Every change that
    touches saves, profiles, settings, read tracking, routing flags, or
    namespaces MUST be explicitly verified (including round-trip, legacy

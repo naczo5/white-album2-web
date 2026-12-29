@@ -60,6 +60,12 @@ export type CheckedSaveResult =
   | { ok: true; save: SaveData }
   | { ok: false; corrupt: boolean };
 
+export const DEFAULT_WINDOW_OPACITY = 65;
+
+export function clampWindowOpacity(value: unknown): number {
+  return Math.round(clampNumber(value, DEFAULT_WINDOW_OPACITY, 20, 100));
+}
+
 export function clampFont(n: number): number {
   if (!Number.isFinite(n)) return 18;
   return Math.max(14, Math.min(26, Math.round(n)));
@@ -107,6 +113,7 @@ export const SETTINGS_DEFAULTS: StoredSettings = {
 const SETTINGS_KEYS = [
   "wa2web.spoiler",
   "wa2web.fontSize",
+  "wa2web.windowOpacity",
   "wa2web.textSpeed",
   "wa2web.autoDelay",
   "wa2web.voiceVol",
@@ -552,6 +559,7 @@ export function sanitizeStoredSettings(raw: unknown): StoredSettings {
   return {
     spoiler: typeof raw.spoiler === "boolean" ? raw.spoiler : d.spoiler,
     fontSize: clampFont(typeof raw.fontSize === "number" ? raw.fontSize : d.fontSize),
+    ...(typeof raw.windowOpacity === "number" && { windowOpacity: clampWindowOpacity(raw.windowOpacity) }),
     textSpeed: clampNumber(raw.textSpeed, d.textSpeed, 0, 120),
     autoDelay: clampNumber(raw.autoDelay, d.autoDelay, 0, 8000),
     voiceVol: clampNumber(raw.voiceVol, d.voiceVol, 0, 1),
@@ -573,10 +581,12 @@ export function sanitizeStoredSettings(raw: unknown): StoredSettings {
 
 export function readStoredSettings(storage: Storage | null): StoredSettings {
   const d = SETTINGS_DEFAULTS;
+  const opacity = safeGet(storage, "wa2web.windowOpacity");
   const ccRaw = safeGet(storage, "wa2web.cc");
   return {
     spoiler: safeGet(storage, "wa2web.spoiler") === "1",
     fontSize: clampFont(Number(safeGet(storage, "wa2web.fontSize") ?? d.fontSize)),
+    ...(opacity !== null && { windowOpacity: clampWindowOpacity(opacity) }),
     textSpeed: clampNumber(safeGet(storage, "wa2web.textSpeed"), d.textSpeed, 0, 120),
     autoDelay: clampNumber(safeGet(storage, "wa2web.autoDelay"), d.autoDelay, 0, 8000),
     voiceVol: clampNumber(safeGet(storage, "wa2web.voiceVol"), d.voiceVol, 0, 1),
@@ -620,6 +630,7 @@ export function writeStoredSettings(storage: Storage | null, s: Partial<StoredSe
     }
     if (s.cc !== undefined) storage.setItem("wa2web.cc", s.cc ? "1" : "0");
     if (s.uiLang !== undefined) storage.setItem("wa2web.uiLang", sanitizeUiLang(s.uiLang));
+    if (s.windowOpacity !== undefined) storage.setItem("wa2web.windowOpacity", String(clampWindowOpacity(s.windowOpacity)));
     return true;
   } catch {
     return false;

@@ -41,7 +41,7 @@ Check every applicable gate; flag missing runs explicitly:
    ```
    Also inspect `git diff --cached` / PR file list for scenario text, art,
    audio, movies, subtitles, or secrets (`.env`). Allowed exceptions only:
-   `wa2-web/docs/preview.webp`, `wa2-web/web/public/_headers`, and the
+   `wa2-web/web/public/_headers`, and the
    engine-owned snowflake favicon/PWA icons (`apple-touch-icon.png`,
    `icon-192.png`, `icon-512.png`, `og-image.png`).
 2. **Tools & corpus gates** (when `wa2-web/tools/`, `wa2-web/data/`, or parsers

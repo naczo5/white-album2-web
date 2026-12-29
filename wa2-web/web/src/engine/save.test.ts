@@ -538,6 +538,7 @@ describe("saves", () => {
     writeStoredSettings(srcStorage, {
       spoiler: true,
       fontSize: 22,
+      windowOpacity: 80,
       textSpeed: 0,
       autoDelay: 3500,
       voiceVol: 0.8,
@@ -627,6 +628,7 @@ describe("saves", () => {
     expect(readStoredSettings(dstStorage)).toEqual({
       spoiler: true,
       fontSize: 22,
+      windowOpacity: 80,
       textSpeed: 0,
       autoDelay: 3500,
       voiceVol: 0.8,
@@ -663,6 +665,48 @@ describe("saves", () => {
     // key still counts as chosen (no locale re-detection on every load).
     storage.setItem("wa2web.uiLang", "fr");
     expect(readStoredUiLang(storage)).toBe("en");
+  });
+
+  it("keeps local window opacity across legacy restores and reports quota failures", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    } as Storage;
+    const { backup } = buildFullBackup(storage);
+    expect(backup.settings.windowOpacity).toBeUndefined();
+    writeStoredSettings(storage, { windowOpacity: 70 });
+    const parsed = parseJsonImport(serializeBackup(backup));
+    if (parsed.kind !== "backup") throw new Error("expected a full backup");
+    expect(restoreFullBackup(storage, parsed.backup).ok).toBe(true);
+    expect(readStoredSettings(storage).windowOpacity).toBe(70);
+    const current = buildFullBackup(storage).backup;
+    storage.setItem("wa2web.windowOpacity", "300");
+    expect(readStoredSettings(storage).windowOpacity).toBe(100);
+    storage.setItem("wa2web.windowOpacity", "5");
+    expect(readStoredSettings(storage).windowOpacity).toBe(20);
+    storage.setItem("wa2web.windowOpacity", "bad");
+    expect(readStoredSettings(storage).windowOpacity).toBe(65);
+    // Malformed / out-of-range backup JSON values must be sanitized too.
+    const badBackup = { ...current, settings: { ...current.settings, windowOpacity: "80" as unknown as number } };
+    const badParsed = parseJsonImport(serializeBackup(badBackup));
+    if (badParsed.kind !== "backup") throw new Error("expected backup");
+    expect(badParsed.backup.settings.windowOpacity).toBeUndefined();
+    const clampedBackup = { ...current, settings: { ...current.settings, windowOpacity: 500 } };
+    const clampedParsed = parseJsonImport(serializeBackup(clampedBackup));
+    if (clampedParsed.kind !== "backup") throw new Error("expected backup");
+    expect(clampedParsed.backup.settings.windowOpacity).toBe(100);
+    const lowBackup = { ...current, settings: { ...current.settings, windowOpacity: 5.4 } };
+    const lowParsed = parseJsonImport(serializeBackup(lowBackup));
+    if (lowParsed.kind !== "backup") throw new Error("expected backup");
+    expect(lowParsed.backup.settings.windowOpacity).toBe(20);
+    storage.setItem = (key, value) => {
+      if (key === "wa2web.windowOpacity") throw new DOMException("Full", "QuotaExceededError");
+      store.set(key, value);
+    };
+    expect(writeStoredSettings(storage, { windowOpacity: 50 })).toBe(false);
+    expect(restoreFullBackup(storage, current).failed).toContain("settings");
   });
 
   it("defaults uiLang to en for legacy settings and rejects invalid values", () => {

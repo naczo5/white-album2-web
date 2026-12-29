@@ -477,6 +477,7 @@ describe("overlay movie host re-entrancy (M-B)", () => {
           this.children = [];
         }
       }
+      focus(): void {}
       querySelector(sel: string): MiniEl | null {
         if (sel === ":scope > .movie-layer") {
           return this.children.find((c) => c.className.includes("movie-layer")) ?? null;
@@ -508,13 +509,31 @@ describe("overlay movie host re-entrancy (M-B)", () => {
       url: "assets/movie/mv010.mp4",
       subtitleUrl: null,
       volume: 1,
-      canSkip: true,
+      canSkip: false,
     });
     expect(body.children).toContain(ov1 as unknown as MiniEl);
     expect(hasOverlayMovie()).toBe(true);
+    const first = body.children[0]!.querySelector(":scope > .movie-layer")!;
+    expect(first.querySelector('[data-m="skip"]')!.hidden).toBe(true);
+    expect(first.querySelector(".movie-hint")!.textContent).toBe("M mutes · C toggles subtitles");
 
-    // Re-invoking (e.g. Enter on still-focused Play button) while mv01 plays must
-    // tear down ov1 cleanly and leave the replacement ov2 mounted and playing.
+    // Missing movie file (url: null) with canSkip: false must tear down the
+    // active ov1 overlay and show the missing-file card cleanly.
+    const ovMissing = openOverlayMovie({
+      id: "mv01",
+      url: null,
+      subtitleUrl: null,
+      volume: 1,
+      canSkip: false,
+    });
+    expect(ovMissing).not.toBe(ov1);
+    expect(ov1.parentElement).toBeNull();
+    expect(body.children).toEqual([ovMissing as unknown as MiniEl]);
+    const missLayer = body.children[0]!.querySelector(":scope > .movie-layer")!;
+    expect(missLayer.querySelector(".movie-missing")!.hidden).toBe(false);
+
+    // Re-invoking (e.g. Enter on still-focused Play button) while ovMissing is
+    // mounted must tear it down cleanly and leave ov2 mounted and playing.
     const ov2 = openOverlayMovie({
       id: "mv02",
       url: "assets/movie/mv020.mp4",
@@ -522,10 +541,12 @@ describe("overlay movie host re-entrancy (M-B)", () => {
       volume: 1,
       canSkip: true,
     });
-    expect(ov2).not.toBe(ov1);
-    expect(ov1.parentElement).toBeNull();
+    expect(ov2).not.toBe(ovMissing);
+    expect(ovMissing.parentElement).toBeNull();
     expect(body.children).toEqual([ov2 as unknown as MiniEl]);
     expect(hasOverlayMovie()).toBe(true);
+    const next = body.children[0]!.querySelector(":scope > .movie-layer")!;
+    expect(next.querySelector('[data-m="skip"]')!.hidden).toBe(false);
 
     // Stale teardown targeting ov1 must never remove ov2.
     closeOverlayMovie(ov1);

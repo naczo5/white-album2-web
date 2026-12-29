@@ -2,6 +2,8 @@ import { loadManifest, movieUrl, subtitleUrl, voiceUrl, voiceUrlByKey } from "./
 import { Router, chapterOfScript } from "./engine/router";
 import {
   clampFont,
+  clampWindowOpacity,
+  DEFAULT_WINDOW_OPACITY,
   effectiveChannelGain,
   formatBytes,
   getBrowserStorage,
@@ -57,6 +59,7 @@ import { newWheelState, normalizeWheelDelta, wheelDirectionGesture } from "./eng
 import { applyBgmVolume, applySeVolume, applyVoiceVolume, armWheelCooldown, cancelTouchGesture, ingestReadKeys, installLutFilters, pauseReader, pushLog, renderReader, replaceReadKeys, resetAudioCursors, resetPaintState, resetSkip, resolveReaderKey, resumeAudio, setBgmLookup, setBnrLookup, setReaderLive, setScenarioLookup, setSpeakerLookup, setSkipping, setTextHidden, setVoiceChrLookup, setVoiceLookup, setVoiceVolLookup, skipLatches, stopLineVoice, stopSceneAudio, suspendAudio, toggleText } from "./ui/reader";
 import { closeOverlayMovie, hasOverlayMovie, openOverlayMovie, setMovieVolume, stopMovie } from "./ui/movie";
 import { applyProfileToRun, exportFullBackupAction, handleJsonImportFile, renderSaves, type BackupRestoredInfo } from "./ui/saves";
+import { installInterfaceArt } from "./ui/skin";
 import "./style.css";
 
 type Screen = "title" | "read" | "flow" | "guide" | "special" | "extras" | "saves" | "log" | "settings";
@@ -64,6 +67,7 @@ type Screen = "title" | "read" | "flow" | "guide" | "special" | "extras" | "save
 interface Settings {
   spoiler: boolean;
   fontSize: number;
+  windowOpacity?: number;
   textSpeed: number; // chars/sec, 0 = instant
   autoDelay: number; // ms, 0 = off
   voiceVol: number; // 0..1
@@ -99,6 +103,7 @@ const bootUiLang: UiLang = storedUiLang ?? detectBrowserUiLang(
 const settings: Settings = {
   spoiler: initialSettings.spoiler,
   fontSize: initialSettings.fontSize,
+  windowOpacity: initialSettings.windowOpacity,
   textSpeed: initialSettings.textSpeed,
   autoDelay: initialSettings.autoDelay,
   voiceVol: initialSettings.voiceVol,
@@ -218,10 +223,14 @@ function openExtrasMovie(mv: MovieSlot): void {
 let data: GameData;
 let router: Router;
 let save: SaveData;
+// Browser storage can be blocked or full. Keep Continue and New game
+// distinct for the live run even when it cannot be written to disk.
+let hasRun = false;
 /** Global progress imported from `Sys.sav` (read lines, endings, unlocks).
  * Lives outside `save` so a new game or a slot load never erases it. */
 let profile: SysProfile | null = null;
 let screen: Screen = "title";
+let settingsSection = "reading";
 /** External BYOA pack root configured via VITE_PACK_URL (main path for
  * decoupled hosting) or overridden via `?pack=`. Nothing copyrighted is
  * committed to this repo. See docs/BYOA.md. */
@@ -285,6 +294,7 @@ function handleBackupRestored(
   const translationChanged = nextTx !== activeTranslation && translations.length > 1;
   settings.spoiler = backup.settings.spoiler;
   settings.fontSize = backup.settings.fontSize;
+  settings.windowOpacity = backup.settings.windowOpacity ?? settings.windowOpacity;
   settings.textSpeed = backup.settings.textSpeed;
   settings.autoDelay = backup.settings.autoDelay;
   settings.voiceVol = backup.settings.voiceVol;
@@ -316,10 +326,12 @@ function handleBackupRestored(
 
   // Sync live `save` with the restored autosave (without jumping into reader).
   const auto = data.demo ? null : (readAutosave(storage) ?? backup.autosave);
+  hasRun = false;
   if (auto) {
     const sc = router.scripts.get(auto.position.script);
     if (sc && auto.position.event < sc.events.length) {
       save = auto;
+      hasRun = true;
     } else {
       save = freshStart();
     }
@@ -554,6 +566,7 @@ async function boot(): Promise<void> {
   const manifest = data.demo
     ? null
     : await loadManifest(packBase ? `${packBase}/assets/manifest.json` : "assets/manifest.json");
+  if (manifest) installInterfaceArt(app);
   assetsMissing = !data.demo && !!packBase && !manifest;
   setBootStatus(t("bootStage"));
   if (data.luts) {
@@ -576,6 +589,7 @@ async function boot(): Promise<void> {
     const autoScript = router.scripts.get(auto.position.script);
     if (autoScript && auto.position.event < autoScript.events.length) {
       save = auto;
+      hasRun = true;
     } else {
       save = freshStart();
     }
@@ -834,6 +848,7 @@ function freshStart(): SaveData {
 }
 
 function applySettings(): void {
+  document.documentElement.style.setProperty("--window-opacity", String((settings.windowOpacity ?? DEFAULT_WINDOW_OPACITY) / 100));
   document.documentElement.style.setProperty("--fontsize", `${settings.fontSize}px`);
 }
 
@@ -960,31 +975,8 @@ function chapterLabel(script: string): string {
   return CHAPTER_LABEL[chapterOfScript(script)] ? t(CHAPTER_LABEL[chapterOfScript(script)]) : t("chSpecial");
 }
 
-/** Drawn snowflake mark (not game art): six branched arms around a small
- * ice core, with the interface's cyan-to-rose rim light. */
-function snowflakeSvg(): string {
-  const arm = `
-    <path d="M110 108V10" />
-    <path d="M110 36l-16-15M110 36l16-15" />
-    <path d="M110 64l-11-10M110 64l11-10" />
-    <path d="M110 10l-7-7M110 10l7-7" />`;
-  const arms = [0, 60, 120, 180, 240, 300]
-    .map((deg) => `<g transform="rotate(${deg} 110 110)">${arm}</g>`)
-    .join("");
-  return `<svg class="snowflake-mark" viewBox="0 0 220 220" fill="none" aria-hidden="true">
-    <defs>
-      <linearGradient id="sf-rim" x1="20" y1="20" x2="200" y2="200" gradientUnits="userSpaceOnUse">
-        <stop offset="0" stop-color="#f4ffff" stop-opacity=".95" />
-        <stop offset=".45" stop-color="#8ff4ed" stop-opacity=".7" />
-        <stop offset=".78" stop-color="#5ad4d4" stop-opacity=".42" />
-        <stop offset="1" stop-color="#f3b6cf" stop-opacity=".5" />
-      </linearGradient>
-    </defs>
-    <g stroke="url(#sf-rim)" stroke-width="1.7" stroke-linecap="round">${arms}</g>
-    <circle cx="110" cy="110" r="7" stroke="url(#sf-rim)" stroke-width="1.7" />
-    <circle cx="110" cy="110" r="2.2" fill="#dffcff" fill-opacity=".8" />
-  </svg>`;
-}
+// Keep the inline loading screen ornament for the asset-free title.
+const snowflake = document.querySelector("#boot .snowflake-mark")?.outerHTML ?? "";
 
 /** `<kbd>` chips for the Controls list. Key names are escaped here, so the
  * dictionary templates above can place them in any order (word order differs
@@ -1076,19 +1068,16 @@ function updateDocumentTitle(): void {
 function render(): void {
   updateDocumentTitle();
   if (screen === "title") {
-    const autoNow = data.demo ? null : readAutosave(getBrowserStorage());
-    const autoScript = autoNow ? router.scripts.get(autoNow.position.script) : null;
-    const hasContinue = !!autoNow && !!autoScript && autoNow.position.event < autoScript.events.length;
-    const at = hasContinue ? autoNow! : save;
-    const primary = data.demo ? t("menuStartDemo") : hasContinue ? t("menuContinue") : t("menuStart");
+    const hasContinue = !data.demo && hasRun;
+    const primary = data.demo ? t("menuStartDemo") : hasContinue ? t("menuContinue") : t("menuNewGame");
     const primarySub = data.demo
       ? escapeHtml(t("menuDemoSub"))
       : hasContinue
         ? (settings.dev
-          ? `${escapeHtml(chapterLabel(at.position.script))} · ${escapeHtml(at.position.script)}:${at.position.event}`
-          : `${escapeHtml(sceneLabel(at.position.script, data.flow, {
+          ? `${escapeHtml(chapterLabel(save.position.script))} · ${escapeHtml(save.position.script)}:${save.position.event}`
+          : `${escapeHtml(sceneLabel(save.position.script, data.flow, {
             spoiler: true, visited: true,
-            bnr: data.bnr?.recs?.[at.position.script],
+            bnr: data.bnr?.recs?.[save.position.script],
           }))} · ${escapeHtml(t("menuContinueSub"))}`)
         : escapeHtml(t("menuStartSub"));
     app.innerHTML = `
@@ -1104,7 +1093,7 @@ function render(): void {
           <div class="title-logo">
             <span class="title-over">ホワイトアルバム2</span>
             <h1><span>WHITE</span><span>ALBUM</span><b>2</b></h1>
-            <div class="title-sub">Extended Edition <span class="web">· web port${data.demo ? escapeHtml(t("chDemoSuffix")) : packFromQuery ? escapeHtml(t("chExternalPackSuffix")) : ""}</span></div>
+            <div class="title-sub">Extended Edition <span class="web">· web port${data.demo ? escapeHtml(t("chDemoSuffix")) : ""}</span></div>
           </div>
           ${data.demo && packBase ? `<div class="warn-box">${escapeHtml(t("warnPackNotLoaded", { path: packBase }))}</div>` : ""}
           ${data.demo && !packBase ? `<div class="warn-box">${escapeHtml(t("warnEngineDemo"))}</div>` : ""}
@@ -1112,19 +1101,22 @@ function render(): void {
           ${!data.demo && data.translationFallback ? `<div class="warn-box">${escapeHtml(t("warnTranslationFallback"))}</div>` : ""}
           ${!data.demo && data.incomplete.length > 0 ? `<div class="warn-box">${escapeHtml(t("warnDataIncomplete", { n: data.incomplete.length, list: data.incomplete.slice(0, 5).join(", ") }))}</div>` : ""}
           <nav class="menu" aria-label="${escapeAttr(t("mainMenu"))}">
-            <button data-m="read" class="primary">${escapeHtml(primary)}<span class="mi-sub">${primarySub}</span></button>
-            <button data-m="new">${escapeHtml(data.demo ? t("menuRestartDemo") : t("menuNewGame"))}</button>
-            <button data-m="flow">${escapeHtml(t("menuFlowchart"))}</button>
-            <button data-m="guide">${escapeHtml(t("menuGuide"))}</button>
-            <button data-m="extras">${escapeHtml(t("menuExtras"))}</button>
-            <button data-m="special">${escapeHtml(t("menuSpecial"))}</button>
+            ${hasContinue ? `<button data-m="new">${escapeHtml(t("menuNewGame"))}</button>` : ""}
+            <button data-m="${hasContinue || data.demo ? "read" : "new"}" class="primary">${escapeHtml(primary)}<span class="mi-sub">${primarySub}</span></button>
             <button data-m="saves">${escapeHtml(t("menuSaves"))}</button>
             <button data-m="settings">${escapeHtml(t("menuSettings"))}</button>
+            <button data-m="extras">${escapeHtml(t("menuExtras"))}</button>
+            <button data-m="special">${escapeHtml(t("menuSpecial"))}</button>
+            <div class="route-tools">
+              <button data-m="flow">${escapeHtml(t("menuFlowchart"))}</button>
+              <button data-m="guide">${escapeHtml(t("menuGuide"))}</button>
+              ${data.demo ? `<button data-m="new">${escapeHtml(t("menuRestartDemo"))}</button>` : ""}
+            </div>
           </nav>
         </div>
-        <div class="title-art">${snowflakeSvg()}</div>
+        <div class="title-art">${snowflake}</div>
         <div class="title-foot">
-          <span>${escapeHtml(t("titleFooterLeft"))}</span>
+          <span>${escapeHtml(t("titleFooterLeft"))}${!data.demo && packFromQuery ? escapeHtml(t("chExternalPackSuffix")) : ""}</span>
           <span>${escapeHtml(t("footerRight"))} · <a href="https://github.com/naczo5/white-album2-web" target="_blank" rel="noopener noreferrer">GitHub</a></span>
         </div>
       </div>`;
@@ -1134,11 +1126,6 @@ function render(): void {
     app.querySelectorAll("[data-m]").forEach((b) =>
       b.addEventListener("click", () => {
         const m = (b as HTMLElement).dataset.m!;
-        if (m === "read" && !hasContinue && shouldAskTranslation(translations, data.demo, translationPicked)) {
-          // Ask once before the first playthrough starts.
-          showTranslationChoice(false);
-          return;
-        }
         if (m === "new") {
           if (shouldAskTranslation(translations, data.demo, translationPicked)) {
             showTranslationChoice(hasContinue);
@@ -1156,6 +1143,7 @@ function render(): void {
     return;
   }
   if (screen === "read") {
+    if (!router.replay) hasRun = true;
     let readerEl = app.firstElementChild as HTMLElement | null;
     if (!readerEl || readerEl.id !== "reader") {
       app.innerHTML = `<div id="reader"></div>`;
@@ -1509,10 +1497,12 @@ function render(): void {
     return;
   }
   if (screen === "settings") {
-    app.innerHTML = `<div class="screen">
+    const opacity = settings.windowOpacity ?? DEFAULT_WINDOW_OPACITY;
+    app.innerHTML = `<div class="screen settings-screen">
       ${screenHead(t("settingsTitle"), t("settingsSub"))}
+      <nav class="settings-nav" aria-label="${escapeAttr(t("settingsTitle"))}"></nav>
       <div class="settings">
-        <section class="settings-group">
+        <section class="settings-group" id="settings-language">
           <h3>${escapeHtml(t("settingsLanguageGroup"))}</h3>
           <label class="setting">
             <span class="setting-label">${escapeHtml(t("settingsUiLang"))}<small>${escapeHtml(t("settingsUiLangDesc"))}</small></span>
@@ -1529,7 +1519,7 @@ function render(): void {
           </label>
           ${(() => { const cur = translations.find((tx) => tx.id === activeTranslation); return cur?.repo ? `<p class="setting-note">${escapeHtml(cur.desc ?? "")} <a href="${escapeAttr(cur.repo)}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("settingsSourceRepo"))}</a></p>` : cur?.desc ? `<p class="setting-note">${escapeHtml(cur.desc)}</p>` : ""; })()}` : ""}
         </section>
-        <section class="settings-group">
+        <section class="settings-group" id="settings-reading">
           <h3>${escapeHtml(t("settingsReadingGroup"))}</h3>
           <label class="setting">
             <span class="setting-label">${escapeHtml(t("settingsTextSize"))}<small>${escapeHtml(t("settingsTextSizeDesc"))}</small></span>
@@ -1547,9 +1537,14 @@ function render(): void {
             <span class="setting-label">${escapeHtml(t("settingsSkipRead"))}<small>${escapeHtml(t("settingsSkipReadDesc"))}</small></span>
             <input type="checkbox" id="sr" ${settings.skipRead ? "checked" : ""}>
           </label>
+          <label class="setting">
+            <span class="setting-label">${escapeHtml(t("settingsOpacity"))}</span>
+            <span class="range-row"><input type="range" id="opacity" min="20" max="100" step="5" value="${opacity}"><span class="range-out" id="opacity-val">${t("pct", { n: opacity })}</span></span>
+          </label>
+          <div class="reading-sample">${escapeHtml(t("settingsSample"))}</div>
         </section>
 
-        <section class="settings-group">
+        <section class="settings-group" id="settings-audio">
           <h3>${escapeHtml(t("settingsAudioGroup"))}</h3>
           <label class="setting">
             <span class="setting-label">${escapeHtml(t("settingsMasterVol"))}<small>${escapeHtml(t("settingsMasterVolDesc"))}</small></span>
@@ -1581,7 +1576,7 @@ function render(): void {
           </label>
         </section>
 
-        <section class="settings-group">
+        <section class="settings-group" id="settings-flow">
           <h3>${escapeHtml(t("flowGroup"))}</h3>
           <label class="setting">
             <span class="setting-label">${escapeHtml(t("spoilerTitle"))}<small>${escapeHtml(t("spoilerDesc"))}</small></span>
@@ -1601,7 +1596,7 @@ function render(): void {
           </label>
         </section>
 
-        <section class="settings-group">
+        <section class="settings-group" id="settings-data">
           <h3>${escapeHtml(t("dataGroup"))}</h3>
           <p class="setting-note">${escapeHtml(t("backupNote"))}</p>
           <div class="save-row settings-backup-row">
@@ -1611,7 +1606,7 @@ function render(): void {
           </div>
         </section>
 
-        <section class="settings-group">
+        <section class="settings-group" id="settings-app">
           <h3>${escapeHtml(t("pwaGroup"))}</h3>
           ${pwaInstallBlock()}
           ${data.demo ? `<p class="setting-note">${escapeHtml(t("pwaDemoNoCache"))}</p>` : `
@@ -1624,7 +1619,7 @@ function render(): void {
           <p class="setting-note">${escapeHtml(t("pwaCacheNote"))}</p>`}
         </section>
 
-        <section class="settings-group">
+        <section class="settings-group" id="settings-controls">
           <h3>${escapeHtml(t("controlsGroup"))}</h3>
           <dl class="controls-list">
             <div class="control-row">
@@ -1668,6 +1663,44 @@ function render(): void {
       </div>
       <button class="back" id="back">${escapeHtml(t("back"))}</button>
     </div>`;
+    // Switch groups in place: changing tabs must not restart a cache
+    // download, replace a file input, or discard the current controls.
+    const nav = app.querySelector<HTMLElement>(".settings-nav")!;
+    const buttons = new Map<HTMLElement, HTMLButtonElement>();
+    const selectSection = (section: string) => {
+      settingsSection = section;
+      for (const [group, button] of buttons) {
+        const active = group.id === `settings-${section}`;
+        group.hidden = !active;
+        button.setAttribute("aria-pressed", String(active));
+      }
+    };
+    for (const section of ["reading", "audio", "language", "flow", "data", "app", "controls"]) {
+      const group = app.querySelector<HTMLElement>(`#settings-${section}`)!;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = group.querySelector("h3")!.textContent;
+      button.setAttribute("aria-controls", group.id);
+      button.onclick = () => selectSection(section);
+      buttons.set(group, button);
+      nav.append(button);
+    }
+    selectSection(settingsSection);
+    app.querySelectorAll<HTMLInputElement>('.settings input[type="range"]').forEach((slider) => {
+      const syncFill = () => {
+        const fraction = (slider.valueAsNumber - Number(slider.min)) / (Number(slider.max) - Number(slider.min));
+        slider.style.setProperty("--fill", `${100 * fraction}%`);
+      };
+      syncFill();
+      slider.addEventListener("input", syncFill);
+    });
+    const windowOpacity = app.querySelector<HTMLInputElement>("#opacity")!;
+    windowOpacity.oninput = () => {
+      settings.windowOpacity = clampWindowOpacity(windowOpacity.value);
+      app.querySelector("#opacity-val")!.textContent = t("pct", { n: settings.windowOpacity });
+      persistSettings();
+      applySettings();
+    };
     const uilang = app.querySelector("#uilang") as HTMLSelectElement | null;
     if (uilang) {
       uilang.onchange = () => {

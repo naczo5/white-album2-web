@@ -73,37 +73,98 @@
         position: fixed;
         inset: 0;
         z-index: 10;
+        isolation: isolate;
         display: grid;
         place-content: center;
         justify-items: center;
-        gap: 0.9rem;
-        padding: 2rem;
-        background: radial-gradient(120% 90% at 50% 40%, #0a3440 0%, #04161d 62%, #010a0d 100%);
-        color: #dffcff;
-        font-family: ui-serif, Georgia, serif;
+        overflow: hidden;
+        color: #e9fcff;
+        background:
+          radial-gradient(ellipse 52% 12% at 50% 45%, #99eafa55, transparent),
+          radial-gradient(ellipse at 50% 44%, #23618b, #0b3255 43%, #041328 88%);
+        font: 1rem/1.4 Georgia, "Times New Roman", serif;
         text-align: center;
       }
-      #boot .boot-mark { display: flex; align-items: baseline; gap: 0.35rem; letter-spacing: 0.2em; font-size: clamp(1.4rem, 5vw, 2.4rem); }
-      #boot .boot-mark b { color: #f0dc9a; font-size: 1.25em; letter-spacing: 0; }
-      #boot .boot-text { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.78rem; letter-spacing: 0.14em; text-transform: uppercase; color: #9fe7e2; }
-      #boot .boot-bar { width: min(46vw, 320px); height: 2px; overflow: hidden; background: rgb(160 250 245 / 0.16); }
-      #boot .boot-bar i { display: block; width: 34%; height: 100%; background: linear-gradient(90deg, #2b9ea0, #8ff4ed); animation: boot-slide 1.25s ease-in-out infinite; }
-      #boot .boot-note { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.66rem; color: rgb(223 252 255 / 0.45); }
+      #boot::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        background:
+          radial-gradient(circle at 12% 21%, #ebffffaa, transparent 2px),
+          radial-gradient(circle at 71% 75%, #d2faff99, transparent 3px),
+          radial-gradient(circle at 28% 43%, #fff, transparent 1px),
+          radial-gradient(circle at 87% 22%, #ebffffaa, transparent 1px),
+          radial-gradient(circle at 51% 47%, #ebffff88, transparent 2px),
+          radial-gradient(circle at 4% 91%, #fff, transparent 1px);
+        background-size: 357px 391px, 543px 373px, 209px 223px, 321px 185px, 412px 278px, 170px 377px;
+      }
+      #boot .snowflake-mark {
+        position: absolute;
+        left: 50%;
+        top: 45%;
+        transform: translate(-50%, -50%);
+        width: min(78vw, 65dvh, 34rem);
+        opacity: .25;
+        z-index: -1;
+      }
+      #boot .boot-mark {
+        display: flex;
+        align-items: baseline;
+        gap: .38em;
+        font-size: min(7.5vw, 13dvh, 4.75rem);
+        letter-spacing: .14em;
+        line-height: 1;
+        color: #fff;
+      }
+      #boot .boot-mark b { font-size: 1.48em; font-weight: normal; letter-spacing: 0; }
+      #boot .boot-mark > * {
+        background: linear-gradient(#fff 36%, #d9faff 60%, #6bd3fc 92%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        -webkit-text-fill-color: transparent;
+      }
+      #boot .boot-text {
+        color: #ddfaff;
+        font: italic clamp(1rem, 2.4vw, 1.25rem)/1.3 Georgia, serif;
+        letter-spacing: .04em;
+      }
+      #boot .boot-bar {
+        width: min(75vw, 28rem);
+        height: 2px;
+        margin: clamp(1rem, 5dvh, 3rem) 0 1rem;
+        background: linear-gradient(90deg, transparent, #77dfffa6 30% 70%, transparent);
+        overflow: hidden;
+      }
+      #boot .boot-bar i {
+        display: block;
+        height: 100%;
+        background: linear-gradient(90deg, transparent 30%, #aafaff 45%, #fff, #aafaff 55%, transparent 70%);
+        animation: boot-slide 1.8s ease-in-out infinite alternate;
+      }
       .boot-seo { max-width: 44rem; margin: 3rem auto; padding: 1.5rem; color: #b7d6d8; font-family: ui-sans-serif, system-ui, sans-serif; line-height: 1.6; }
       .boot-seo a { color: #8ff4ed; }
-      @keyframes boot-slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(330%); } }
-      @media (prefers-reduced-motion: reduce) { #boot .boot-bar i { animation-duration: 3s; } }
+      @keyframes boot-slide { from { transform: translateX(-45%); } to { transform: translateX(45%); } }
+      @media (prefers-reduced-motion: reduce) { #boot .boot-bar i { animation: none; } }
     </style>
   </head>
   <body>
     <div id="app">
       <div id="boot" role="status" aria-live="polite">
+        <svg class="snowflake-mark" viewBox="0 0 220 220" fill="none" stroke="#c1f6ff" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <path id="ice-arm" d="M110 104V8 M94 20l16 16 16-16 M98 50l12 12 12-12 M103 3l7 7 7-7" />
+          <use href="#ice-arm" transform="rotate(60 110 110)" />
+          <use href="#ice-arm" transform="rotate(120 110 110)" />
+          <use href="#ice-arm" transform="rotate(180 110 110)" />
+          <use href="#ice-arm" transform="rotate(240 110 110)" />
+          <use href="#ice-arm" transform="rotate(300 110 110)" />
+          <circle cx="110" cy="110" r="6" />
+        </svg>
         <div class="boot-mark" aria-hidden="true">
           <span>WHITE</span><span>ALBUM</span><b>2</b>
         </div>
-        <div class="boot-text" id="boot-status">Loading story data…</div>
         <div class="boot-bar" aria-hidden="true"><i></i></div>
-        <div class="boot-note">First load may take a few seconds on a slow connection.</div>
+        <div class="boot-text" id="boot-status">Loading story data…</div>
       </div>
       <main class="boot-seo">
         <h1>WHITE ALBUM 2 Extended Edition — Web Port &amp; Browser Engine</h1>

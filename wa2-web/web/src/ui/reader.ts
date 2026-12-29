@@ -676,6 +676,7 @@ function wireDismissListeners(): void {
     e.preventDefault();
     e.stopPropagation();
     closeMoreMenu(dock);
+    dock.querySelector<HTMLButtonElement>(".hud-expand")?.focus({ preventScroll: true });
   }, true);
 }
 
@@ -1216,8 +1217,9 @@ function localizeReaderHud(reader: HTMLElement): void {
   set('.hud-quick[data-quick="load"]', t("hudQuickLoad"));
   set('.hud-quick[data-quick="load"]', t("hudQuickLoadTitle"), "title");
   set('[data-act="saves"]', t("hudSave"));
+  set('[data-act="saves"]', t("menuSaves"), "title");
   set(".hud-more", t("hudMoreActions"), "aria-label");
-  set('.hud-more [data-act="settings"]', t("menuSettings"));
+  set('[data-act="settings"]', t("menuSettings"));
   set('.hud-more [data-act="flow"]', t("hudChart"));
   set('.hud-more [data-act="guide"]', t("hudGuide"));
   set('.hud-more-quick[data-quick="save"]', t("hudQuickSaveTitle"));
@@ -1286,17 +1288,17 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
             <button data-quick="save" class="hud-quick"></button>
             <button data-quick="load" class="hud-quick"></button>
             <button data-act="saves"></button>
-            <span class="hud-more" role="menu">
-              <button data-act="settings" role="menuitem"></button>
-              <button data-act="flow" role="menuitem"></button>
-              <button data-act="guide" role="menuitem"></button>
-              <button data-quick="save" class="hud-more-quick" role="menuitem"></button>
-              <button data-quick="load" class="hud-more-quick" role="menuitem"></button>
-              <button data-act="hide" role="menuitem"></button>
-              <button data-act="fullscreen" role="menuitem" hidden>Fullscreen</button>
-              <button data-act="title" role="menuitem"></button>
+            <button data-act="settings"></button>
+            <button data-act="more" class="hud-expand" aria-expanded="false" aria-controls="reader-more"></button>
+            <span class="hud-more" id="reader-more" role="group">
+              <button data-act="flow"></button>
+              <button data-act="guide"></button>
+              <button data-quick="save" class="hud-more-quick"></button>
+              <button data-quick="load" class="hud-more-quick"></button>
+              <button data-act="hide"></button>
+              <button data-act="fullscreen" hidden>Fullscreen</button>
+              <button data-act="title"></button>
             </span>
-            <button data-act="more" class="hud-expand" aria-haspopup="true" aria-expanded="false"></button>
           </span>
         </div>
         <div class="reader-bottom">
@@ -1359,7 +1361,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
     el.addEventListener("click", (e) => {
       const t = e.target as HTMLElement | null;
       // Chrome and choices own their own clicks.
-      if (t?.closest("button, a, input, select, textarea, [role='button']")) return;
+      if (t?.closest(".hud-btns, button, a, input, select, textarea, [role='button']")) return;
       if (moviePlaying()) return;
       const verdict = textGestureVerdict(t);
       if (verdict === "none") return;
@@ -1413,7 +1415,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
       const t = e.target as HTMLElement | null;
       const scrollBox = t?.closest(".textbox-scroll") as HTMLElement | null;
       if (scrollBox?.dataset.overflow) return;
-      if (t?.closest(".choices, .log, .fc-wrap, .slots, .settings, .movie-layer")) return;
+      if (t?.closest(".hud-btns, .choices, .log, .fc-wrap, .slots, .settings, .movie-layer")) return;
       const dy = normalizeWheelDelta(e.deltaY, e.deltaMode);
       const dir = wheelDirectionGesture(wheelState, dy, performance.now());
       if (dir === "up") {
@@ -1456,7 +1458,7 @@ export function renderReader(el: HTMLElement, h: ReaderHooks): void {
   else whereEl.removeAttribute("title");
   (whereEl.querySelector(".chapter") as HTMLElement).textContent = chapter;
   (whereEl.querySelector(".place") as HTMLElement).textContent =
-    `${sceneDate ? ` · ${sceneDate}` : ""} · ${pct}%`;
+    `${sceneDate ? `${sceneDate} · ` : ""}${pct}%`;
   localizeReaderHud(el);
   const autoBtn = el.querySelector('[data-act="auto"]') as HTMLButtonElement;
   const autoOn = h.settings.autoDelay > 0;
@@ -1966,6 +1968,16 @@ function startTypewriter(box: HTMLElement, full: string, raw: string, who: strin
     onDone();
     return;
   }
+  // Place the partial line and an inaccessible sizing copy in one grid
+  // cell. Finishing or interrupting the line replaces both in one paint.
+  const visible = document.createElement("div");
+  const space = document.createElement("div");
+  space.className = "typing-space";
+  space.setAttribute("aria-hidden", "true");
+  space.innerHTML = full;
+  box.innerHTML = "";
+  box.appendChild(visible);
+  box.appendChild(space);
   const t0 = performance.now();
   const render = (shown: number) => {
     let rest = shown;
@@ -1978,7 +1990,7 @@ function startTypewriter(box: HTMLElement, full: string, raw: string, who: strin
       if (rest <= 0 && take < len) break;
     }
     // Same wrapper shape as the finished line: speaker label + style div.
-    box.innerHTML = `${who}<div class="${outer}">${html}</div>`;
+    visible.innerHTML = `${who}<div class="${outer}">${html}</div>`;
   };
   box.dataset.typing = "1";
   const tick = () => {

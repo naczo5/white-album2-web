@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BgmData, BnrData, BnrRec, CfgData, SaveData, Scenario } from "../engine/types";
 import { clearAudioPackCache, loadManifest } from "../engine/assets";
 import { Router } from "../engine/router";
+import { installInterfaceArt } from "./skin";
 import { setUiLang, uiLang } from "./i18n";
 import { newSave, readQuicksave, writeQuicksave } from "../engine/save";
 
@@ -605,6 +606,14 @@ function buildReaderRoot(): FakeElement {
   btns.appendChild(hideBtn);
   btns.appendChild(fsBtn);
   btns.appendChild(loadBtn);
+  const settings = new FakeElement("button"); settings.setAttribute("data-act", "settings");
+  const more = new FakeElement("button", "", "hud-expand"); more.setAttribute("data-act", "more");
+  const menu = new FakeElement("span", "", "hud-more");
+  const chart = new FakeElement("button"); chart.setAttribute("data-act", "flow");
+  menu.appendChild(chart);
+  btns.appendChild(settings);
+  btns.appendChild(more);
+  btns.appendChild(menu);
   top.appendChild(where);
   top.appendChild(btns);
   const bottom = new FakeElement("div", "", "reader-bottom");
@@ -854,6 +863,76 @@ describe("reader inter-event sequencer integration (fake clock)", () => {
   afterEach(() => {
     activeCleanup?.();
     activeCleanup = null;
+  });
+
+  it("reserves the wrapped line while typing and reveals it on the first click without advancing", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{ script: "1001", tokens: 2, warnings: [], events: [
+        { t: "narrate", text: "A few words before the last word." }, { t: "narrate", text: "Next." },
+      ] }],
+      bnr: {}, settings: { textSpeed: 10 },
+    });
+    activeCleanup = env.cleanup;
+    env.render();
+    const box = env.root.querySelector("#textbox")!;
+    const space = box.querySelector(".typing-space")!;
+    expect(space.getAttribute("aria-hidden")).toBe("true");
+    expect(space.innerHTML).toContain("last word.");
+    vi.advanceTimersByTime(600);
+    expect(box.firstElementChild!.innerHTML).toContain("A few");
+    expect(box.firstElementChild!.innerHTML).not.toContain("last word.");
+    env.root.dispatch("click", { target: box });
+    expect(box.dataset.typing).toBeUndefined();
+    expect(box.innerHTML).toContain("last word.");
+    vi.advanceTimersByTime(5000);
+    expect(env.save.position.event).toBe(0);
+    expect(box.innerHTML).toContain("last word.");
+  });
+
+  it("keeps the dock working while optional UI art loads or fails, without advancing the line", async () => {
+    const env = await setupReaderEnv({
+      scenarios: [{ script: "1001", tokens: 2, warnings: [], events: [
+        { t: "narrate", text: "One" }, { t: "narrate", text: "Two" },
+      ] }],
+      bnr: {}, manifest: { images: { "sys_00010.tga": "ui/dock.webp", "T0011.tga": "missing.png" } },
+    });
+    activeCleanup = env.cleanup;
+    const pending: FakeElement[] = [];
+    vi.stubGlobal("Image", class extends FakeElement {
+      constructor() { super("img"); pending.push(this); }
+    });
+    installInterfaceArt(env.root as unknown as HTMLElement);
+    env.render();
+    const dock = env.root.querySelector(".hud-btns")!;
+    const more = dock.querySelector(".hud-expand")!;
+    const settings = dock.querySelector('[data-act="settings"]')!;
+    expect(settings.textContent).toBeTruthy();
+    more.dispatch("click");
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    vi.advanceTimersByTime(600);
+    expect(env.root.classList.contains("has-dock")).toBe(false);
+    const missingImg = pending.find(i => i.src.endsWith("missing.png"))!;
+    const dockImg = pending.find(i => i.src.endsWith("dock.webp"))!;
+    // skin.ts sets onload only and ignores missing/errored plates: invoking
+    // onerror (if registered) must leave logo unset.
+    missingImg.onerror?.();
+    expect(env.root.classList.contains("has-logo")).toBe(false);
+    expect(env.root.style.getPropertyValue("--art-logo")).toBe("");
+    dockImg.onload!();
+    env.render();
+    expect(env.root.classList.contains("has-logo")).toBe(false);
+    expect(env.root.classList.contains("has-dock")).toBe(true);
+    expect(env.root.style.getPropertyValue("--art-dock")).toContain("dock.webp");
+    expect(dock.classList.contains("more-open")).toBe(true);
+    env.root.dispatch("wheel", { target: dock, deltaY: 300, deltaMode: 0 });
+    env.root.dispatch("click", { target: dock });
+    expect(env.save.position.event).toBe(0);
+    dock.querySelector('[data-act="flow"]')!.dispatch("click");
+    expect(env.hooks.open).toHaveBeenCalledWith("flow");
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    settings.dispatch("click");
+    expect(env.hooks.open).toHaveBeenCalledWith("settings");
+    expect(env.save.position.event).toBe(0);
   });
 
   it.each([

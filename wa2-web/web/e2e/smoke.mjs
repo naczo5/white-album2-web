@@ -151,6 +151,109 @@ async function warmUp(browser, url) {
   }
 }
 
+/** Exercise the real CSS and touch controls against just the asset-free demo. */
+async function checkPhoneLayout(browser, url, isRuntimeData) {
+  const context = await browser.newContext({
+    viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true,
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", err => errors.push(err.message));
+  page.setDefaultTimeout(STEP_TIMEOUT);
+  await page.route(isRuntimeData, route => route.fulfill({ status: 404, json: {} }));
+  await page.addInitScript(() => localStorage.setItem("wa2web.textSpeed", "0"));
+  const tap = selector => page.locator(selector).tap();
+  async function checkWidth(name) {
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    if (overflow > 1) throw new Error(name + " overflowed by " + overflow + "px");
+  }
+  async function checkDock() {
+    const problem = await page.evaluate(() => {
+      const buttons = [...document.querySelectorAll(".hud-btns > button")].filter(b => b.offsetWidth);
+      const plate = document.querySelector("#textplate").getBoundingClientRect();
+      for (const b of buttons) {
+        const r = b.getBoundingClientRect();
+        if (r.width < 44 || r.height < 44 || r.left < 0 || r.right > innerWidth + 1 ||
+            r.bottom > innerHeight + 1 || r.top < plate.bottom - 1 || b.scrollWidth > b.clientWidth + 1) {
+          return b.textContent + " at " + JSON.stringify(r);
+        }
+      }
+      return buttons.length < 6 ? "missing actions" : "";
+    });
+    if (problem) throw new Error("Clipped or undersized reader controls: " + problem);
+  }
+  try {
+    await page.goto(url);
+    await page.locator(".title").waitFor();
+    for (const lang of ["ja", "zh-CN", "en"]) {
+      await page.selectOption("#uilang-corner", lang);
+      await checkWidth("Title " + lang);
+      if (lang !== "en") {
+        await tap('[data-m="read"]');
+        await readLine(page);
+        await checkDock();
+        await tap(".hud-expand");
+        await tap('[data-act="title"]');
+      }
+    }
+    await tap('[data-m="read"]');
+    const line = await readLine(page);
+    await checkDock();
+    await tap(".hud-expand");
+    if (!await page.locator('.hud-more [data-quick="save"]').isVisible() ||
+        !await page.locator('.hud-more [data-quick="load"]').isVisible()) {
+      throw new Error("Compact More menu is missing Quick save / Quick load");
+    }
+    await page.setViewportSize({ width: 740, height: 360 });
+    await checkDock();
+    await tap('.hud-more [data-act="guide"]');
+    await checkWidth("Guide");
+    await tap("[data-screen-return]");
+    await page.setViewportSize({ width: 320, height: 640 });
+    await checkDock();
+    await tap('[data-act="settings"]');
+    for (const button of await page.locator(".settings-nav button").all()) {
+      await button.tap();
+      const targetId = await button.getAttribute("aria-controls");
+      if (!await page.locator(`#${targetId}`).isVisible()) {
+        throw new Error(`Settings panel ${targetId} stayed hidden`);
+      }
+      await checkWidth("Settings " + await button.textContent());
+    }
+    await tap('[aria-controls="settings-reading"]');
+    await page.locator("#opacity").fill("80");
+    if (await page.locator("#opacity-val").innerText() !== "80%") throw new Error("Stale opacity preview");
+    await tap("[data-screen-return]");
+    if (await readLine(page) !== line) throw new Error("Menu advanced the story");
+    const opacity = await page.locator("#textplate").evaluate(el => getComputedStyle(el, "::before").opacity);
+    if (opacity !== "0.8") throw new Error("Unexpected backing opacity " + opacity);
+    await tap('[data-act="saves"]');
+    await checkWidth("Saves");
+    await tap('[data-slot-page="9"]');
+    await page.locator('[data-save="99"]').waitFor();
+    await tap("[data-save-tools]");
+    if (!await page.locator("#save-tools").evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return document.activeElement === el && r.top >= 0 && r.bottom <= innerHeight;
+    })) throw new Error("Backup shortcut missed its target");
+    if (!await page.locator(".screen-nav").evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.top >= -1 && r.top <= 1 && r.bottom > 0;
+    })) throw new Error("Sticky .screen-nav drifted off top after scroll");
+    await tap("[data-screen-return]");
+    await tap(".hud-expand");
+    await tap('[data-act="hide"]');
+    await page.locator(".hud-btns").waitFor({ state: "hidden" });
+    await tap("#stage");
+    await checkDock();
+    if (await readLine(page) !== line) throw new Error("Reveal advanced the story");
+    if (errors.length) throw new Error(errors.join("\n"));
+    pass("phone layout", "touch, rotation, compact HUD, settings preview, saves, hide/reveal");
+  } finally {
+    await context.close();
+  }
+}
+
 async function run(url) {
   if (!existsSync(CHROME)) {
     throw new Error(
@@ -375,6 +478,96 @@ async function run(url) {
       await page.waitForLoadState("networkidle");
     }
     pass("interface language", "Continue retains the default and Japanese stories after reload");
+
+    // No proprietary fixture needed. A sparse pack can supply the logo,
+    // dock and a scene while the dialogue backing remains CSS-only.
+    files.set("bnr.json", { version: 2, recs: {
+      "1001": [
+        { ev: 0, layer: "bak", stems: ["123456"], conf: "high" },
+        { ev: 1, layer: "grp", stems: ["234567"], conf: "high" },
+      ],
+    } });
+    await page.route("**/assets/manifest.json", route => route.fulfill({ json: {
+      version: 1, images: {
+        "t0011.tga": "mock.svg", "sys_00010.tga": "mock.svg", "sys_00000.tga": "mock.svg", "b123456.tga": "mock.svg",
+        "v234567.tga": "event.svg",
+      },
+    } }));
+    await page.route("**/assets/{mock,event}.svg", route => route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="teal"/></svg>',
+    }));
+    // Make the partial-pack check self-contained (do not rely on autosave
+    // state left behind by the interface-language check above).
+    await page.evaluate(() => {
+      localStorage.clear();
+      localStorage.setItem("wa2web.translation", "mao");
+      localStorage.setItem("wa2web.translationPicked", "1");
+    });
+    await page.goto(url);
+    await page.locator("#app.has-logo.has-dock .title").waitFor();
+    await page.waitForFunction(() => {
+      const s = document.getElementById("app").style;
+      return s.getPropertyValue("--art-logo").includes("mock.svg")
+        && s.getPropertyValue("--art-dock").includes("mock.svg")
+        && s.getPropertyValue("--art-frost").includes("mock.svg");
+    });
+    await page.locator('[data-m="new"]').click();
+    await readLine(page);
+    await page.locator("#stage").click();
+    await page.locator("#textbox").getByText("mao1").waitFor({ timeout: STEP_TIMEOUT });
+    await page.locator('[data-act="saves"]').click();
+    await page.waitForFunction(() => document.querySelector('.slot-thumb[src$="event.svg"]')?.naturalWidth === 16);
+    pass("partial pack", "optional interface art and auto-save thumbnail");
+
+    // Keep an in-memory run usable when the browser refuses save writes.
+    // Exercise wrapping and rotation with real typewriter timing in the same run.
+    await page.evaluate(() => localStorage.clear());
+    files.delete("translations/index.json");
+    const opening = "The train pulled away from the snowy platform. ".repeat(3).trim();
+    files.get("scripts/1001.json").events[0].text = opening;
+    await page.addInitScript(() => {
+      const store = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(key, value) {
+        if (key.endsWith(".autosave")) throw new DOMException("Full", "QuotaExceededError");
+        return store.call(this, key, key === "wa2web.textSpeed" ? "5" : value);
+      };
+      localStorage.setItem("wa2web.textSpeed", "5");
+    });
+    await page.goto(url);
+    await page.locator('[data-m="new"]').click();
+    await page.locator("#textbox[data-typing]").waitFor();
+    const center = await page.evaluate(() => {
+      const rect = id => document.getElementById(id).getBoundingClientRect();
+      const a = rect("textbox"), b = rect("textplate");
+      return Math.abs(a.top + a.bottom - b.top - b.bottom);
+    });
+    if (center > 2) throw new Error("Desktop dialogue is off center");
+    await page.setViewportSize({ width: 360, height: 800 });
+    const typingHeight = await page.locator("#textbox").evaluate(el => el.clientHeight);
+    if (await page.locator("#textplate").evaluate(el => getComputedStyle(el, "::before").backgroundImage.includes("url("))) {
+      throw new Error("Portrait is stretching the landscape artwork");
+    }
+    await page.locator("#stage").click();
+    if (await readLine(page) !== opening ||
+        Math.abs(await page.locator("#textbox").evaluate(el => el.clientHeight) - typingHeight) > 1) {
+      throw new Error("Dialogue jumped on completion after rotation");
+    }
+    await page.locator("#stage").click();
+    await page.locator("#textbox[data-typing]").waitFor();
+    await page.locator("#stage").click();
+    if (await readLine(page) !== "mao1") throw new Error("Could not reach second line");
+    await page.locator(".hud-expand").click();
+    await page.locator('[data-act="title"]').click();
+    await page.locator('[data-m="read"]').waitFor();
+    page.once("dialog", dialog => dialog.accept());
+    await page.locator('[data-m="new"]').click();
+    await page.locator("#textbox[data-typing]").waitFor();
+    await page.locator("#stage").click();
+    if (await readLine(page) !== opening) throw new Error("New game resumed the previous run");
+    pass("new game", "blocked autosave, centered typewriter, portrait rotation and restart");
+
+    await checkPhoneLayout(browser, url, isRuntimeData);
 
     // --- diagnostics -----------------------------------------------------
     if (pageErrors.length > 0) {

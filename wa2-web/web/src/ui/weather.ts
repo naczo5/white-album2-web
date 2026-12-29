@@ -464,6 +464,8 @@ class WeatherLayer {
     if (typeof ResizeObserver !== "undefined") {
       this.ro = new ResizeObserver(this.onResize);
       this.ro.observe(reader);
+      const stage = reader.querySelector(":scope > .stage");
+      if (stage) this.ro.observe(stage);
     }
     if (typeof window !== "undefined") window.addEventListener("resize", this.onResize);
     if (typeof document !== "undefined") {
@@ -473,9 +475,14 @@ class WeatherLayer {
   }
 
   private measure(): boolean {
-    const rect = this.reader.getBoundingClientRect();
-    const w = Math.max(1, Math.round(rect.width || this.canvas.clientWidth || 1280));
-    const h = Math.max(1, Math.round(rect.height || this.canvas.clientHeight || 720));
+    const stage = this.reader.querySelector(":scope > .stage") as HTMLElement | null;
+    // Use clientWidth/clientHeight on .stage so active shake transforms never
+    // skew the backing canvas buffer size.
+    const sw = stage?.clientWidth ?? 0;
+    const sh = stage?.clientHeight ?? 0;
+    const rect = sw > 0 && sh > 0 ? null : this.reader.getBoundingClientRect();
+    const w = Math.max(1, Math.round(sw > 0 && sh > 0 ? sw : (rect?.width || this.canvas.clientWidth || 1280)));
+    const h = Math.max(1, Math.round(sw > 0 && sh > 0 ? sh : (rect?.height || this.canvas.clientHeight || 720)));
     const dpr = Math.min(2, Math.max(1, (typeof window !== "undefined" && window.devicePixelRatio) || 1));
     if (this.measured && w === this.w && h === this.h && dpr === this.dpr) return false;
     this.measured = true;

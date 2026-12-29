@@ -44,8 +44,19 @@ MAO-TLs repo (clone or Pages, pinned EXPECTED = 2.1.0)
   endings and the flowchart without touching the run save.
 - `ui/saves.ts` — quick save/load row, autosave load/export row, native
   import list (resolving native `.sav` positions across all translations
-  in a multi-translation pack via lazy `<script>.json` fallback), JSON slots;
-  `reader.ts` exposes desktop Q.Save/Q.Load.
+  in a multi-translation pack via lazy `<script>.json` fallback), JSON slots.
+  Save previews use the reader's active event image or background at the saved position.
+  No image data is stored in slots or backups.
+- `ui/skin.ts` — looks up optional street (`T0000`), logo (`T0011`), menu
+  highlight (`T0101`), frost (`sys_00000`), dialogue (`sys_00001`), dock
+  (`sys_00010`), and slot (`sys_01010`) artwork through `engine/assets.ts`.
+  Each image replaces its CSS fallback only after loading. Labels and controls
+  stay in the DOM for every pack.
+- `ui/reader.ts` — the bottom dock moves quick save and quick load into
+  More on compact screens. Flowchart and Guide are available in More
+  and on the title screen. Portrait phones show dialogue below the scene.
+  The optional `wa2web.windowOpacity` preference controls the dialogue
+  backing. Restoring an older backup preserves the local preference.
 - `engine/assets.ts` — manifest lookup with null fallback (text-first
   placeholders when assets are missing).
 - `engine/vtt.ts` — WebVTT parser for movie subtitles (two regions,

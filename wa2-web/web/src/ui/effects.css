@@ -183,10 +183,17 @@
 .reader-caption {
   width: min(100%, 1120px);
   margin: 0 auto;
-  padding: 0.3rem 0.9rem 0.32rem;
-  border: 1px solid rgb(160 250 245 / 0.26);
-  border-left: 3px solid var(--gold);
+  padding: calc(0.3rem + 1px) calc(0.9rem + 1px) calc(0.32rem + 1px) calc(0.9rem + 3px);
+  /* Draw the 6-sided border in background gradients so the diagonal cuts
+   * stay unbroken and stay anchored even when long captions scroll. */
+  border: 0;
   background:
+    linear-gradient(90deg, var(--gold) 0 3px, transparent 3px),
+    linear-gradient(135deg, rgb(160 250 245 / 0.26) 0 calc(8px * 0.7071 + 1px), transparent calc(8px * 0.7071 + 1px)),
+    linear-gradient(315deg, rgb(160 250 245 / 0.26) 0 calc(8px * 0.7071 + 1px), transparent calc(8px * 0.7071 + 1px)),
+    linear-gradient(180deg, rgb(160 250 245 / 0.26) 0 1px, transparent 1px),
+    linear-gradient(0deg, rgb(160 250 245 / 0.26) 0 1px, transparent 1px),
+    linear-gradient(270deg, rgb(160 250 245 / 0.26) 0 1px, transparent 1px),
     linear-gradient(100deg, rgb(240 220 154 / 0.1), transparent 42%),
     linear-gradient(180deg, rgb(3 26 33 / 0.86), rgb(2 16 21 / 0.9));
   color: var(--ink);

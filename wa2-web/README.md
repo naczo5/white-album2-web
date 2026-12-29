@@ -6,19 +6,13 @@ priority; everything structural comes from the game's own scenario data.
 
 **Bring your own assets.** This repository distributes no game data or
 asset files: no scenario text files, playable images, audio, movies, or
-translation. (The README preview is a single promotional screenshot, not a
-runtime asset.) You supply a legally-owned Japanese copy plus the MAO-TLs
+translation. You supply a legally-owned Japanese copy plus the MAO-TLs
 v2.1.0 English release (and optionally the
 [TodokanaiTL](https://github.com/TodokanaiTL/WA2EnglishPatch) human patch via
 `--alt`); `tools/build.py` turns them into playable web data
 on your machine. See `docs/BYOA.md`.
 
-![Early Introductory Chapter gameplay in the web port](docs/preview.webp)
-
-*Early preview captured from the author's own legally-owned build. The
-repository distributes no game data or asset files; this promotional
-screenshot is the only game-derived visual, is never loaded by the engine,
-and is not part of any pack.*
+**Screenshots** &nbsp; [Introductory Chapter](https://files.catbox.moe/koohvj.png) · [Title menu](https://files.catbox.moe/e2oyf2.png) · [Mobile gameplay](https://files.catbox.moe/7f8iej.png)
 
 ## Demo and external packs
 

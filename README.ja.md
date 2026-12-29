@@ -8,9 +8,7 @@
 
 本リポジトリにはゲームデータや翻訳ファイルは一切含まれていません。ご自身で正規購入したゲーム本体（Extended Edition + 特典ディスク環境で検証）を用意し、ローカルでプレイ用ファイルをビルドして使用します（BYOA）。
 
-![Early Introductory Chapter gameplay in the web port](wa2-web/docs/preview.webp)
-
-*作者自身の正規所有データから撮影したスクリーンショットです。エンジンで読み込まれることはなく、パックにも含まれません。*
+**スクリーンショット** &nbsp; [序章のプレイ画面](https://files.catbox.moe/koohvj.png) · [タイトル画面](https://files.catbox.moe/e2oyf2.png) · [スマートフォン版のプレイ画面](https://files.catbox.moe/7f8iej.png)
 
 ## クイックスタート
 

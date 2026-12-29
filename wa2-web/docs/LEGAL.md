@@ -5,16 +5,12 @@
 - **No game content is committed**: no scenario text files, runtime
   images, audio, movies, fonts, executables, or archives. `.gitignore`
   excludes `*.pak`, `*.LAC`, `*.iso`, discs, zips, caches, and all build
-  outputs. The only game-derived visual committed is one promotional UI
-  screenshot (`wa2-web/docs/preview.webp`); it depicts game art and a
-  translated line, was captured from the maintainer's own legally-owned
-  build, is never loaded by the engine, and is not part of any pack.
-  Remove it on request. The favicon, PWA icon, and Open Graph social card
-  set under `wa2-web/web/public/` is original engine art (snowflake +
-  gold record label), not game art. Apart from the screenshot, the only
-  words from
-  the game present in source are 65 short functional choice labels (e.g.
-  option texts) used as join keys between engine positions and walkthrough
+  outputs. The README links to screenshots hosted on Catbox and captured
+  from the maintainer's own build. The engine never loads these screenshots
+  and packs do not include them. The favicon, PWA icons and Open Graph
+  social card under `wa2-web/web/public/` use original engine artwork.
+  The only words from the game present in source are 65 short functional
+  choice labels (e.g. option texts) used as join keys between engine positions and walkthrough
   research — comparable to quoting button labels — plus our own
   annotations. Everything substantive is supplied by the user at build
   time and never touches git.

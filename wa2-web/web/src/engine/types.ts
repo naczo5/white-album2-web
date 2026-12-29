@@ -575,6 +575,8 @@ export function isUiLang(v: unknown): v is UiLang {
 export interface StoredSettings {
   spoiler: boolean;
   fontSize: number;
+  /** Dialogue backing only. Missing in older backups, which leave it alone. */
+  windowOpacity?: number;
   textSpeed: number; // chars/sec, 0 = instant
   autoDelay: number; // ms, 0 = off
   voiceVol: number; // 0..1

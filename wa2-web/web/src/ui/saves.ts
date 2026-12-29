@@ -46,7 +46,7 @@ import {
   mergeSysProfile,
   parseSysSave,
 } from "../engine/sys-save";
-import { getReadKeys, ingestReadKeys } from "./reader";
+import { activeExecutedRanges, getReadKeys, ingestReadKeys, resolveStageImage, resolveStageOverlay } from "./reader";
 import { sceneLabel } from "./flowchart";
 import { t, type UiKey } from "./i18n";
 import type { BnrData, FlowData, FullBackupData, NativePosData, SaveData, Scenario, SysProfile, SysSlotsTable } from "../engine/types";
@@ -849,6 +849,21 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
       : t("noProgress");
   const corruptCount = summary.corruptSlots + (summary.corruptAutosave ? 1 : 0) + (summary.corruptQuicksave ? 1 : 0);
 
+  // Prefer the active event image over the background. Never peek at
+  // future cues, fetch character layers, or put thumbnails in localStorage.
+  const thumbnail = (s: SaveData): string => {
+    const { script, event } = s.position;
+    const sc = h.router.scripts.get(script);
+    if (!sc || !sc.events[event] || h.demo) return "";
+    const cues = sc.events.slice(0, event).map((e, i) => ({ e, i }));
+    const recs = h.bnr?.recs?.[script];
+    const chapter = chapterOfScript(script);
+    const ranges = activeExecutedRanges(s);
+    const url = resolveStageOverlay(cues, recs, event, chapter, ranges)
+      ?? resolveStageImage(cues, recs, event, chapter, ranges);
+    return url ? `<img class="slot-thumb" loading="lazy" alt="" src="${escapeAttr(url)}">` : "";
+  };
+
   const storedRow = (
     code: string,
     label: string,
@@ -874,7 +889,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
           spoiler: true, dev: false, visited: true,
           bnr: h.bnr?.recs?.[s.position.script],
         });
-    return `<li><span class="slot-no">${code}</span>
+    return `<li><span class="slot-no">${code}</span>${thumbnail(s)}
       <span class="slot-main"><b>${escapeHtml(label)}</b>
       <span>${escapeHtml(posText)} · ${escapeHtml(s.updatedAt.slice(0, 16).replace("T", " "))}</span></span>
       <span class="slot-actions"><button ${loadAttr}>${escapeHtml(t("load"))}</button> <button ${expAttr}>${escapeHtml(t("file"))}</button>${saveAttr ? ` <button ${saveAttr}>${escapeHtml(t("saveNow"))}</button>` : ""}</span></li>`;
@@ -896,18 +911,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   const rangeLabel = t("slotsRange", { a: String(pageStart + 1).padStart(2, "0"), b: String(pageEnd).padStart(2, "0"), n: SLOT_COUNT });
 
   let html = `<div class="screen-nav"><button type="button" class="screen-return" data-screen-return>${escapeHtml(t("back"))}</button></div><header class="screen-head"><div><h2>${escapeHtml(t("menuSaves"))}</h2>
-    <p class="screen-sub">${escapeHtml(t("savesSub"))}</p></div></header>
-    <div class="save-row">
-      <button data-backup-exp class="primary">${escapeHtml(t("exportBackup"))}</button>
-      <button data-imp-trigger>${escapeHtml(t("importBackupJson"))}</button>
-      <input type="file" data-imp accept="application/json,.json" hidden>
-      <button data-native-trigger>${escapeHtml(t("importPcSaves"))}</button>
-      <input type="file" data-native-imp accept=".sav,.SAV,application/octet-stream" multiple hidden>
-    </div>
-    <p class="storage-bar">
-      <span><b>${escapeHtml(t("storageLabel"))}</b> ${escapeHtml(summaryBits.join(" · "))}</span>
-      <span class="${summary.lastBackupAt ? "storage-ok" : summary.hasAnyProgress ? "storage-warn" : ""}">${escapeHtml(backupStatus)}${corruptCount > 0 ? ` · ${escapeHtml(t("corruptEntry", { n: corruptCount }))}` : ""}</span>
-    </p>
+    <button type="button" class="save-tools-link" data-save-tools>${escapeHtml(t("dataGroup"))} ↓</button></div></header>
     <h3>${escapeHtml(t("quickAutosaveGroup"))}</h3>
     <ol class="slots">
       ${storedRow("Q", t("quickSave"), quickRes, "data-quick-save", "data-quick-load", "data-quick-exp")}
@@ -918,7 +922,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
       <span class="slots-range">${rangeLabel}</span>
     </div>
     <div class="slot-pages" role="tablist" aria-label="${escapeHtml(t("slotsPageAria"))}">${pageTabs}</div>
-    <ol class="slots">`;
+    <ol class="slots manual-slots">`;
   for (let i = pageStart; i < pageEnd; i++) {
     const r = readSlotChecked(storage, i);
     const slotNum = String(i + 1).padStart(2, "0");
@@ -934,7 +938,7 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
             bnr: h.bnr?.recs?.[s.position.script],
           });
       html += `<li>
-        <span class="slot-no">${slotNum}</span>
+        <span class="slot-no">${slotNum}</span>${thumbnail(s)}
         <span class="slot-main"><b>${escapeHtml(s.name)}</b>
         <span>${escapeHtml(slotPlace)} · ${escapeHtml(s.updatedAt.slice(0, 10))}</span></span>
         <span class="slot-actions"><button data-load="${i}">${escapeHtml(t("load"))}</button> <button data-exp="${i}">${escapeHtml(t("file"))}</button> <button data-save="${i}">${escapeHtml(t("saveHere"))}</button> <button data-del="${i}" class="slot-del" aria-label="${escapeAttr(t("deleteSlotAria", { id: slotNum }))}" title="${escapeAttr(t("deleteSlotAria", { id: slotNum }))}">×</button></span>`;
@@ -952,6 +956,19 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
     html += `</li>`;
   }
   html += `</ol>
+    <h3 id="save-tools" tabindex="-1">${escapeHtml(t("dataGroup"))}</h3>
+    <p class="screen-sub">${escapeHtml(t("savesSub"))}</p>
+    <div class="save-row">
+      <button data-backup-exp class="primary">${escapeHtml(t("exportBackup"))}</button>
+      <button data-imp-trigger>${escapeHtml(t("importBackupJson"))}</button>
+      <input type="file" data-imp accept="application/json,.json" hidden>
+      <button data-native-trigger>${escapeHtml(t("importPcSaves"))}</button>
+      <input type="file" data-native-imp accept=".sav,.SAV,application/octet-stream" multiple hidden>
+    </div>
+    <p class="storage-bar">
+      <span><b>${escapeHtml(t("storageLabel"))}</b> ${escapeHtml(summaryBits.join(" · "))}</span>
+      <span class="${summary.lastBackupAt ? "storage-ok" : summary.hasAnyProgress ? "storage-warn" : ""}">${escapeHtml(backupStatus)}${corruptCount > 0 ? ` · ${escapeHtml(t("corruptEntry", { n: corruptCount }))}` : ""}</span>
+    </p>
     <h3>${escapeHtml(t("profileGroup"))}</h3>
     <p class="screen-sub native-note">${escapeHtml(t("profileNote"))}</p>
     ${profile ? profileCard(profile, h.sysSlots?.cgRows) : `<ol class="slots profile-card" id="profile-card">
@@ -992,6 +1009,14 @@ export function renderSaves(el: HTMLElement, h: SaveHooks): void {
   }
   html += `</ol><button class="back" data-back>${escapeHtml(t("back"))}</button>`;
   el.innerHTML = html;
+  el.querySelector("[data-save-tools]")?.addEventListener("click", () => {
+    const tools = el.querySelector<HTMLElement>("#save-tools")!;
+    tools.focus({ preventScroll: true });
+    tools.scrollIntoView({ block: "start" });
+  });
+  el.querySelectorAll<HTMLImageElement>(".slot-thumb").forEach((img) => {
+    img.onerror = () => img.remove();
+  });
 
   el.querySelectorAll("[data-slot-page]").forEach((b) =>
     b.addEventListener("click", () => {
