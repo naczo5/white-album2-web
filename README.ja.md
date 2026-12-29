@@ -8,7 +8,11 @@
 
 本リポジトリにはゲームデータや翻訳ファイルは一切含まれていません。ご自身で正規購入したゲーム本体（Extended Edition + 特典ディスク環境で検証）を用意し、ローカルでプレイ用ファイルをビルドして使用します（BYOA）。
 
-**スクリーンショット** &nbsp; [序章のプレイ画面](https://files.catbox.moe/koohvj.png) · [タイトル画面](https://files.catbox.moe/e2oyf2.png) · [スマートフォン版のプレイ画面](https://files.catbox.moe/7f8iej.png)
+<p align="center">
+  <a href="https://files.catbox.moe/koohvj.png"><img src="https://files.catbox.moe/koohvj.png" alt="序章のプレイ画面" width="364" height="205"></a>
+  <a href="https://files.catbox.moe/e2oyf2.png"><img src="https://files.catbox.moe/e2oyf2.png" alt="タイトル画面" width="364" height="205"></a>
+  <a href="https://files.catbox.moe/7f8iej.png"><img src="https://files.catbox.moe/7f8iej.png" alt="スマートフォン版のプレイ画面" width="95" height="205"></a>
+</p>
 
 ## クイックスタート
 

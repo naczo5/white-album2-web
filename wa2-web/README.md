@@ -12,7 +12,11 @@ v2.1.0 English release (and optionally the
 `--alt`); `tools/build.py` turns them into playable web data
 on your machine. See `docs/BYOA.md`.
 
-**Screenshots** &nbsp; [Introductory Chapter](https://files.catbox.moe/koohvj.png) · [Title menu](https://files.catbox.moe/e2oyf2.png) · [Mobile gameplay](https://files.catbox.moe/7f8iej.png)
+<p align="center">
+  <a href="https://files.catbox.moe/koohvj.png"><img src="https://files.catbox.moe/koohvj.png" alt="Introductory Chapter" width="364" height="205"></a>
+  <a href="https://files.catbox.moe/e2oyf2.png"><img src="https://files.catbox.moe/e2oyf2.png" alt="Title menu" width="364" height="205"></a>
+  <a href="https://files.catbox.moe/7f8iej.png"><img src="https://files.catbox.moe/7f8iej.png" alt="Mobile gameplay" width="95" height="205"></a>
+</p>
 
 ## Demo and external packs
 

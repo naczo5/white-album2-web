@@ -8,7 +8,11 @@
 
 本仓库**不包含**任何游戏本体资源或翻译文本。你需要自备合法拥有的游戏本体（基于 Extended Edition + 特典盘测试构建），并在本地生成可游玩的文件（BYOA）。
 
-**游戏截图** &nbsp; [序章游玩画面](https://files.catbox.moe/koohvj.png) · [标题菜单](https://files.catbox.moe/e2oyf2.png) · [手机竖屏](https://files.catbox.moe/7f8iej.png)
+<p align="center">
+  <a href="https://files.catbox.moe/koohvj.png"><img src="https://files.catbox.moe/koohvj.png" alt="序章游玩画面" width="364" height="205"></a>
+  <a href="https://files.catbox.moe/e2oyf2.png"><img src="https://files.catbox.moe/e2oyf2.png" alt="标题菜单" width="364" height="205"></a>
+  <a href="https://files.catbox.moe/7f8iej.png"><img src="https://files.catbox.moe/7f8iej.png" alt="手机竖屏" width="95" height="205"></a>
+</p>
 
 ## 快速开始
 

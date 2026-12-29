@@ -8,7 +8,11 @@ A fan-made browser engine and asset pipeline for **WHITE ALBUM 2 Extended Editio
 
 No game files or translations are included in this repository. You supply your own copy of the game (built and tested against the Extended Edition + tokuten disc) and build the playable files locally.
 
-**Screenshots** &nbsp; [Introductory Chapter](https://files.catbox.moe/koohvj.png) · [Title menu](https://files.catbox.moe/e2oyf2.png) · [Mobile gameplay](https://files.catbox.moe/7f8iej.png)
+<p align="center">
+  <a href="https://files.catbox.moe/koohvj.png"><img src="https://files.catbox.moe/koohvj.png" alt="Introductory Chapter" width="364" height="205"></a>
+  <a href="https://files.catbox.moe/e2oyf2.png"><img src="https://files.catbox.moe/e2oyf2.png" alt="Title menu" width="364" height="205"></a>
+  <a href="https://files.catbox.moe/7f8iej.png"><img src="https://files.catbox.moe/7f8iej.png" alt="Mobile gameplay" width="95" height="205"></a>
+</p>
 
 ## Quickstart
 
